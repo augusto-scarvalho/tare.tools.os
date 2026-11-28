@@ -95,7 +95,7 @@ def test_retained_real_deletion_is_revised_and_applied(tmp_path, monkeypatch, be
               'verifiers': {'absent': {'repository': 'repo', 'argv': [sys.executable, '-c',
                   "from pathlib import Path; assert not Path('a.py').exists()"]}}}
     unit = {'key': 'remove', 'title': 'Remove file', 'target_paths': ['a.py'],
-            'criteria': ['File is absent'], 'verifiers': ['absent']}
+            'delete_paths': ['a.py'], 'criteria': ['File is absent'], 'verifiers': ['absent']}
     record_plan(custody, config, {'units': [unit], 'criteria': unit['criteria']})
     state = {'config': config, 'conversation_flow': True, 'deployment': deployment(),
              'limits': {'max_model_calls': 30}, 'deadline_utc': None, 'session_id': 's',

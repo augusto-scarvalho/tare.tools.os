@@ -771,7 +771,7 @@ def recover_unapplied_delivery(root,state,value):
             finished=datetime.fromisoformat(receipt['finished'].replace('Z','+00:00')).timestamp()
             if not attempt['started_at']-1<=started<=finished<=attempt['ended_at']+1:continue
         plan=task.get('plan',{}).get('unit',{})
-        if any(receipt.get('unit',{}).get(k)!=plan.get(k) for k in ('key','repository','target_paths','criteria','test_paths')):continue
+        if any(receipt.get('unit',{}).get(k)!=plan.get(k) for k in ('key','repository','target_paths','delete_paths','criteria','test_paths')):continue
         result=receipt['result'];candidate=result.get('candidate')
         if result.get('applied') or not candidate:continue
         patch=regular(Path(candidate['patch']))
@@ -938,8 +938,10 @@ def task_plan(root, config, task, result):
     if len(config['repositories']) != 1:
         raise ValueError('Plan one project at a time; select the project before implementation.')
     repository = next(iter(config['repositories']))
+    delete_paths = list(dict.fromkeys(p for t in tasks for p in t.get('delete_paths', [])))
     unit = {'key': task['id'], 'title': '; '.join(t['title'] for t in tasks), 'repository': repository,
             'target_paths': list(dict.fromkeys(p for t in tasks for p in t['target_paths'])),
+            **({'delete_paths': delete_paths} if delete_paths else {}),
             # A discovery/documentation subtask cannot silently replace the requested delivery.
             'criteria': list(dict.fromkeys([*task['criteria'], *task.get('inherited_criteria',[]),
                                            *(c for t in tasks for c in t['criteria'])])), 'depends_on': [],
@@ -2027,7 +2029,7 @@ class ConversationTools:
                 audit.preflight = lambda producer: available(producer, self)
                 audit.packet_preflight = packet_preflight
                 audit.resume_tree = lambda: resume_tree(self, task)
-                from .conversation_permissions import gui_check_permission, outside_sandbox, red_baseline, stall_question
+                from .conversation_permissions import deletion_permission, gui_check_permission, outside_sandbox, red_baseline, stall_question
                 from .work_units import PROGRESS, Progress, STALL_ASK
                 project = config['repositories'][plan['unit']['repository']]
                 # The implement row says what is running (its checks, its implementer) where a screen can show it.
@@ -2045,6 +2047,8 @@ class ConversationTools:
                                       red_baseline=red_baseline(self.root, self.state, task, request.effect_id,
                                           project, control, self.permission_directory, self.invocation_id),
                                       gui_check=gui_check_permission(self.root, self.state, task, request.effect_id,
+                                          project, control, self.permission_directory, self.invocation_id),
+                                      confirm_deletions=deletion_permission(self.root, self.state, task, request.effect_id,
                                           project, control, self.permission_directory, self.invocation_id))
                 except (ValueError, OSError, KeyError, TypeError):
                     task['stage'] = 'PENDING'; save(self.root, value)

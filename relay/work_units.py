@@ -148,7 +148,7 @@ def resolve_unit(custody, config, args):
         if unit is None:
             raise ValueError(f"No unit {args['unit']} in this session's plan.")
     else:
-        unit = {k: args[k] for k in ('title', 'target_paths', 'criteria', 'verifiers', 'test_paths') if k in args}
+        unit = {k: args[k] for k in ('title', 'target_paths', 'delete_paths', 'criteria', 'verifiers', 'test_paths') if k in args}
         unit['key'] = 'unit-' + hashlib.sha256(json.dumps(unit, sort_keys=True).encode()).hexdigest()[:10]
     # The lint sees this unit alone: its depends_on names units of the plan, not of this list (the walkthrough of
     # bd6ee62, 2026-10-07, refused every unit with a dependency as "unknown"). Dependencies are checked below.
@@ -1888,7 +1888,7 @@ def _prior_audit_revised(unit):
 
 
 def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=None, worker=None, control=None, spend_model=None, review_effect=None,
-             outside=None, check_control=None, red_baseline=None, gui_check=None):
+             outside=None, check_control=None, red_baseline=None, gui_check=None, confirm_deletions=None):
     """Run one unit up the route ladder until VERIFIED or out of rungs; apply a VERIFIED change. The receipt and
     the patch stay under the session's custody; the ledger records the unit's state. Without command protection the
     host checks run in the sandbox (command_protection.conversation_verifier) on the execution control (`control`, or
@@ -2555,6 +2555,31 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                                   else 'a consented GUI check did not finish')
                         row.update(verdict=verdict_, reason=reason)
                         result.update(verdict=verdict_, reason=reason, patch=row.get('patch'))
+            if verdict_ == 'VERIFIED' and state.get('conversation_flow') and not stop() and not unchanged_candidate and not has_goal_drift:
+                deleted = sorted(p for p, raw in changed.items() if raw is None)
+                if deleted:
+                    declared_deletes = {_strip_dot_slash(p) for p in (unit.get('delete_paths') or ())}
+                    undeclared = [p for p in deleted if _strip_dot_slash(p) not in declared_deletes]
+                    if undeclared:
+                        if confirm_deletions is not None:
+                            allowed_del, why_del = confirm_deletions(undeclared)
+                        else:
+                            allowed_del, why_del = (
+                                False,
+                                'undeclared file deletion(s) require declaration in delete_paths or interactive operator confirmation',
+                            )
+                        if not allowed_del:
+                            verdict_ = 'NOT_VERIFIED'
+                            reason = (
+                                f"Candidate deletes file(s) not declared in the plan's delete_paths "
+                                f"({', '.join(undeclared)}): {why_del}; nothing was applied."
+                            )
+                            row.update(verdict=verdict_, reason=reason, undeclared_deletions=undeclared)
+                            result.update(verdict=verdict_, reason=reason, patch=row.get('patch'),
+                                          applied=False, undeclared_deletions=undeclared)
+                        else:
+                            row['undeclared_deletions_confirmed'] = undeclared
+                            result['undeclared_deletions_confirmed'] = undeclared
             if verdict_ == 'VERIFIED' and review is not None:
                 observed=verification_evidence(session_path) if session_path is not None else []
                 if candidate:
@@ -2564,6 +2589,8 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                         observed=[*verification_evidence(sessions[-1]),*observed]
                 assessment = review(tree, deployment, unit, changed, {'before': row['before'], 'after': row['after'],
                     **({'gui_checks': gui_details} if gui_details else {}),
+                    **({'undeclared_deletions_confirmed': row['undeclared_deletions_confirmed']}
+                       if row.get('undeclared_deletions_confirmed') else {}),
                     **({'checks_set_aside': {'checks': set_aside, 'why': 'red before any change; the user chose to '
                         'judge the change without them, so they did not run after it'}} if set_aside else {}),
                     **({'host_baseline_metadata':row['host_baseline_metadata']} if row.get('host_baseline_metadata') else {}),

@@ -111,6 +111,9 @@ class ProjectPermissions:
                     self.set_status('Not saved · .tare/checks.json was not changed' if choice in (None, 'deny')
                                     else 'Saved .tare/checks.json · active for this conversation' if active_now
                                     else 'Saved .tare/checks.json · explicit checks still take precedence here')
+                elif request.get('kind') == 'deletions':
+                    self.set_status('Deletion declined · candidate kept unapplied' if choice in (None, 'deny')
+                                    else 'Deletion confirmed · continuing verification')
                 else:
                     self.set_status('Permission denied.' if choice == 'deny' else
                                     'Plan sent back for changes · nothing was implemented' if choice == 'change' else
