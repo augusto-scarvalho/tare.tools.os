@@ -788,3 +788,166 @@ def test_zero_edit_correction_on_retained_candidate_skips_recheck_and_duplicate_
     assert len(review_calls) == 1  # no duplicate audit on the unchanged patch
     assert len(check_runs) == 1    # only baseline before-check ran; checks_after skipped
     assert 'made no changes' in second['checks_after']
+
+
+def test_retained_candidate_preserves_project_baseline_and_legacy_candidate_does_not_claim_green_before(
+        setup, tmp_path, monkeypatch):
+    """#30: checks before on a retained candidate must report the unchanged project's baseline, not the candidate's."""
+    import sys
+    from pathlib import Path
+    config, custody, root = setup
+    (root / 'a.py').write_bytes(b'value = 1\n')
+    repository(root)
+    config.update(conversation_flow=True, writable={'repo': ['a.py']},
+                  verifiers={'check': {'repository': 'repo',
+                      'argv': [sys.executable, '-B', '-c', "assert open('a.py').read().strip() == 'value = 2'"]}})
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path / 'storage'))
+    monkeypatch.setattr(work_units, 'routes', lambda *a, **kw: iter([('worker', deployment())]))
+    state = {'config': config, 'conversation_flow': True, 'deployment': deployment(),
+             'limits': {'max_model_calls': 30}, 'deadline_utc': None}
+    unit_args = {'title': 'Fix value', 'target_paths': ['a.py'],
+                 'criteria': ['a.py equals value = 2'], 'verifiers': ['check']}
+
+    def first_worker(child, *args, **kwargs):
+        (Path(child['repositories']['repo']) / 'a.py').write_bytes(b'value = 2\n')
+        return {'status': 'PROPOSED', 'model_calls': 1}
+
+    monkeypatch.setattr(native_agent, 'run_session', first_worker)
+    first = work_units.run_unit(
+        custody, state, unit_args, lambda: False,
+        review=lambda *a: {'verdict': 'REVISE', 'summary': 'Add comment.', 'findings': [], 'sources': [], 'reference_sources': []},
+    )
+    assert first['verdict'] == 'NOT_REVIEWED' and first.get('candidate')
+    assert first['candidate']['project_baseline']['state'] == 'red'
+
+    # 1) Correction on the retained candidate keeps the unchanged project's red baseline ('red before, green after').
+    monkeypatch.setattr(native_agent, 'run_session', lambda child, *a, **kw: (
+        (Path(child['repositories']['repo']) / 'a.py').write_bytes(b'  value = 2\n'),
+        {'status': 'PROPOSED', 'model_calls': 1},
+    )[1])
+    second = work_units.run_unit(
+        custody, state, unit_args, lambda: False,
+        review=lambda *a: {'verdict': 'ACCEPT', 'sources': [], 'reference_sources': []},
+        candidate=first['candidate'],
+    )
+    assert second['verdict'] == 'VERIFIED' and second['reason'] == 'red before, green after'
+    assert '(exit 1)' in second['checks_before'] and 'AssertionError' in second['checks_before']
+
+    # 2) A legacy retained candidate without project_baseline must never falsely claim 'green before and after'.
+    (root / 'a.py').write_bytes(b'value = 1\n')
+    legacy_candidate = {k: v for k, v in first['candidate'].items() if k != 'project_baseline'}
+    legacy_candidate['review_only'] = True
+    third = work_units.run_unit(
+        custody, state, unit_args, lambda: False,
+        review=lambda *a: {'verdict': 'ACCEPT', 'sources': [], 'reference_sources': []},
+        candidate=legacy_candidate,
+    )
+    assert third['verdict'] == 'VERIFIED'
+    assert 'retained candidate, not the unchanged project' in third['reason']
+    assert 'green before and after' not in third['reason']
+
+
+def test_affected_python_tests_catches_uncovered_consumer_regression(setup, tmp_path, monkeypatch):
+    """#21: narrow pytest-tests runs also execute uncovered tests referencing altered public Python symbols."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    config, custody, root = setup
+    (root / 'schema_mod.py').write_text('TOOL_SPECS = {"alpha": 1}\n', encoding='utf-8')
+    (root / 'tests').mkdir()
+    (root / 'tests' / 'test_targeted.py').write_text(
+        'import schema_mod\ndef test_targeted(): assert "beta" in schema_mod.TOOL_SPECS\n',
+        encoding='utf-8',
+    )
+    (root / 'tests' / 'test_consumer.py').write_text(
+        'import schema_mod\ndef test_consumer(): assert schema_mod.TOOL_SPECS["alpha"] == 1\n',
+        encoding='utf-8',
+    )
+    (root / 'tests' / 'test_unrelated.py').write_text(
+        'def test_unrelated(): assert True\n',
+        encoding='utf-8',
+    )
+    repository(root)
+    monkeypatch.setattr(turn_engine, 'project_python', lambda path: sys.executable)
+    config.update(conversation_flow=True, writable={'repo': ['schema_mod.py']}, verifiers={
+        'tests': {'repository': 'repo', 'argv': [sys.executable, '-m', 'pytest', '-q']}})
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path / 'storage'))
+    monkeypatch.setattr(work_units, 'routes', lambda *a, **kw: iter([('worker', deployment())]))
+    custody.mkdir(parents=True, exist_ok=True)
+    (custody / work_units.LEDGER).write_text(json.dumps({'plan': {'units': [{
+        'key': 'u1', 'title': 'Update TOOL_SPECS', 'target_paths': ['schema_mod.py'],
+        'criteria': ['Add beta to TOOL_SPECS without breaking consumers'],
+        'verifiers': ['tests'], 'test_paths': ['tests/test_targeted.py'], 'depends_on': [],
+    }]}}), encoding='utf-8')
+
+    # Direct unit check of affected_python_tests selection + ubiquitous-symbol filtering.
+    found = work_units.affected_python_tests(
+        root, 'HEAD', {'schema_mod.py': b'TOOL_SPECS = {"beta": 2}\n'},
+        existing=['tests/test_targeted.py'],
+    )
+    assert found == ['tests/test_consumer.py']
+    assert work_units.affected_python_tests(
+        root, 'HEAD', {'schema_mod.py': b'TOOL_SPECS = {"beta": 2}\n'},
+        existing=['tests/test_targeted.py'], max_symbol_df=1,
+    ) == []  # TOOL_SPECS appears in 2 test files, so df=2 exceeds max_symbol_df=1
+
+    # End-to-end run_unit: worker drops "alpha" while adding "beta" -> targeted passes, impacted consumer fails!
+    def breaking_worker(child, *args, **kwargs):
+        (Path(child['repositories']['repo']) / 'schema_mod.py').write_text('TOOL_SPECS = {"beta": 2}\n', encoding='utf-8')
+        return {'status': 'PROPOSED', 'model_calls': 1}
+
+    monkeypatch.setattr(native_agent, 'run_session', breaking_worker)
+    token = work_units.CHECK_PORT.set(lambda argv, **kwargs: subprocess.run(argv, **kwargs))
+    try:
+        broken = work_units.run_unit(
+            custody, {'config': config, 'conversation_flow': True, 'deployment': deployment(),
+                      'limits': {'max_model_calls': 30}, 'deadline_utc': None},
+            {'unit': 'u1'}, lambda: False,
+            review=lambda *a: {'verdict': 'ACCEPT', 'sources': [], 'reference_sources': []},
+        )
+    finally:
+        work_units.CHECK_PORT.reset(token)
+    assert broken['verdict'] == 'NOT_VERIFIED'
+    assert broken.get('impacted_tests') == ['tests/test_consumer.py']
+    assert 'pytest-impact:tests/test_consumer.py' in broken['checks_after']
+
+    # A review_only recheck of that broken retained candidate must also run the impacted consumer test and stay NOT_VERIFIED.
+    assert broken.get('candidate')
+    recheck_cand = {**broken['candidate'], 'review_only': True}
+    token = work_units.CHECK_PORT.set(lambda argv, **kwargs: subprocess.run(argv, **kwargs))
+    try:
+        rechecked = work_units.run_unit(
+            custody, {'config': config, 'conversation_flow': True, 'deployment': deployment(),
+                      'limits': {'max_model_calls': 30}, 'deadline_utc': None},
+            {'unit': 'u1'}, lambda: False,
+            review=lambda *a: {'verdict': 'ACCEPT', 'sources': [], 'reference_sources': []},
+            candidate=recheck_cand,
+        )
+    finally:
+        work_units.CHECK_PORT.reset(token)
+    assert rechecked['verdict'] == 'NOT_VERIFIED'
+    assert rechecked.get('impacted_tests') == ['tests/test_consumer.py']
+    assert 'pytest-impact:tests/test_consumer.py' in rechecked['checks_after']
+
+    # Worker preserving "alpha" while adding "beta" passes both targeted and impacted consumer tests.
+    def preserving_worker(child, *args, **kwargs):
+        (Path(child['repositories']['repo']) / 'schema_mod.py').write_text(
+            'TOOL_SPECS = {"alpha": 1, "beta": 2}\n', encoding='utf-8',
+        )
+        return {'status': 'PROPOSED', 'model_calls': 1}
+
+    monkeypatch.setattr(native_agent, 'run_session', preserving_worker)
+    token = work_units.CHECK_PORT.set(lambda argv, **kwargs: subprocess.run(argv, **kwargs))
+    try:
+        fixed = work_units.run_unit(
+            custody, {'config': config, 'conversation_flow': True, 'deployment': deployment(),
+                      'limits': {'max_model_calls': 30}, 'deadline_utc': None,
+                      'operator_delivery_retry': True},
+            {'unit': 'u1'}, lambda: False,
+            review=lambda *a: {'verdict': 'ACCEPT', 'sources': [], 'reference_sources': []},
+        )
+    finally:
+        work_units.CHECK_PORT.reset(token)
+    assert fixed['verdict'] == 'VERIFIED' and fixed.get('applied') is True
+    assert fixed.get('impacted_tests') == ['tests/test_consumer.py']
+
