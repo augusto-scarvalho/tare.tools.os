@@ -52,6 +52,7 @@ COMMANDS = (('/new', '', 'Save this conversation and start a new one'),
             ('/usage', '', 'Inspect recorded conversation usage and limits'),
             ('/delivery', '', 'Compare full delivery costs from an existing study'),
             ('/challenger', '', 'Configure automatic experiments and review challenger results'),
+            ('/storage', '', 'Show disk usage and preview safe cleanup'),
             ('/delegation', '', 'Choose delegated planner and explorer models and shared task limits'),
             ('/routes', '', 'Choose the routes per role and their fallback order'),
             ('/guidance', '', 'Read and change the guidance tare and each CLI send to the models'),
@@ -158,6 +159,22 @@ def explicit(text):
         raise ValueError('/work requires exactly one Work ID.')
     return {'flow': flow, 'reason': 'Explicit operator command; no interpretation call.',
             'question': '', 'demand': body}
+
+
+def slash_error(text):
+    """Short one-line operator hint for an invalid or incomplete /command."""
+    head = text.strip().partition(' ')[0]
+    cmd = head.lower()
+    if cmd == '/work':
+        return 'Usage: /work WORK-ID (one Work ID, no spaces).'
+    for name, usage, _ in COMMANDS:
+        if name == cmd:
+            if usage:
+                return f'Usage: {name} {usage}'
+            if name in CONVERSATION_COMMANDS:
+                return f'{name} is available in Conversation mode.'
+            return f'{name} takes no arguments.'
+    return f'Unknown command "{head}". Type / for commands or /help.'
 
 
 def validate(text):

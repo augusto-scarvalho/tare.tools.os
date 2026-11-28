@@ -760,3 +760,6 @@ class ConversationNavigation:
             elif event.key in {'r', 'f2'} and self.focused is self.query_one('#conversation-list'):
                 self.action_rename_highlighted()
                 event.stop(); event.prevent_default()
+        elif self.panel == 'workspace' and event.key == 'escape':
+            self.action_workspace()
+            event.stop(); event.prevent_default()

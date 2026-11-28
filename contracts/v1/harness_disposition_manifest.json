@@ -2311,8 +2311,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns experience and flow selection; native text inference and execution owners are reused.",
-      "size_bytes": 19500,
-      "sha256": "c5289d857d117ecbfcb83aa951af9d4cdbd8201105b115e327e06a3b745c3aaa"
+      "size_bytes": 20192,
+      "sha256": "67ed3885dae7ee67d33db45159146a12d50d8fc8a0e3a5bec0cd55423dd62393"
     },
     {
       "name": "console_fleet.py",
@@ -2391,8 +2391,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS presents existing conversation checkpoints; execution and recovery remain with their owners.",
-      "size_bytes": 31809,
-      "sha256": "60b1eb05d7e765ab13b64d5937d77022013a4b8b3e79baf9607ee8861d2e5095"
+      "size_bytes": 31961,
+      "sha256": "f48eb97f524b70c58eeae4a17e7e49616fc1d6a6715fcff8a0abec96caedeaf6"
     },
     {
       "name": "console_output.py",
@@ -2731,8 +2731,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns conversation and cross-flow navigation; execution and evidence owners stay unchanged.",
-      "size_bytes": 42496,
-      "sha256": "8de0fe70976b7cb3392d423f7df0e81e0b4d24d567891183a110900252f5c842"
+      "size_bytes": 42550,
+      "sha256": "f8f052f3bd37fea2c599426e1f8b370739da22d912d43494ae4dda2471d4a6f1"
     },
     {
       "name": "demand_outcome.py",
@@ -3151,8 +3151,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "Native flows/TUI composition qualified in the post-Aider roadmap; provider and tactical loop owners remain Kernel and Runtime.",
-      "size_bytes": 192733,
-      "sha256": "157b5fec75eabaa25050e1146ed70bc1675ebe59bfc3275948dd068d0763fabb"
+      "size_bytes": 193934,
+      "sha256": "39e24b0fd22578f0d7bb318e8c8d2a7ff37d4ab10d733a0b342245266fc40fc1"
     },
     {
       "name": "native_continuity.py",
