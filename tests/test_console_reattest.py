@@ -95,38 +95,43 @@ def test_a_saved_auditor_that_a_new_audit_would_refuse_shows_the_note_without_th
 
 
 def test_the_button_asks_and_cancel_or_escape_change_nothing(tmp_path):
+    from test_console_entry import until
     async def scenario():
         backend = OfferBackend((STALE, ''))
         app = WorkConsole(tmp_path, backend=backend, initial_mode='work')
         async with app.run_test(size=(132, 44)) as pilot:
             await opened(app, pilot)
-            app.query_one('#reattest-work', Button).focus()
+            button = app.query_one('#reattest-work', Button)
             for leave in ('escape', 'enter'):  # Escape, then the focused Cancel
+                button.focus()
+                await until(pilot, lambda: app.focused is button and not button.has_class('-active'))
                 await pilot.press('enter')  # keyboard only: the focused button asks
-                await pilot.pause()
-                assert isinstance(app.screen, ReattestPanel)
+                await until(pilot, lambda: isinstance(app.screen, ReattestPanel))
                 assert app.focused.id == 'reattest-cancel'
                 assert 'kept aside' in str(app.screen.query(Static).first().render())
                 assert 'new model calls' in str(app.screen.query(Static).first().render())
                 await pilot.press(leave)
-                await pilot.pause()
-                assert not isinstance(app.screen, ReattestPanel)
+                await until(pilot, lambda: not isinstance(app.screen, ReattestPanel))
                 assert not backend.launches and not app.busy
                 assert shown(app)
     asyncio.run(scenario())
 
 
 def test_confirm_runs_the_ordinary_resume_with_reattest_and_drops_the_retry_options(tmp_path):
+    from test_console_entry import until
     async def scenario():
         backend = OfferBackend((MISMATCH, ''))
         app = WorkConsole(tmp_path, backend=backend, initial_mode='work')
         async with app.run_test(size=(132, 44)) as pilot:
             await opened(app, pilot)
             app.query_one('#retry-audit').value = True  # the CLI refuses it together with --reattest
-            app.query_one('#reattest-work', Button).focus()
+            button = app.query_one('#reattest-work', Button)
+            button.focus()
+            await until(pilot, lambda: app.focused is button)
             await pilot.press('enter')
-            await pilot.pause()
+            await until(pilot, lambda: isinstance(app.screen, ReattestPanel))
             await pilot.press('tab', 'enter')  # Cancel -> the confirming button
+            await until(pilot, lambda: not isinstance(app.screen, ReattestPanel))
             await app.workers.wait_for_complete()
             await pilot.pause()
             [args] = backend.launches
