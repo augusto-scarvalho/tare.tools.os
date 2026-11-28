@@ -30,7 +30,7 @@ from .windows_isolation import windows_isolation_factory
 from .worker_wait import remove, steady
 
 REVIEWS = ('auto', 'tare', 'codex', 'both')
-BACKENDS = ('mxc', 'codex')
+BACKENDS = ('mxc', 'codex', 'bwrap')
 DEFAULTS = {'review': 'codex', 'backend': 'mxc', 'max_reviews': 6, 'review_seconds': 60}
 CLASSIFIERS = ('model', 'jev')
 REVIEW_POLICIES = ('always', 'on_demand')
@@ -283,6 +283,25 @@ def saved(value):
     return result
 
 
+def _is_host_conversation_diff(argv):
+    """True only for tare's own host-generated read-only `git -c core.fsmonitor=false ... diff --check HEAD -- <paths>`."""
+    if not argv or Path(argv[0]).stem.lower() != 'git':
+        return False
+    rest = list(argv[1:])
+    if rest[:2] != ['-c', 'core.fsmonitor=false']:
+        return False
+    rest = rest[2:]
+    if rest[:2] == ['-c', 'core.whitespace=trailing-space,space-before-tab,cr-at-eol']:
+        rest = rest[2:]
+    if rest[:4] != ['diff', '--check', 'HEAD', '--'] or len(rest) < 5:
+        return False
+    return all(
+        isinstance(p, str) and p and not p.startswith('-') and not Path(p).is_absolute()
+        and '..' not in p.replace('\\', '/').split('/')
+        for p in rest[4:]
+    )
+
+
 def factory(config,deployment,custody,public_context,invocation_id,activity=None,*,host_checks=False,checks_only=False):
     """checks_only: a session or candidate without command protection. The same sandbox and policy run only its
     host-registered checks (and read-only search), with no classifier, reviewer or review budget."""
@@ -311,10 +330,15 @@ def factory(config,deployment,custody,public_context,invocation_id,activity=None
             options.pop('jev_model',None)
         if disabled:options={**options,'judge_override':'disabled'}
         jev=not disabled and options.get('classifier') in ('jev','local')
-    if checks_only and sys.platform=='linux':
-        options['backend']='bwrap'  # bubblewrap; each receipt names it
-    elif sys.platform!='win32':
-        raise ValueError('Protected commands currently require Windows; no unisolated fallback.')
+    if sys.platform=='linux':
+        if not checks_only and options['backend']=='codex':
+            raise ValueError('Codex sandbox backend requires Windows; use the Linux bubblewrap sandbox.')
+        options={**options,'backend':'bwrap'}  # bubblewrap; each receipt names it
+    elif sys.platform=='win32':
+        if options['backend']=='bwrap':
+            raise ValueError('Linux bubblewrap backend requires Linux; use MXC or Codex on Windows.')
+    else:
+        raise ValueError('Protected commands require Windows or Linux (bubblewrap); no unisolated fallback.')
     if config.get('terminal') or len(config['repositories'])!=1:
         raise ValueError('Protected commands require one project and no interactive terminal.')
     def public_request():
@@ -592,11 +616,17 @@ def factory(config,deployment,custody,public_context,invocation_id,activity=None
                             'allowed':allowed,'reason':decision.reason,'assessments':[]})
                     return decision
                 native_check=False
+                host_diff_check=False
                 if staged_effects and Path(action.cwd).resolve()==root:
-                    declared={tuple(v['argv']) for v in config.get('verifiers',{}).values()}
+                    verifiers_map=config.get('verifiers',{})
+                    declared={tuple(v['argv']) for v in verifiers_map.values()}
                     if tuple(action.argv) in declared:
                         if host_checks:
                             native_check=True  # this binding exposes read/verify only
+                            diff_entry=verifiers_map.get('conversation-diff')
+                            if (diff_entry and tuple(diff_entry['argv'])==tuple(action.argv)
+                                    and _is_host_conversation_diff(action.argv)):
+                                host_diff_check=True
                         else:
                             # The Runtime journal binds this effect to a named
                             # verifier. Raw argv cannot supply this provenance.
@@ -607,15 +637,22 @@ def factory(config,deployment,custody,public_context,invocation_id,activity=None
                                     if event['kind']=='effect_requested' and event['effect_id']==action.effect_id:
                                         call=event['tool_call']
                                         name=json.loads(call['arguments_json']).get('name')
-                                        native_check=(call['name']=='verify' and name in config['verifiers']
-                                            and tuple(config['verifiers'][name]['argv'])==tuple(action.argv))
+                                        native_check=(call['name']=='verify' and name in verifiers_map
+                                            and tuple(verifiers_map[name]['argv'])==tuple(action.argv))
                                         break
-                if (native_search or native_check) and (options.get('review_policy')=='on_demand'
-                        or automatic and options.get('review_policy')!='always'):
-                    decision=ActionDecision(True,'Host-owned registered check in a private candidate; no model assessment required.'
-                        if native_check else 'Host-owned read-only source search; no model assessment required.')
+                on_demand_ok=(options.get('review_policy')=='on_demand'
+                              or automatic and options.get('review_policy')!='always')
+                if (host_diff_check and options.get('review_policy')!='always') or (
+                        (native_search or native_check) and on_demand_ok):
+                    diff_only=host_diff_check and not on_demand_ok
+                    decision=ActionDecision(True,
+                        'Host-generated read-only diff check in a private candidate; no model assessment or prompt required.'
+                        if diff_only else (
+                            'Host-owned registered check in a private candidate; no model assessment required.'
+                            if native_check else 'Host-owned read-only source search; no model assessment required.'))
                     observed[action.effect_id]=decision
-                    routine_ports[action.effect_id]='host_named_verifier' if native_check else 'host_read_only_port'
+                    routine_ports[action.effect_id]=('host_diff_check' if diff_only else
+                        'host_named_verifier' if native_check else 'host_read_only_port')
                     append({'kind':'command_review_decision','effect_id':action.effect_id,
                             'allowed':True,'reason':decision.reason,'assessments':[]})
                     return decision
@@ -697,7 +734,9 @@ def factory(config,deployment,custody,public_context,invocation_id,activity=None
                 if triage.verdict=='ROUTINE_ELIGIBLE' and options.get('review_policy')=='on_demand':
                     report['review_status']='not_required'
             if disabled:report['classifier']='disabled'
-            if disabled and options['review'] in ('tare','both') or local_classification and not decision.observations:
+            if (action.effect_id not in routine_ports
+                    and (disabled and options['review'] in ('tare','both')
+                         or local_classification and not decision.observations)):
                 report.update(classifier='disabled' if disabled else 'local_unavailable',
                     review_status='not_reviewed_this_turn' if decision.reason==UNREVIEWED else
                                   'operator_yolo' if 'YOLO' in decision.reason else 'human_approved')
