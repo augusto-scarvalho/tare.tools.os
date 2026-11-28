@@ -3,6 +3,7 @@ session's own tree (uncommitted bytes included). tare runs the unit's checks bef
 and applies only a VERIFIED change, file by file, when each file still holds the bytes the child started from.
 Off by default (experiment implement_child); the model never writes a check command. Phase 3 (D8): the session may
 hand several units of its plan at once, run in parallel when it asks or the operator turned it on."""
+import ast
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import contextvars
@@ -19,6 +20,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import uuid
 
 from .work_forms import LEDGER, MAX_UNITS, lint, literal
@@ -1013,7 +1015,133 @@ def run_gui_checks(tree, gui_commands, decide_gui, *, stop=lambda: False, job=No
     return overall, clip('\n'.join(outputs)), details
 
 
-def verdict(before, after, changed, protected, retry):
+_GENERIC_IMPACT_SYMBOLS = frozenset({
+    'main', 'init', 'setup', 'teardown', 'config', 'default', 'defaults', 'result', 'results',
+    'state', 'status', 'value', 'values', 'items', 'data', 'error', 'errors', 'path', 'paths',
+    'root', 'name', 'names', 'text', 'args', 'kwargs', 'options', 'context', 'client', 'server',
+    'handler', 'helper', 'utils', 'common', 'types', 'models', 'schema', 'version', 'logger',
+    'logging', 'check', 'checks', 'test', 'tests', 'load', 'save', 'read', 'write', 'parse',
+    'build', 'format', 'render', 'update', 'delete', 'remove', 'create', 'close', 'open',
+    'start', 'stop', 'wait', 'send', 'call', 'make', 'find', 'list', 'dict', 'json',
+})
+_IMPACT_SKIP_DIRS = frozenset({'.git', '.venv', 'venv', 'node_modules', 'satellites', '__pycache__', '.pytest_cache'})
+
+
+def _top_level_python_symbols(source):
+    """Map public top-level Python symbol names (len >= 4) to canonical AST dumps."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return {}
+    out = {}
+    for node in tree.body:
+        names = []
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.append(node.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    names.append(target.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.append(node.target.id)
+        for name in names:
+            if not name.startswith('_') and len(name) >= 4 and name.lower() not in _GENERIC_IMPACT_SYMBOLS:
+                out[name] = ast.dump(node, include_attributes=False)
+    return out
+
+
+def _is_python_test_path(rel):
+    norm = rel.replace('\\', '/').lstrip('./')
+    parts = norm.split('/')
+    base = parts[-1]
+    return norm.endswith('.py') and (
+        'tests' in parts[:-1] or base.startswith('test_') or base.endswith('_test.py')
+    )
+
+
+def affected_python_tests(tree, base, changed, *, existing=(), manual_paths=(), max_extra=8,
+                          max_symbol_df=12, max_test_files=500, max_file_bytes=512 * 1024):
+    """Find uncovered pytest files referencing public top-level symbols altered by `changed`.
+
+    Pure stdlib, offline, bounded, and symlink-safe: adds only test files referencing specific
+    altered public symbols (document frequency 1..max_symbol_df) or a directly matching module stem.
+    """
+    tree = Path(tree)
+    altered_symbols = set()
+    altered_stems = set()
+    for rel, raw in changed.items():
+        norm = rel.replace('\\', '/').lstrip('./')
+        if not norm.endswith('.py') or _is_python_test_path(norm):
+            continue
+        new_syms = _top_level_python_symbols(raw.decode('utf-8', errors='replace')) if raw is not None else {}
+        old_raw = base_bytes(tree, base, norm)
+        old_syms = _top_level_python_symbols(old_raw.decode('utf-8', errors='replace')) if old_raw is not None else {}
+        for sym in set(old_syms) | set(new_syms):
+            if old_syms.get(sym) != new_syms.get(sym):
+                altered_symbols.add(sym)
+        stem = Path(norm).stem
+        if len(stem) >= 5 and stem != '__init__' and stem.lower() not in _GENERIC_IMPACT_SYMBOLS:
+            altered_stems.add(stem)
+    if not altered_symbols and not altered_stems:
+        return []
+    covered = {test_file(p).replace('\\', '/').lstrip('./') for p in existing} | {
+        p.replace('\\', '/').lstrip('./') for p in manual_paths
+    }
+    test_files = []
+    for dirpath, dirnames, filenames in os.walk(tree):
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d not in _IMPACT_SKIP_DIRS and not (Path(dirpath) / d).is_symlink()
+        )
+        for fname in sorted(filenames):
+            if not (fname.endswith('.py') and (fname.startswith('test_') or fname.endswith('_test.py'))):
+                continue
+            full = Path(dirpath) / fname
+            if full.is_symlink():
+                continue
+            rel = full.relative_to(tree).as_posix()
+            if 'tests' not in rel.split('/')[:-1]:
+                continue
+            test_files.append((rel, full))
+            if len(test_files) >= max_test_files:
+                break
+        if len(test_files) >= max_test_files:
+            break
+    if not test_files:
+        return []
+    tokens = sorted(altered_symbols | altered_stems, key=len, reverse=True)
+    pattern = re.compile(r'\b(?:' + '|'.join(re.escape(t) for t in tokens) + r')\b')
+    sym_df = {}
+    hits_by_file = {}
+    for rel, full in test_files:
+        try:
+            if full.stat().st_size > max_file_bytes:
+                continue
+            content = full.read_text(encoding='utf-8', errors='replace')
+        except OSError:
+            continue
+        matched = set(pattern.findall(content))
+        if not matched:
+            continue
+        for tok in matched:
+            sym_df[tok] = sym_df.get(tok, 0) + 1
+        if rel not in covered:
+            hits_by_file[rel] = matched
+    specific_syms = {s for s in altered_symbols if 1 <= sym_df.get(s, 0) <= max_symbol_df}
+    scored = []
+    for rel, matched in hits_by_file.items():
+        sym_hits = matched & specific_syms
+        stem_hits = matched & altered_stems
+        direct_name = any(Path(rel).stem == f'test_{s}' for s in altered_stems)
+        if not sym_hits and not direct_name:
+            continue
+        score = len(sym_hits) * 4 + (3 if direct_name else 0) + len(stem_hits)
+        scored.append((-score, rel))
+    scored.sort()
+    return [rel for _, rel in scored[:max_extra]]
+
+
+def verdict(before, after, changed, protected, retry, *, baseline_scope='project'):
     """VERIFIED, NOT_VERIFIED or INCONCLUSIVE, and why; `retry` reruns the checks once (a flaky check)."""
     if not changed:
         return 'INCONCLUSIVE', 'the implementer changed nothing'
@@ -1023,6 +1151,8 @@ def verdict(before, after, changed, protected, retry):
     if 'inconclusive' in (before, after):
         return 'INCONCLUSIVE', 'a check did not finish'
     if after == 'green':
+        if baseline_scope != 'project':
+            return 'VERIFIED', 'green after (checks before ran on the retained candidate, not the unchanged project)'
         return 'VERIFIED', 'red before, green after' if before == 'red' else 'green before and after (the change keeps them green)'
     if before == 'green' and retry() == 'green':
         return 'VERIFIED', 'green after a second run (the check is flaky)'
@@ -1959,6 +2089,8 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
             brief_options=dict(references=references,executables=command_runtimes,host_review=bool(review))
             instruction, inputs = (('', []) if candidate and candidate.get('review_only') else
                 worker_brief(brief_unit,worker_commands,args.get('note'),**brief_options))
+            registered = {}
+            checked_outside = None
             if state.get('conversation_flow') and config.get('command_protection'):
                 if control is None:
                     raise ValueError('Protected verification requires the current execution control.')
@@ -1972,11 +2104,11 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                 registered = {**session_suite(verification_config, repository), **commands}
                 # This rung's deployment produced the code under check (a new attempt, a recheck, a waiting worker):
                 # a local model's work never runs outside the sandbox on the project's saved "always".
-                checked = outside
+                checked_outside = outside
                 if outside is not None and deployment.get('native_profile') and local(deployment):
-                    checked = lambda name, argv, why: outside(name, argv, why, local_producer=True)
+                    checked_outside = lambda name, argv, why: outside(name, argv, why, local_producer=True)
                 check_token = CHECK_PORT.set(conversation_verifier(control or check_control, job, config, deployment,
-                    tree, unit, registered, outside=checked, cancelled=stop))
+                    tree, unit, registered, outside=checked_outside, cancelled=stop))
             # Import can create UID sidecars for existing scripts. Capture only
             # missing sidecars before the trusted host checks, never worker edits.
             missing_uids = [n+'.uid' for n in git(tree, 'ls-files', '--cached', '-z').decode().split('\0')
@@ -1998,6 +2130,48 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                 known={n:s for n,s in getattr(checked_before,'states',{}).items() if suite.get(n)==commands[n]}
                 suite_before={**known,**{n:s for n,(s,_) in suite_states(tree,
                     {n:a for n,a in suite.items() if n not in known}, **timeout_kw).items()}}
+            saved_project_baseline = (
+                candidate.get('project_baseline')
+                if (candidate and not waiting and isinstance(candidate.get('project_baseline'), dict))
+                else None
+            )
+            if not candidate and not waiting:
+                project_baseline = {
+                    'state': before,
+                    'output': row['before'],
+                    'states': dict(getattr(checked_before, 'states', {})),
+                    'suite': dict(suite_before),
+                }
+                baseline_scope = 'project'
+                project_before = before
+                project_before_output = row['before']
+                project_before_states = dict(getattr(checked_before, 'states', {}))
+            else:
+                saved_states = (saved_project_baseline or {}).get('states')
+                saved_suite = (saved_project_baseline or {}).get('suite')
+                if isinstance(saved_suite, dict):
+                    suite_before = {
+                        n: (saved_suite[n] if n in saved_suite else ('unknown' if s == 'red' else s))
+                        for n, s in suite_before.items()
+                    }
+                else:
+                    # Never treat a check failing on an already-modified retained candidate as pre-existing red.
+                    suite_before = {n: ('unknown' if s == 'red' else s) for n, s in suite_before.items()}
+                if isinstance(saved_states, dict) and set(commands) <= set(saved_states):
+                    project_baseline = saved_project_baseline
+                    baseline_scope = 'project'
+                    project_before_states = {n: saved_states[n] for n in commands}
+                    project_before = (
+                        'inconclusive' if 'inconclusive' in project_before_states.values()
+                        else ('red' if 'red' in project_before_states.values() else 'green')
+                    )
+                    project_before_output = saved_project_baseline.get('output') or ''
+                else:
+                    project_baseline = saved_project_baseline
+                    baseline_scope = 'candidate'
+                    project_before = before
+                    project_before_output = row['before']
+                    project_before_states = None
             set_aside = []
             # Checks red on the unchanged project, after any sandbox question settled: ask before paying an
             # implementer. Not on a retained candidate or a waiting worker (their tree already holds a change),
@@ -2038,6 +2212,14 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                 worker_commands = {n: a for n, a in worker_commands.items() if n not in carried}
                 if before == 'red':  # an unfinished check keeps the baseline inconclusive
                     before = 'red' if any(checked_before.states.get(n) == 'red' for n in commands) else 'green'
+                if project_before_states is not None:
+                    project_before_states = {n: s for n, s in project_before_states.items() if n in commands}
+                    project_before = (
+                        'inconclusive' if 'inconclusive' in project_before_states.values()
+                        else ('red' if 'red' in project_before_states.values() else 'green')
+                    )
+                    if project_baseline is not None and not candidate and not waiting:
+                        project_baseline = {**project_baseline, 'state': project_before, 'states': dict(project_before_states)}
                 if not (candidate and candidate.get('review_only')):
                     instruction, inputs = worker_brief(brief_unit, worker_commands, args.get('note'), **brief_options)
             child = {'schema': 'tare.tools/native-agent-config/1', 'role': 'implementer',
@@ -2172,6 +2354,50 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                 added_or_modified = [name for name, raw in changed.items() if raw is not None]
                 if added_or_modified:
                     git(tree, 'add', '--intent-to-add', '--', *added_or_modified)
+            after_commands = dict(commands)
+            extra_commands = {}
+            if (state.get('conversation_flow') and changed and not stop() and not unchanged_candidate
+                    and not has_goal_drift
+                    and any(n.startswith('pytest-tests:') for n in commands)
+                    and 'tests' not in commands):
+                from .turn_engine import project_checks as _project_checks, project_python as _project_python
+                manual_cfg = _project_checks(Path(config['repositories'][repository]))['manual']
+                manual_paths = {p for r_ in manual_cfg.values() for p in r_.get('paths') or ()}
+                existing_tests = list(unit.get('test_paths') or []) + [
+                    n[len('pytest-tests:'):].split('#', 1)[0]
+                    for n in commands if n.startswith('pytest-tests:')
+                ]
+                impacted = affected_python_tests(
+                    tree, base, changed, existing=existing_tests, manual_paths=manual_paths,
+                )
+                if impacted:
+                    py_exec = _project_python(Path(config['repositories'][repository]))
+                    from .candidate_checks import command as candidate_command
+                    for rel_test in impacted:
+                        cname = 'pytest-impact:' + rel_test
+                        argv_t = narrowed('pytest', py_exec, [rel_test])
+                        owned_t = candidate_command(tree, unit, py_exec, [rel_test])
+                        if owned_t is not None:
+                            argv_t = owned_t
+                        if not config.get('command_protection'):
+                            argv_t = pytest_scratch(argv_t, py_exec, tree)
+                        extra_commands[cname] = argv_t
+                    if config.get('command_protection'):
+                        from .command_protection import prepared_checks
+                        extra_commands = prepared_checks(extra_commands)
+                    after_commands.update(extra_commands)
+                    row['impacted_tests'] = impacted
+                    if check_token is not None and (config.get('command_protection') or default_checks):
+                        from .command_protection import conversation_verifier
+                        CHECK_PORT.reset(check_token)
+                        registered_after = {**registered, **extra_commands}
+                        if config.get('command_protection'):
+                            check_token = CHECK_PORT.set(conversation_verifier(
+                                control, job, config, deployment, tree, unit, registered_after))
+                        else:
+                            check_token = CHECK_PORT.set(conversation_verifier(
+                                control or check_control, job, config, deployment, tree, unit,
+                                registered_after, outside=checked_outside, cancelled=stop))
             if state.get('conversation_flow') and stop():
                 after, row['after'] = 'inconclusive', 'Not run: execution was stopped.'
             elif has_goal_drift:
@@ -2179,16 +2405,31 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
             elif unchanged_candidate:
                 after, row['after'] = 'inconclusive', 'Not run: the implementer made no changes to the retained candidate.'
             elif candidate and candidate.get('review_only'):
-                # No writer ran between these two phases. Keep the named check
-                # evidence; the independent audit and application gates remain.
-                checked_after=checked_before
-                after,row['after']=before,row['before']
+                # No writer ran between these two phases. Reuse the named check
+                # evidence, but still run any newly discovered impacted checks.
+                if extra_commands:
+                    if progress is not None:
+                        progress.begin('after')
+                    extra_checked = run_checks(tree, extra_commands, **timeout_kw)
+                    combined_states = {**getattr(checked_before, 'states', {}), **getattr(extra_checked, 'states', {})}
+                    combined_state = (
+                        'inconclusive' if 'inconclusive' in (before, extra_checked[0])
+                        else ('red' if 'red' in (before, extra_checked[0]) else 'green')
+                    )
+                    combined_output = '\n'.join(part for part in (row['before'], extra_checked[1]) if part)
+                    checked_after = Checked(combined_state, combined_output, combined_states)
+                    after, row['after'] = checked_after
+                else:
+                    checked_after=checked_before
+                    after,row['after']=before,row['before']
                 row['host_recheck_verification_reused']=True
             else:
                 if progress is not None:
                     progress.begin('after')
-                checked_after = run_checks(tree, commands, **timeout_kw)
+                checked_after = run_checks(tree, after_commands, **timeout_kw)
                 after, row['after'] = checked_after
+            if baseline_scope == 'project' and (candidate and not waiting):
+                row['before'] = project_before_output
             if row.get('host_baseline_metadata') and not unchanged_candidate and not has_goal_drift:
                 from .candidate_checks import MANIFEST
                 checked_changes=changed_files(tree,base)
@@ -2202,9 +2443,19 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
             elif has_goal_drift:
                 verdict_, reason, was_red = 'INCONCLUSIVE', 'the implementer reported a goal drift', []
             else:
-                verdict_, reason = verdict(before, after, changed, [] if review else protected, lambda: run_checks(tree, commands, **timeout_kw)[0])
-                was_red = ([n for n in already_red(checked_before, checked_after) if n in commands]
-                           if verdict_ == 'NOT_VERIFIED' else [])
+                verdict_before = project_before if baseline_scope == 'project' else before
+                verdict_, reason = verdict(
+                    verdict_before, after, changed, [] if review else protected,
+                    lambda: run_checks(tree, after_commands, **timeout_kw)[0],
+                    baseline_scope=baseline_scope,
+                )
+                before_for_red = (
+                    SimpleNamespace(states=project_before_states)
+                    if (baseline_scope == 'project' and project_before_states is not None)
+                    else None
+                )
+                was_red = ([n for n in already_red(before_for_red, checked_after) if n in after_commands]
+                           if (verdict_ == 'NOT_VERIFIED' and before_for_red is not None) else [])
             if state.get('conversation_flow') and not unchanged_candidate:
                 from .conversation_permissions import paths_allowed
                 if not paths_allowed(changed,unit['target_paths']):
@@ -2218,7 +2469,9 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                 reason += ('; not judged by ' + ', '.join(set_aside) +
                            ', which already failed before the change (the user\'s decision)')
             reported_files = [] if unchanged_candidate else sorted(changed)
-            row.update(verdict=verdict_, reason=reason, before_state=before, after_state=after, files=reported_files)
+            row.update(verdict=verdict_, reason=reason,
+                       before_state=(project_before if baseline_scope == 'project' else before),
+                       after_state=after, files=reported_files)
             if changed and not unchanged_candidate:
                 if row.get('host_baseline_metadata'):
                     patch = git(tree, 'diff', '--binary', base, '--')
@@ -2229,6 +2482,7 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                 row['patch'] = str(job/f'patch-{rung+1}.diff')
             result = {'verdict': verdict_, 'reason': reason, 'route': name, 'files': reported_files,
                       'checks_before': row['before'], 'checks_after': row['after'],
+                      **({'impacted_tests': row['impacted_tests']} if row.get('impacted_tests') else {}),
                       **{k: row[k] for k in ('needs', 'route_class', 'kind', 'class_source', 'kinds', 'critical', 'effort', 'effort_from') if k in row}}
             if was_red:
                 result['already_red'] = row['already_red'] = was_red
@@ -2247,6 +2501,7 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                 result['candidate'] = {'patch': row['patch'],
                     'sha256': hashlib.sha256(Path(row['patch']).read_bytes()).hexdigest(),
                     'producer': producer_reference(job,deployment), 'targets': proof, 'basis': basis,
+                    **({'project_baseline': project_baseline} if project_baseline is not None else {}),
                     **({'checks_set_aside': chosen} if chosen else {})}  # the choice travels with the change
             if state.get('conversation_flow') and stop():
                 result.update(verdict='INCONCLUSIVE', reason='Execution was stopped; no candidate was applied.', patch=row.get('patch'))
@@ -2376,7 +2631,7 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                     if progress is not None:
                         progress.begin('after')  # the checks before applying: the row leaves "audit"
                     moved = stale(tree, batch.applied)
-                    again = run_checks(tree, commands, **timeout_kw) if moved else ('green', '')
+                    again = run_checks(tree, after_commands, **timeout_kw) if moved else ('green', '')
                     if again[0] != 'green':
                         applied, files = 'CONFLICT', sorted(changed)
                         why = 'its checks fail with the units applied before it (' + ', '.join(moved) + '):\n' + again[1]
