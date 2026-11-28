@@ -694,12 +694,92 @@ def test_policy_refuses_pty_and_platform_without_fallback(host,monkeypatch):
     host.config['terminal']=True
     with pytest.raises(ValueError,match='interactive terminal'):host.build()
     host.config.pop('terminal')
-    for platform in ('linux','darwin'):  # Linux sandboxes only the checks of a project without protection
-        monkeypatch.setattr(protection,'sys',SimpleNamespace(platform=platform))
-        with pytest.raises(ValueError,match='require Windows'):host.build()
+    # Windows refuses linux-only bwrap backend; unsupported platforms (darwin) refuse both protected and checks_only.
+    host.config['command_protection']=protection.prepare({'review':'codex','backend':'bwrap'},host.deployment)
+    with pytest.raises(ValueError,match='requires Linux'):host.build()
+    host.config['command_protection']=protection.prepare({'review':'codex','backend':'mxc'},host.deployment)
+    monkeypatch.setattr(protection,'sys',SimpleNamespace(platform='darwin'))
+    with pytest.raises(ValueError,match='require Windows or Linux'):host.build()
     del host.config['command_protection']
-    with pytest.raises(ValueError,match='require Windows'):
+    with pytest.raises(ValueError,match='require Windows or Linux'):
         protection.factory(host.config,{},host.custody,'Run the checks.','invocation',checks_only=True)
+
+
+def test_linux_protected_commands_bind_bubblewrap_and_refuse_codex_backend(host, monkeypatch):
+    """#18 (TCP-04): Linux runs protected commands inside bubblewrap with full review/guard, refusing Codex backend."""
+    captured = []
+    original = protection.windows_isolation_factory
+    monkeypatch.setattr(protection, 'windows_isolation_factory', lambda **kw: captured.append(kw) or original(**kw))
+    monkeypatch.setattr(protection, 'sys', SimpleNamespace(
+        platform='linux', base_prefix=str(host.runtime), prefix=str(host.runtime), executable=str(host.executable)))
+    host.config['command_protection'] = protection.prepare({'review': 'codex', 'backend': 'mxc'}, host.deployment)
+    mediator = host.build()
+    assert captured[-1]['backend'] == 'bwrap'
+    assert captured[-1]['policy'].denied == ()
+    result = mediator.execute(host.facts(), host.effect)
+    assert result['command_protection']['backend'] == 'bwrap'
+    assert len(host.native) == 1 and host.effects == ['effect']
+    mediator.close()
+    # Codex sandbox backend is Windows-only and must fail closed on Linux.
+    host.config['command_protection'] = protection.prepare({'review': 'codex', 'backend': 'codex'}, host.deployment)
+    with pytest.raises(ValueError, match='Codex sandbox backend requires Windows'):
+        host.build()
+
+
+@pytest.mark.parametrize('review_policy,expect_prompt', [(None, False), ('always', True)])
+def test_host_conversation_diff_skips_redundant_prompt_unless_always(host, monkeypatch, tmp_path, review_policy, expect_prompt):
+    """#111: host-generated read-only conversation-diff skips redundant prompts when judges are off, unless policy=always."""
+    from relay import execution_scope as scope
+    storage = tmp_path / 'storage'
+    root = storage / 'wt' / '0123abcd'
+    root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(storage))
+    git_exe = host.runtime / 'git.exe'
+    git_exe.write_bytes(b'owned git fixture')
+    diff_argv = [str(git_exe), '-c', 'core.fsmonitor=false',
+                 '-c', 'core.whitespace=trailing-space,space-before-tab,cr-at-eol',
+                 'diff', '--check', 'HEAD', '--', 'a.py']
+    legacy_diff_argv = [str(git_exe), '-c', 'core.whitespace=trailing-space,space-before-tab,cr-at-eol',
+                        'diff', '--check', 'HEAD', '--', 'a.py']
+    other_argv = [str(host.executable), '-c', 'print(1)']
+    host.config['repositories'] = {'project': str(root)}
+    host.config['verifiers'] = {
+        'conversation-diff': {'repository': 'project', 'argv': diff_argv},
+        'unit': {'repository': 'project', 'argv': other_argv},
+    }
+    prot = {'review': 'tare', 'max_reviews': 4}
+    if review_policy:
+        prot.update(classifier='model', review_policy=review_policy)
+    host.config['command_protection'] = protection.prepare(prot, host.deployment)
+    host.capabilities.names = ('read', 'verify')
+    prompts = []
+    monkeypatch.setattr('relay.command_permission.approve', lambda action, public, control: prompts.append(action.argv) or True)
+    with scope.activated(scope.Scope(disable_judge=True)):
+        port = protection.factory(host.config, host.deployment, host.custody, 'Verify diff.', 'inv-diff',
+                                  host_checks=True)(
+            session_id='session', binding=host.binding, control=host.control, config=host.config,
+            custody=host.custody, scratch=host.custody / 'scratch', capabilities=host.capabilities)
+        res_diff = port.execute(replace(host.facts('diff-1'), cwd=str(root), argv=tuple(diff_argv)), host.effect)
+        assert bool(prompts) is expect_prompt
+        if not expect_prompt:
+            assert res_diff['command_protection']['review_basis'] == 'host_diff_check'
+            assert res_diff['command_protection']['review_status'] == 'not_required'
+        # A non-diff project verifier still asks the human when judges are disabled!
+        prompts.clear()
+        port.execute(replace(host.facts('unit-1'), cwd=str(root), argv=tuple(other_argv)), host.effect)
+        assert len(prompts) == 1
+        port.close()
+        # Legacy conversation-diff without core.fsmonitor=false must NEVER skip consent (fsmonitor hook risk).
+        if not expect_prompt:
+            prompts.clear()
+            host.config['verifiers']['conversation-diff'] = {'repository': 'project', 'argv': legacy_diff_argv}
+            port2 = protection.factory(host.config, host.deployment, host.custody, 'Verify legacy diff.', 'inv-diff-2',
+                                       host_checks=True)(
+                session_id='session', binding=host.binding, control=host.control, config=host.config,
+                custody=host.custody, scratch=host.custody / 'scratch', capabilities=host.capabilities)
+            port2.execute(replace(host.facts('diff-legacy'), cwd=str(root), argv=tuple(legacy_diff_argv)), host.effect)
+            assert len(prompts) == 1
+            port2.close()
 
 
 def test_own_reviews_keep_low_classifier_high_reviewer_and_require_both_approvals(host,monkeypatch):

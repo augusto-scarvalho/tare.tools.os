@@ -2181,8 +2181,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 85439,
-      "sha256": "3a93941dfe2d76e23dfbd68204aa1b59d75c728aef656261e74993e97aa53366"
+      "size_bytes": 87472,
+      "sha256": "7684cf3d635c732cce10b31cac02b24edc64e25e27e50367ce4477565ff7cd41"
     },
     {
       "name": "confined_actions.py",
@@ -4371,8 +4371,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 161182,
-      "sha256": "f17aea54cb9197c567cb87dbe411f1c996df642974d62e2b5efc0d144a196785"
+      "size_bytes": 174835,
+      "sha256": "a3306cdf04cd248f3cf0c4f5748b2cf8d1b20d74cb7fbb3a694e315a89268bc0"
     },
     {
       "name": "worker_wait.py",
