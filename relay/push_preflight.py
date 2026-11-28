@@ -47,11 +47,23 @@ def identity_refusals(commits, allow=()):
 def _load_ship_identity_allow(repo_dir):
     """Load optional `[identity].allow` from `.tare/ship.toml` using the sibling stdlib-only `ship_config` module."""
     from pathlib import Path
+    root = Path(repo_dir)
+    if not root.is_dir():
+        return ()
+    tare_dir = root / '.tare'
+    if not tare_dir.is_symlink() and not tare_dir.exists():
+        return ()
+    cfg_path = tare_dir / 'ship.toml'
+    if not tare_dir.is_symlink() and tare_dir.is_dir() and not cfg_path.is_symlink() and not cfg_path.exists():
+        return ()
     if __package__:
         from . import ship_config
     else:
+        sibling = Path(__file__).with_name('ship_config.py')
+        if not sibling.is_file():
+            raise ValueError('Invalid .tare/ship.toml: relay/ship_config.py is unavailable beside push_preflight.py.')
         import importlib.util
-        spec = importlib.util.spec_from_file_location('ship_config', Path(__file__).with_name('ship_config.py'))
+        spec = importlib.util.spec_from_file_location('ship_config', sibling)
         ship_config = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(ship_config)
     return ship_config.load(repo_dir).get('identity', {}).get('allow', ())

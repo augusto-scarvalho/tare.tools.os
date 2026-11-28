@@ -3651,8 +3651,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 3777,
-      "sha256": "a6797af4deeb57ceca3decbc9513bc03ff9127eb78f0c799573a115d627d4a37"
+      "size_bytes": 4302,
+      "sha256": "2039cb86fa0ec272cecc3e8f54532d8d862f2eaa5f8eda51a82d69f60b11b8c3"
     },
     {
       "name": "relay_benchmark.py",
