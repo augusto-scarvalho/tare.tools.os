@@ -95,7 +95,7 @@ def test_retained_real_deletion_is_revised_and_applied(tmp_path, monkeypatch, be
               'verifiers': {'absent': {'repository': 'repo', 'argv': [sys.executable, '-c',
                   "from pathlib import Path; assert not Path('a.py').exists()"]}}}
     unit = {'key': 'remove', 'title': 'Remove file', 'target_paths': ['a.py'],
-            'criteria': ['File is absent'], 'verifiers': ['absent']}
+            'delete_paths': ['a.py'], 'criteria': ['File is absent'], 'verifiers': ['absent']}
     record_plan(custody, config, {'units': [unit], 'criteria': unit['criteria']})
     state = {'config': config, 'conversation_flow': True, 'deployment': deployment(),
              'limits': {'max_model_calls': 30}, 'deadline_utc': None, 'session_id': 's',
@@ -143,10 +143,10 @@ def test_retained_real_deletion_is_revised_and_applied(tmp_path, monkeypatch, be
         assert not (tree/'a.py').exists()
         assert (project/'a.py').read_bytes() == before
         return {'verdict': 'INCONCLUSIVE' if len(calls) == 1 else 'ACCEPT'}
-    first = work_units.run_unit(custody, state, {'unit': 'remove', 'delete_paths': ['a.py']}, lambda: False, review=audit)
+    first = work_units.run_unit(custody, state, {'unit': 'remove'}, lambda: False, review=audit)
     assert not first.get('applied') and first.get('candidate'), f'{first}\n{_scratch_diagnosis(scratch_root)}'
     assert (project/'a.py').read_bytes() == before
-    second = work_units.run_unit(custody, state, {'unit': 'remove', 'delete_paths': ['a.py']}, lambda: False,
+    second = work_units.run_unit(custody, state, {'unit': 'remove'}, lambda: False,
         review=audit, candidate=first['candidate'], review_effect='s/implement')
     assert second['applied'], f'{second}\n{_scratch_diagnosis(scratch_root)}'
     assert len(calls) == 2 and not (project/'a.py').exists()
