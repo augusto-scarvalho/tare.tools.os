@@ -2161,8 +2161,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 15595,
-      "sha256": "e7af17d6eeb5ad2768b2ebd6d5b66292fd90a9d1a75962dbc7fb7f840b6d05d5"
+      "size_bytes": 15612,
+      "sha256": "bde0f853e3cfbc2c3610a668cde052c646f6974b6c981158e776760b65c7a511"
     },
     {
       "name": "native_work_context.py",
