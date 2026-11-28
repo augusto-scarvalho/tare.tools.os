@@ -173,7 +173,15 @@ def record_failure_receipt(repo, repo_dir, run, *, pr=None, head_sha=None, log=N
     target = triage_mod.receipt_path(store(), run_id, run_attempt)
     captured = raw_failed_log(repo_dir, run_id, repo) if log is None else log
     if not target.exists():
-        classification = triage_mod.classify(log=captured, run=run, **extra)
+        triage_extra = dict(extra)
+        if 'verify_command' not in triage_extra and repo_dir and Path(repo_dir).is_dir():
+            try:
+                ship_cfg = _ship_config().load(repo_dir)
+                if ship_cfg.get('verify', {}).get('command'):
+                    triage_extra['verify_command'] = ship_cfg['verify']['command']
+            except ValueError:
+                pass  # malformed .tare/ship.toml is refused at preflight; never drop a CI failure receipt
+        classification = triage_mod.classify(log=captured, run=run, **triage_extra)
         triage_mod.write_receipt(store(), repo=repo, pr=pr, run_id=run_id, attempt=run_attempt,
                                  head_sha=head_sha or run.get('headSha'), triage=classification, transition=transition)
     return captured, target
@@ -422,6 +430,18 @@ def _push_preflight():
     return module
 
 
+def _ship_config():
+    """Load sibling ship_config whether ci_watch is imported as a package or run as a detached script."""
+    if __package__:
+        from . import ship_config
+        return ship_config
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('ship_config', Path(__file__).with_name('ship_config.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 class PushIdentityRefused(ValueError):
     """A merge commit catch_up created would publish a non-noreply email; nothing was pushed."""
 
@@ -492,7 +512,10 @@ def catch_up(repo_dir, branch, *, base='main', check_identity=True):
         if check_identity:
             preflight = _push_preflight()
             executable = host_executable('git', required=True)
-            refusals = preflight.identity_refusals(preflight.unpublished(tree, 'HEAD', 'origin', git=executable))
+            allow = _ship_config().load(tree).get('identity', {}).get('allow', ())
+            refusals = preflight.identity_refusals(
+                preflight.unpublished(tree, 'HEAD', 'origin', git=executable), allow=allow,
+            )
             if refusals:
                 raise PushIdentityRefused(refusals, preflight.FIX)
         git_in(tree, '-c', 'core.hooksPath=', 'push', '--quiet', 'origin', f'HEAD:{branch}')
@@ -853,9 +876,12 @@ def preflight(repo_dir, *, repo=None):
             'rules': read_api(f'{api_repo}/rules/branches/{encoded}', [])}
 
 
-def merge_plan(settings, branch, protection, rules):
+def merge_plan(settings, branch, protection, rules, *, preferred_method=None):
     """What the repository allows, and the merge method that follows: merge commit, else squash, never rebase.
-    A setting GitHub did not show (a token without push access) is unknown, which counts as allowed."""
+    A setting GitHub did not show (a token without push access) is unknown, which counts as allowed.
+    When `preferred_method` is declared by `.tare/ship.toml` (`'merge'` or `'squash'`), honor it or fail closed."""
+    if preferred_method is not None and preferred_method not in ('merge', 'squash'):
+        raise ValueError(f"Preflight refused: invalid merge method {preferred_method!r}; rebase is never used.")
     rules = [rule for rule in rules if isinstance(rule, dict)]
     def params(kind):
         return [rule.get('parameters') or {} for rule in rules if rule.get('type') == kind]
@@ -880,7 +906,15 @@ def merge_plan(settings, branch, protection, rules):
                 out.setdefault(method, 'a ruleset allows only ' + ', '.join(allowed))
     if linear:
         out.setdefault('merge', 'linear history is required')
-    method = next((name for name in ('merge', 'squash') if name not in out), None)
+    if preferred_method is not None:
+        if preferred_method in out:
+            raise ValueError(
+                f"Preflight refused: .tare/ship.toml [merge].method = {preferred_method!r} is not allowed "
+                f"by this repository ({out[preferred_method]})."
+            )
+        method = preferred_method
+    else:
+        method = next((name for name in ('merge', 'squash') if name not in out), None)
     if method is None:
         raise ValueError(f"Preflight refused: no merge method is left: merge commit ({out['merge']}), squash "
                          f"({out['squash']}); rebase is never used.")
@@ -1001,12 +1035,22 @@ def pull_request(repo_dir, body=None, *, repo=None):
     if branch in (base, 'dev'):
         raise ValueError(f'Work on a branch: {base} takes changes only through a pull request.')
     absorb(repo_dir, branch)
-    plan = merge_plan(read_data['settings'], read_data['branch'], read_data['protection'], read_data['rules'])
+    try:
+        ship_cfg = _ship_config().load(repo_dir)
+    except ValueError as exc:
+        raise ValueError(f'Preflight refused: {exc}') from None
+    plan = merge_plan(
+        read_data['settings'], read_data['branch'], read_data['protection'], read_data['rules'],
+        preferred_method=ship_cfg.get('merge', {}).get('method'),
+    )
     push_preflight = _push_preflight()
     executable = host_executable('git', required=True)
     refusals = []
     if read_data['settings'].get('private') is not True:  # anything but a private repository counts as public: fail closed
-        refusals = push_preflight.identity_refusals(push_preflight.unpublished(repo_dir, 'HEAD', git=executable))
+        refusals = push_preflight.identity_refusals(
+            push_preflight.unpublished(repo_dir, 'HEAD', git=executable),
+            allow=ship_cfg.get('identity', {}).get('allow', ()),
+        )
     fix = ' ' + push_preflight.FIX if refusals else ''
     if plan['signed_commits']:
         refusals += [f'commit {sha[:8]} is not signed and {base} requires signed commits'

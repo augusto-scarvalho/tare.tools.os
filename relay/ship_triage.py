@@ -69,6 +69,11 @@ _HOOK_REFUSED = re.compile(
 )
 _CONFLICT_LINE = re.compile(r'(?:^CONFLICT \(|Automatic merge failed; fix conflicts)', re.IGNORECASE)
 _PYTEST_FAILED = re.compile(r'^(?:FAILED|ERROR)\s+([^\s]+::[^\s]+|tests/[^\s]+\.py)(?:\s+-\s+|\s*$)')
+_GENERIC_TEST_FAILED = (
+    re.compile(r'^FAIL\s+([^\s]+\.(?:[cm]?[jt]sx?|spec\.[jt]sx?|test\.[jt]sx?))\b'),
+    re.compile(r'^---\s+FAIL:\s+([A-Za-z0-9_./:-]+)\b'),
+    re.compile(r'^test\s+([A-Za-z0-9_:-]+)\s+\.\.\.\s+FAILED\b'),
+)
 _ERROR_LINE = re.compile(r'FAILED |ERROR |Error:|error:|##\[error\]|^E  |AssertionError|Traceback|[0-9]+ failed')
 
 
@@ -134,6 +139,26 @@ def extract_pytest_ids(log: str) -> list[str]:
         if node_id not in seen:
             seen.add(node_id)
             ids.append(node_id)
+    return ids
+
+
+def extract_failed_test_ids(log: str) -> list[str]:
+    """Extract failed test IDs from pytest or common non-pytest runners (Jest/Vitest/Go/Cargo)."""
+    ids = extract_pytest_ids(log)
+    if ids:
+        return ids
+    seen: set[str] = set()
+    for raw in (log or '').splitlines():
+        text = _strip_gh_columns(raw).strip()
+        for pattern in _GENERIC_TEST_FAILED:
+            match = pattern.match(text)
+            if not match:
+                continue
+            tid = match.group(1)
+            if tid not in seen:
+                seen.add(tid)
+                ids.append(tid)
+            break
     return ids
 
 
@@ -245,7 +270,7 @@ def classify(
         return result('conflict', 'unresolvable_conflict', conflict_hits)
 
     # 9. base_red
-    failed_ids = extract_pytest_ids(redacted_log)
+    failed_ids = extract_failed_test_ids(redacted_log) if verify_command else extract_pytest_ids(redacted_log)
     base_id_set = set(base_failing_ids or ())
     shared_ids = [tid for tid in failed_ids if tid in base_id_set]
     base_job_set = set(base_failing_jobs or ())
