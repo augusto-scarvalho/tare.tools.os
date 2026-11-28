@@ -232,6 +232,8 @@ UNIT = {'type': 'object', 'properties': {
     'title': {'type': 'string'},
     'target_paths': {'type': 'array', 'items': {'type': 'string'}, 'description':
         'Relative literal paths this unit changes (files, or folders); no two units may share one.'},
+    'delete_paths': {'type': 'array', 'items': {'type': 'string'}, 'description':
+        'Optional relative literal paths this unit explicitly deletes (each must also be covered by target_paths).'},
     'criteria': {'type': 'array', 'items': {'type': 'string'}, 'description': 'How to tell the unit is done.'},
     'depends_on': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Keys of units that come first.'},
     'verifiers': {'type': 'array', 'items': {'type': 'string'}, 'description': "Names of this session's verifiers."},
@@ -290,6 +292,17 @@ def lint(config, plan):
                 problems.append(f'{key}: {path} is not a relative literal path.')
             elif not config.get('conversation_flow') and not (root/path).exists() and not (root/path).parent.is_dir():
                 problems.append(f'{key}: neither {path} nor its folder exists.')
+        delete_paths = unit.get('delete_paths')
+        if delete_paths is not None:
+            if not isinstance(delete_paths, list) or not all(isinstance(p, str) for p in delete_paths):
+                problems.append(f'{key}: delete_paths must be a list of relative literal paths.')
+            else:
+                from .conversation_permissions import paths_allowed
+                for dpath in delete_paths:
+                    if not literal(dpath):
+                        problems.append(f'{key}: delete_paths entry {dpath} is not a relative literal path.')
+                    elif paths and not paths_allowed([dpath], paths):
+                        problems.append(f'{key}: delete_paths entry {dpath} must also be covered by target_paths.')
         if not isinstance(unit.get('criteria'), list) or not unit['criteria']:
             problems.append(f'{key}: give its done criteria.')
         for verifier in unit.get('verifiers') or []:

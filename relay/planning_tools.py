@@ -774,6 +774,8 @@ class PlanningTools:
             if previous_input:cfg['input_artifacts']=[previous_input]
             task_contract = ('Produce the smallest useful executable tasks, with literal target_paths, criteria, '
                              'Include every file that must be edited, regenerated or staged in target_paths. '
+                             'List any file intended for deletion in delete_paths (and target_paths); '
+                             'undeclared file deletions are blocked for explicit operator confirmation. '
                              'A generated manifest is still a write: do not promise its regeneration outside the executable scope. '
                              'test_paths for existing relevant tests, and named verifiers when provided. '
                              'Put tasks in dependency order; they will be executed together as one bounded change. '

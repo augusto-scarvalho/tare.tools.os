@@ -35,6 +35,7 @@ class ExecutionPermissionPanel(SupportPanel):
         command=value.get('kind')=='command'
         audit=value.get('kind')=='audit'  # local-only: apply a change whose audit was not independent?
         checks_proposal=value.get('checks_proposal') if value.get('kind')=='checks' else None
+        deletions=value.get('deletions') if value.get('kind')=='deletions' else None
         sandbox=value.get('kind')=='sandbox'  # a check the sandbox blocked: run it outside?
         gui_check=value.get('gui_check') if value.get('kind')=='gui_check' else None  # declared mode="gui" check
         stall=value.get('stall') if value.get('kind')=='stall' else None  # a check or command with no activity
@@ -47,6 +48,8 @@ class ExecutionPermissionPanel(SupportPanel):
                          'Run this command?' if command else 'Apply this change?' if audit else
                          ('Update .tare/checks.json?' if checks_proposal.get('existed') else 'Create .tare/checks.json?')
                          if checks_proposal is not None else
+                         ('Delete undeclared file?' if len((deletions.get('paths') or ())) == 1 else 'Delete undeclared files?')
+                         if deletions is not None else
                          'Run this GUI check on your desktop?' if gui_check is not None else
                          'Run this check outside the sandbox?' if sandbox else
                          ('Implement with a check that already fails?' if one else
@@ -144,6 +147,15 @@ class ExecutionPermissionPanel(SupportPanel):
                         + '\n\nExact changes:\n' + str(checks_proposal.get('diff') or '')
                         + '\n\n' + effect_note + 'Choosing Do not save leaves the project unchanged.',
                         markup=False)
+                elif deletions is not None:
+                    del_paths = deletions.get('paths') or value.get('paths') or []
+                    yield Static(
+                        'Project: ' + value['project']
+                        + '\n\nUndeclared file(s) deleted by this candidate:\n'
+                        + '\n'.join('- ' + str(p) for p in del_paths)
+                        + '\n\nThese paths were approved to edit, not declared in the plan\'s delete_paths. '
+                        'Choosing Do not delete keeps the candidate unapplied and leaves project files intact.',
+                        markup=False)
                 elif command:
                     yield Static('Project: '+value['project']+'\nWorking folder: '+value['cwd']+
                         '\n\nExact command:\n'+repr(value['argv'])+'\n\nSandbox and execution limits still apply.',markup=False)
@@ -155,7 +167,7 @@ class ExecutionPermissionPanel(SupportPanel):
                 checks = '\n'.join('Validate Backlog Graph format' if n == BACKLOG_CHECK else n+': '+repr(argv)
                                    for n, argv in value.get('checks',{}).items())
                 from .execution_scope import current
-                if not command and not audit and checks_proposal is None and not sandbox and gui_check is None and stall is None and baseline is None:yield Static('Checks: '+(checks or 'host diff check; any tests named in the plan')+
+                if not command and not audit and checks_proposal is None and deletions is None and not sandbox and gui_check is None and stall is None and baseline is None:yield Static('Checks: '+(checks or 'host diff check; any tests named in the plan')+
                     ('\nTest targets: '+', '.join(value['tests']) if value.get('tests') else '')+
                     ('\nThe candidate is checked and audited before applying; an audit by the same model family is '
                      'not independent, so tare asks you before applying it.' if current().only == 'local' else
@@ -167,6 +179,10 @@ class ExecutionPermissionPanel(SupportPanel):
                 if checks_proposal is not None:
                     yield Button('Save .tare/checks.json', id='permission-once')
                     yield Button('Do not save', id='permission-deny')
+                    return
+                if deletions is not None:
+                    yield Button('Allow deletion', id='permission-once')
+                    yield Button('Do not delete', id='permission-deny')
                     return
                 if stall is not None:
                     yield Button('Keep waiting', id='permission-once')
@@ -214,7 +230,7 @@ class ExecutionPermissionPanel(SupportPanel):
         # nothing) start on the safe answer; a process with no activity starts on keeping it running, and failing
         # tests the plan itself names start on Continue (a bug fix: the change is meant to make them pass).
         unaccepted=self.request.get('kind')=='audit' and self.request['audit']['verdict']!='ACCEPT'
-        safe=unaccepted or self.request.get('kind') in {'sandbox', 'gui_check', 'checks'} or (
+        safe=unaccepted or self.request.get('kind') in {'sandbox', 'gui_check', 'checks', 'deletions'} or (
             self.request.get('kind')=='baseline' and not self.request['baseline'].get('named'))
         self.query_one('#permission-deny' if safe else '#permission-once', Button).focus()
 
