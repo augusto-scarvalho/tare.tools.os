@@ -163,7 +163,8 @@ def test_native_work_uses_structural_dependency_context_and_protected_source(os_
             results=[json.loads(b['toolResult']['content'][0]['text']) for m in body['messages'] for b in m['content'] if 'toolResult' in b]
             if turn==1:name,data='context',{'repository':'dep','query':'required_value'}
             elif turn==2:
-                found=next(r for r in results if r.get('status')=='HIT')
+                found=next((r for r in results if r.get('status')=='HIT'), None)
+                assert found is not None, f'context lookup did not return HIT: {results!r}'
                 symbol=found['symbols'][0];snippet=next(s for s in found['snippets'] if s['id']==symbol['id'])
                 name,data='read',{'repository':'dep','path':symbol['id'].split(':')[0],'start':symbol['range'][0],
                                   'end':symbol['range'][1],'sha256':snippet['sha256']}
@@ -178,7 +179,8 @@ def test_native_work_uses_structural_dependency_context_and_protected_source(os_
                 'usage':{'inputTokens':1500,'outputTokens':30,'cacheReadInputTokens':0,'cacheWriteInputTokens':0}}
     args['client']=Client()
     result=implement_native(worktree=repo,descriptor=descriptor,**args)
-    assert result['status']=='PROPOSED' and (repo/'src/value.txt').read_text()=='strict\n'
+    assert result['status']=='PROPOSED' and (repo/'src/value.txt').read_text()=='strict\n', (
+        result, [r.event() for r in args['journal'].snapshot().records[-6:]])
     assert helper.read_text()=='def required_value(): return "strict"\n'
     header=args['journal'].snapshot().records[0].event()
     protected='\n'.join(header['required_context'])
