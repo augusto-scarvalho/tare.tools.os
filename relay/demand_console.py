@@ -470,7 +470,8 @@ class DemandConsole:
                 return
             # Navigation carries no execution approval; the existing controls own confirmation.
             self.checkpoint('next_step_opened', step)
-            self.say(json.dumps(step, ensure_ascii=False, indent=2))
+            if step.get('action') != 'NO_RECIPE':
+                self.say(json.dumps(step, ensure_ascii=False, indent=2))
             self.set_status(step['reason'])
         except Exception as exc:
             self.set_status('Cannot continue demand: '+str(exc))

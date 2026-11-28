@@ -188,3 +188,92 @@ def test_menu_keeps_selection_and_hint_visible(tmp_path,size):
         assert detail.max_scroll_x==0 and menu.max_scroll_x==0
         assert menu.region.right<=size[0] and menu.region.bottom<size[1]
     run(tmp_path,scenario,size=size)
+
+
+def test_exact_zero_arg_slash_runs_on_single_enter_and_clears_help_status(tmp_path, monkeypatch):
+    from relay import model_choices
+    from textual.widgets import Static
+    monkeypatch.setattr(model_choices, 'help_summary', lambda: 'Local model choices (offline).')
+    assert any(name == '/storage' for name, _, _ in console_entry.commands_for('assistant'))
+
+    async def scenario():
+        app = WorkConsole(tmp_path, backend=RecordingBackend(), initial_mode='assistant')
+        said = []
+        opened_storage = []
+        app.say = said.append
+        app.action_storage = lambda: opened_storage.append(True)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await app.workers.wait_for_complete()
+            await settle(pilot)
+            prompt = app.query_one('#prompt', TextArea)
+
+            # Typing an exact zero-arg command keeps the popup open with "Enter run command",
+            # and a single Enter runs it immediately and clears the composer.
+            await edit(pilot, prompt, '/help', (0, 5))
+            assert shown(app) == ['/help']
+            assert 'Enter run command' in str(app.query_one('#composer-hint', Static).render())
+            await pilot.press('enter'); await settle(pilot)
+            assert said == [console_entry.help_text()] and prompt.text == '' and shown(app) == []
+
+            await edit(pilot, prompt, '/status', (0, 7))
+            assert shown(app) == ['/status']
+            await pilot.press('enter'); await settle(pilot)
+            assert said[-1].startswith('No execution') and prompt.text == ''
+
+            await edit(pilot, prompt, '/storage', (0, 8))
+            assert shown(app) == ['/storage']
+            await pilot.press('enter'); await settle(pilot)
+            assert opened_storage == [True] and prompt.text == ''
+
+            # Tab still dismisses without executing; partial prefixes and commands requiring
+            # arguments still complete without executing.
+            await edit(pilot, prompt, '/help', (0, 5))
+            await pilot.press('tab'); await settle(pilot)
+            assert len(said) == 2 and prompt.text == '/help' and shown(app) == []
+
+            await edit(pilot, prompt, '/plan', (0, 5))
+            assert shown(app) == ['/plan']
+            await pilot.press('enter'); await settle(pilot)
+            assert prompt.text == '/plan ' and app.entry_proposal is None and not app.backend.proposals
+
+            await edit(pilot, prompt, '/stor', (0, 5))
+            await pilot.press('enter'); await settle(pilot)
+            assert prompt.text == '/storage' and len(opened_storage) == 1
+    asyncio.run(scenario())
+
+
+def test_invalid_slash_command_gives_one_line_status_without_fake_demand(tmp_path):
+    from textual.widgets import Static
+
+    async def scenario():
+        backend = RecordingBackend()
+        app = WorkConsole(tmp_path, backend=backend, initial_mode='assistant')
+        checkpoints, said = [], []
+        app.checkpoint = lambda *a, **k: checkpoints.append(a)
+        app.say = said.append
+        async with app.run_test(size=(120, 40)) as pilot:
+            await app.workers.wait_for_complete()
+            await settle(pilot)
+            prompt = app.query_one('#prompt', TextArea)
+
+            await edit(pilot, prompt, '/doesnotexist', (0, 13))
+            await pilot.press('enter'); await settle(pilot)
+            status = str(app.query_one('#status', Static).render())
+            assert 'Unknown command "/doesnotexist"' in status and '\n' not in status
+            assert prompt.text == '/doesnotexist'
+            assert not checkpoints and not said and not backend.proposals and not backend.launches
+
+            await edit(pilot, prompt, '/plan', (0, 5))
+            app.begin_entry(); await settle(pilot)
+            assert str(app.query_one('#status', Static).render()) == 'Usage: /plan DEMAND'
+
+            await edit(pilot, prompt, '/help extra', (0, 11))
+            app.begin_entry(); await settle(pilot)
+            assert str(app.query_one('#status', Static).render()) == '/help takes no arguments.'
+
+            app.query_one('#mode', Select).value = 'conversation'; await settle(pilot)
+            await edit(pilot, prompt, '/setup', (0, 6))
+            app.begin_entry(); await settle(pilot)
+            assert str(app.query_one('#status', Static).render()) == '/setup is available in Conversation mode.'
+            assert not checkpoints and not said and not backend.proposals and not backend.launches
+    asyncio.run(scenario())

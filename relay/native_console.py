@@ -1238,7 +1238,10 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
         command = draft.lstrip().startswith('/')
         verb = 'queue' if self.busy and mode == 'assistant' else 'run command' if command else 'send'
         menu_open = self.query_one('#slash-box').display or self.query_one('#context-box').display
-        shortcut = ('Enter complete' if menu_open else 'Enter '+verb)+' · Shift+Enter / Ctrl+J newline'
+        exact_run = self.exact_slash_run()
+        newline = 'Shift+Enter newline' if self.screen.has_class('compact') else 'Shift+Enter / Ctrl+J newline'
+        action = 'Enter run command' if exact_run else ('Enter complete' if menu_open else 'Enter '+verb)
+        shortcut = action+' · '+newline
         hints = '@ files  / commands  ' if mode == 'assistant' else '/ commands  '
         if draft_bytes > 16384:
             value = f'Over 16 KiB  {draft_bytes} B  {draft_lines} lines'
@@ -1263,6 +1266,20 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
         if event.option_list.id == 'slash-menu':
             self.update_slash_description()
 
+    def exact_slash_run(self):
+        """True when the prompt already holds the exact highlighted zero-arg command."""
+        box = self.query_one_optional('#slash-box')
+        if box is None or not box.display:
+            return False
+        token, matches = self.slash_state()
+        if not matches:
+            return False
+        menu = self.query_one('#slash-menu', OptionList)
+        index = menu.highlighted or 0
+        name, usage, _ = matches[min(index, len(matches)-1)]
+        prompt = self.query_one('#prompt', TextArea)
+        return not usage and token.lower() == name.lower() and prompt.text.strip().lower() == name.lower()
+
     def slash_key(self, key):
         """Handle a menu key; False leaves it to ordinary editing and bindings."""
         box, menu = self.query_one('#slash-box'), self.query_one('#slash-menu', OptionList)
@@ -1278,6 +1295,12 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
             self.update_composer_hint()
         elif key in {'up', 'down'}:
             getattr(menu, 'action_cursor_'+key)()
+        elif key == 'enter' and self.exact_slash_run():
+            self.slash_dismissed = self.query_one('#prompt', TextArea).text
+            box.display = False
+            self.resize_composer()
+            self.update_composer_hint()
+            return False
         else:
             self.accept_slash(menu.highlighted or 0)
         return True
@@ -2220,13 +2243,15 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
             self.set_status(str(exc)); return
         selected = self.selection()
         text = selected.prompt.strip()
-        from .console_entry import help_text
-        if text == '/help':
+        from .console_entry import explicit, help_text, slash_error
+        if text.lower() == '/help':
             self.record_input_history(text)
+            self.query_one('#prompt', TextArea).clear()
             self.say(help_text())
             return
-        if text == '/status':
+        if text.lower() == '/status':
             self.record_input_history(text)
+            self.query_one('#prompt', TextArea).clear()
             if self.active and Path(self.active.root).resolve() == Path(selected.root).resolve():
                 self.say(json.dumps(self.last_result, ensure_ascii=False) if self.last_result else 'Execution has no final result yet.')
             else:
@@ -2235,6 +2260,12 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
         if not text:
             self.set_status('Describe what you want to do.')
             return
+        if text.startswith('/'):
+            try:
+                explicit(text)
+            except ValueError:
+                self.set_status(slash_error(text))
+                return
         if self.entry_root != selected.root:
             self.entry_history = ()
             self.entry_questions = ()
@@ -2244,15 +2275,7 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
             self.checkpoint('interpretation_requested', {'operator': text})
         except Exception as exc:
             self.set_status('Demand could not be saved: '+str(exc)); return
-        if text.startswith('/'):
-            from .console_entry import explicit
-            try:
-                explicit(text)
-                self.record_input_history(text)
-            except ValueError:
-                pass
-        else:
-            self.record_input_history(text)
+        self.record_input_history(text)
         from tare_tools_agent_runtime import CancellationToken
         self.entry_cancel = CancellationToken()
         self.controls(True)

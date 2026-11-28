@@ -139,3 +139,45 @@ def test_f2_preserves_workspace_path_on_focus_and_f6_reaches_next_step_from_prom
             assert continued == ['next']
             assert prompt.selected_text == ''
     asyncio.run(scenario())
+
+
+def test_escape_closes_f2_settings_and_f6_no_recipe_does_not_dump_json_in_transcript(tmp_path, monkeypatch):
+    from textual.widgets import Select, Static, TextArea
+    from relay import demand_conduction
+    from test_native_console import FakeBackend
+
+    project = tmp_path / 'project'
+    project.mkdir()
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path / 'state'))
+    monkeypatch.setattr(demand_conduction, 'next_step', lambda value: {
+        'action': 'NO_RECIPE',
+        'reason': 'No linked PLAN/Work recipe. Continue the selected flow through its existing controls.',
+    })
+
+    async def scenario():
+        app = WorkConsole(project, backend=FakeBackend(), initial_mode='assistant')
+        said = []
+        app.say = said.append
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause(); await app.workers.wait_for_complete()
+            await pilot.press('f2'); await pilot.pause()
+            assert app.panel == 'workspace' and app.query_one('#selection').display
+
+            # If a Select dropdown inside Settings is open, Escape closes the dropdown first,
+            # and a second Escape closes the Settings drawer and returns focus to the composer.
+            appearance = app.query_one('#appearance', Select)
+            appearance.expanded = True
+            appearance.focus(); await pilot.pause()
+            await pilot.press('escape'); await pilot.pause()
+            assert not appearance.expanded
+            if app.panel == 'workspace':
+                await pilot.press('escape'); await pilot.pause()
+            assert app.panel is None and not app.query_one('#selection').display
+            assert app.focused is app.query_one('#prompt', TextArea)
+
+            # Pressing F6 on a normal conversation shows the reason in status without dumping raw JSON.
+            app.checkpoint('draft_saved')
+            await app.continue_demand().wait()
+            assert not any('NO_RECIPE' in line for line in said)
+            assert 'No linked PLAN/Work recipe' in str(app.query_one('#status', Static).render())
+    asyncio.run(scenario())
