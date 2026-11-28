@@ -44,13 +44,31 @@ def identity_refusals(commits, allow=()):
             if not NOREPLY.fullmatch(commit[role]) and commit[role].lower() not in allowed]
 
 
+def _load_ship_identity_allow(repo_dir):
+    """Load optional `[identity].allow` from `.tare/ship.toml` using the sibling stdlib-only `ship_config` module."""
+    from pathlib import Path
+    if __package__:
+        from . import ship_config
+    else:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('ship_config', Path(__file__).with_name('ship_config.py'))
+        ship_config = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ship_config)
+    return ship_config.load(repo_dir).get('identity', {}).get('allow', ())
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('remote')
     parser.add_argument('sha')
     parser.add_argument('--repo', default='.')
     args = parser.parse_args(argv)
-    refusals = identity_refusals(unpublished(args.repo, args.sha, args.remote))
+    try:
+        allow = _load_ship_identity_allow(args.repo)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    refusals = identity_refusals(unpublished(args.repo, args.sha, args.remote), allow=allow)
     for refusal in refusals:
         print(refusal, file=sys.stderr)
     if refusals:
