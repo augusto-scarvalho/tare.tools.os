@@ -2321,7 +2321,7 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                             )
                             row.update(verdict=verdict_, reason=reason, undeclared_deletions=undeclared)
                             result.update(verdict=verdict_, reason=reason, patch=row.get('patch'),
-                                          undeclared_deletions=undeclared)
+                                          applied=False, undeclared_deletions=undeclared)
                         else:
                             row['undeclared_deletions_confirmed'] = undeclared
                             result['undeclared_deletions_confirmed'] = undeclared

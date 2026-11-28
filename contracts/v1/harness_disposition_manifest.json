@@ -3641,8 +3641,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 163145,
-      "sha256": "edeca608f40a7c16eb900b4ce6564f1168c1b00b6ca0b6f85a3ce2847dde8fd3"
+      "size_bytes": 163160,
+      "sha256": "ad3903e0d193a140f853fb5013d5dba752fd80a0afc33086bbc8cfa1ba764337"
     },
     {
       "name": "gpu.py",
