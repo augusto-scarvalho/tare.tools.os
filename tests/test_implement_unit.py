@@ -950,4 +950,3 @@ def test_affected_python_tests_catches_uncovered_consumer_regression(setup, tmp_
         work_units.CHECK_PORT.reset(token)
     assert fixed['verdict'] == 'VERIFIED' and fixed.get('applied') is True
     assert fixed.get('impacted_tests') == ['tests/test_consumer.py']
-
