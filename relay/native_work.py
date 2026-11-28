@@ -64,7 +64,7 @@ def implement_native(*, worktree, descriptor, node, session_id, control, journal
         verifiers=verifiers, scratch_root=scratch,
         specgraph_edit_context=specgraph_edit_context,
         project_context=NativeProjectContext(repositories=roots, work_id=descriptor.work_id,
-                                             state_dirs=index_state_dirs))
+                                             state_dirs=index_state_dirs, timeout_ms=1000))
     mediation = None
     if command_protection is not None:
         from .command_protection import factory, saved, prepare
