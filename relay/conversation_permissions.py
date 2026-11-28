@@ -67,6 +67,8 @@ def plan_text(root, request):
     out = [*review_lines(path), plan.get('summary', ''), '', 'Steps:', *(f'{n}. {s}' for n, s in enumerate(plan.get('steps', []), 1))]
     for task in plan.get('tasks', []):
         out += ['', '• '+task['title'], '  '+task.get('summary', ''), '  Files: '+', '.join(task['target_paths'])]
+        if task.get('delete_paths'):
+            out.append('  Deletions: '+', '.join(task['delete_paths']))
         out += ['  Done when: '+c for c in task.get('criteria', [])]
         if task.get('test_paths') or task.get('verifiers'):
             out.append('  Checks: '+', '.join([*task.get('verifiers', []), *task.get('test_paths', [])]))
@@ -134,6 +136,8 @@ def answer(root, request_id, choice, *, project, directory, control_root, change
             raise ValueError('This request shows no plan to change. Nothing was authorized.')
         if request.get('kind') == 'audit' and choice not in ('once', 'deny'):
             raise ValueError('Apply the change or do not apply it. Nothing was authorized.')
+        if request.get('kind') == 'deletions' and choice not in ('once', 'deny'):
+            raise ValueError('Allow the undeclared file deletion or decline it. Nothing was authorized.')
         if request.get('kind') == 'checks' and choice not in ('once', 'deny'):
             raise ValueError('Save .tare/checks.json or do not save it. Nothing was changed.')
         stall = request.get('kind') == 'stall'
@@ -355,6 +359,48 @@ def confirm_apply(root, state, task, changed, review, effect_id, control, direct
             return {**refused, 'reason': NOT_CONFIRMED} if accepted else {**review, 'reason': NOT_APPLIED_UNACCEPTED}
         return {**review, 'reason': NOT_APPLIED_UNACCEPTED_INDEPENDENT}
     return review if accepted else {**review, 'user_decision': USER_APPLIES}
+
+
+DELETION_QUESTION = (
+    'Undeclared file deletion: this candidate deletes file(s) that were approved to edit, '
+    'not declared in the plan\'s delete_paths. Allow deleting them?'
+)
+
+
+def deletion_permission(root, state, task, effect_id, project, control, directory, invocation_id):
+    """Ask the interactive TUI user before allowing undeclared file deletion(s); fail closed headless."""
+    unit = task['plan']['unit']
+
+    def decide(undeclared_paths):
+        paths = sorted(set(str(p) for p in undeclared_paths if p))
+        if directory is None:
+            return False, 'no interactive permission frontend is connected'
+        if len(paths) > 64:
+            return False, (
+                f'too many undeclared deletions ({len(paths)}) to display for confirmation; '
+                'declare them explicitly in delete_paths'
+            )
+        folder = regular(Path(root) / 'execution-permission')
+        folder.mkdir(exist_ok=True)
+        request = {
+            'schema': SCHEMA, 'kind': 'deletions', 'session': state['session_id'], 'effect': effect_id,
+            'task': task['id'], 'plan': task['plan']['sha256'],
+            'project': str(Path(project).resolve()),
+            'paths': list(paths), 'checks': {}, 'tests': [],
+            'objective': DELETION_QUESTION, 'status': 'WAITING',
+            'deletions': {'paths': list(paths), 'declared': list(unit.get('delete_paths') or [])},
+        }
+        if len(json.dumps(request, ensure_ascii=False).encode()) > 30000:
+            return False, (
+                'undeclared deletion list exceeds the permission prompt size bound; '
+                'declare removals explicitly in delete_paths'
+            )
+        value = wait_for_answer(folder, request, control)
+        if value and value['choice'] == 'once':
+            return True, 'user confirmed undeclared deletion(s)'
+        return False, 'the user declined the undeclared deletion(s)'
+
+    return decide
 
 
 SANDBOX_QUESTION = 'Run this check outside the sandbox?'

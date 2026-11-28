@@ -131,6 +131,9 @@ class GraphTask(Record):
     priority: Literal['P0', 'P1', 'P2', 'P3']
     criteria: list[str] = Field(min_length=1, max_length=64)
     target_paths: list[str] = Field(min_length=1, max_length=64)
+    delete_paths: list[str] = Field(default_factory=list, max_length=64, description=(
+        'Repository-relative files this task explicitly deletes (each must also be listed in target_paths). '
+        'Omit when no file is deleted.'))
     depends_on: list[str] = Field(max_length=64)
     # Optional checks of the task (ways of working, D6): the session's verifiers by name and existing test files
     # (with pytest, file::test names one test).
@@ -233,9 +236,9 @@ def validate(role, value):
         result.pop('tasks')  # Preserve existing handoff bytes when graph planning is unused.
     elif role == 'planner':
         for task, given in zip(result['tasks'], value['tasks']):
-            for field in ('needs', 'kind', 'critical', 'effort'):
+            for field in ('needs', 'kind', 'critical', 'effort', 'delete_paths'):
                 if field not in given:
-                    task.pop(field)  # Likewise for a task that states no need, type, criticality or effort: a plan saved before the field keeps its digest.
+                    task.pop(field)  # Likewise for a task that states no need, type, criticality, effort or deletions: a plan saved before the field keeps its digest.
     if role == 'explorer':
         # Likewise for an explorer that lists no places, concludes nothing or marks no location.
         if 'locations' not in value:
