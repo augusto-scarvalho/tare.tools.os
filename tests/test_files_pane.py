@@ -462,3 +462,42 @@ def test_touches_records_rename_source_and_destination_live_and_saved():
         assert by_path['moved.py'].running and not by_path['moved.py'].deleted
         assert by_path['stay.py'].failed and not by_path['stay.py'].deleted and by_path['stay.py'].reason == 'PATH_EXISTS'
         assert by_path['nope.py'].failed and not by_path['nope.py'].deleted
+
+
+def test_escape_closes_compact_files_pane_and_restores_chat_while_wide_keeps_it_open(tmp_path):
+    """In compact mode /files covers the whole screen, so Esc must close it back to chat (including after reopen)."""
+    from relay.files_pane import read_open, save_open
+    project = tmp_path/'project'; project.mkdir()
+    async def scenario():
+        # Wide screen: Esc returns focus to composer while keeping the side-by-side pane open.
+        wide = WorkConsole(project, backend=FakeBackend(), initial_mode='assistant', storage_preferred=tmp_path/'wide')
+        async with wide.run_test(size=(150, 52)) as pilot:
+            await wide.workers.wait_for_complete(); await pilot.pause()
+            await pilot.press('f8'); await pilot.pause()
+            assert wide.query_one(FilesPane).display and wide.query_one('#detail').display
+            await pilot.press('escape'); await pilot.pause()
+            assert wide.query_one(FilesPane).display and wide.focused is wide.query_one('#prompt', TextArea)
+
+        # Compact screen: Esc closes the full-screen pane, restores chat, and clears saved open state.
+        compact_state = tmp_path/'compact'
+        compact = WorkConsole(project, backend=FakeBackend(), initial_mode='assistant', storage_preferred=compact_state)
+        async with compact.run_test(size=(80, 24)) as pilot:
+            await compact.workers.wait_for_complete(); await pilot.pause()
+            await pilot.press('f8'); await pilot.pause()
+            assert compact.query_one(FilesPane).display and not compact.query_one('#detail').display
+            await pilot.press('escape'); await pilot.pause()
+            assert not compact.query_one(FilesPane).display and compact.query_one('#detail').display
+            assert compact.focused is compact.query_one('#prompt', TextArea)
+            assert read_open(compact.appearance_root()) is False
+            save_open(compact.appearance_root(), True)
+
+        # Reopening at 80x24 with files_open=True saved focuses the pane so Esc immediately escapes back to chat.
+        reopened = WorkConsole(project, backend=FakeBackend(), initial_mode='assistant', storage_preferred=compact_state)
+        async with reopened.run_test(size=(80, 24)) as pilot:
+            await reopened.workers.wait_for_complete(); await pilot.pause()
+            assert reopened.query_one(FilesPane).display and not reopened.query_one('#detail').display
+            assert reopened.focused is reopened.query_one('#files-touched', OptionList)
+            await pilot.press('escape'); await pilot.pause()
+            assert not reopened.query_one(FilesPane).display and reopened.query_one('#detail').display
+            assert reopened.focused is reopened.query_one('#prompt', TextArea)
+    asyncio.run(scenario())

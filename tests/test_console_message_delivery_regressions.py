@@ -196,3 +196,38 @@ def test_receipt_timer_tolerates_partially_unmounted_controls(tmp_path):
                 app.poll_message_observations()
             finally:app.query_one=original
     asyncio.run(scenario())
+
+
+def test_missing_descriptor_during_new_session_startup_does_not_flash_unavailable(tmp_path):
+    """Reserved session dirs before native-agent.json is written must not flash an unavailable notice while busy."""
+    import time
+    from relay.native_console import WorkConsole
+    from test_native_console import FakeBackend
+    from textual.widgets import Static
+
+    class MissingDescriptorBackend(FakeBackend):
+        def message_observations(self, selection):
+            raise FileNotFoundError(2, 'No such file or directory', str(selection.session))
+
+    async def scenario():
+        session = tmp_path/'reserved-session'
+        app = WorkConsole(tmp_path, backend=MissingDescriptorBackend(), initial_mode='assistant')
+        async with app.run_test() as pilot:
+            await app.workers.wait_for_complete(); await pilot.pause()
+            app.assistant_session = str(session)
+            app.busy = True
+            before = time.monotonic()
+            await app.refresh_messages(force=True)
+            output = app.query_one(Transcript)
+            assert output.delivery_note is None
+            assert 'unavailable' not in str(app.query_one('#message-status', Static).render()).lower()
+            assert app._message_unresolved is True
+            assert app._message_next_poll - before < 2.0
+
+            # Once no longer busy, a still-missing descriptor truthfully reports observation unavailable.
+            app.busy = False
+            await app.refresh_messages(force=True)
+            assert output.delivery_note is not None
+            assert 'Message delivery observation unavailable.' in str(output.delivery_note.render())
+            assert 'Message delivery observation unavailable.' in str(app.query_one('#message-status', Static).render())
+    asyncio.run(scenario())
