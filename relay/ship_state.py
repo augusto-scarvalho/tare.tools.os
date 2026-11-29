@@ -16,6 +16,7 @@ import time
 
 SHIP_STATE_SCHEMA = 'tare.tools/ship-state/1'
 SHIP_FLOW_SCHEMA = 'tare.tools/ship-flow/1'
+REVERT_PROPOSAL_SCHEMA = 'tare.tools/ship-revert-proposal/1'
 SHIP_FLOW_FILE = 'ship-flow.json'
 SHIPS_FILE = 'ships.json'
 
@@ -30,11 +31,13 @@ STATES = frozenset({
     'GIVEN_UP',
 })
 WAITING_SUBSTATES = frozenset({'queued', 'running', 'behind', 'review', 'approval'})
+AFTER_MERGE_STATES = frozenset({'watching', 'green', 'red', 'timed_out', 'no_runs'})
 TERMINAL_STATES = frozenset({'MERGED', 'GONE', 'GIVEN_UP', 'PREFLIGHT_REFUSED'})
 NON_BLOCKING_STATES = frozenset({'WAITING', 'FIXING'})
 DECISION_STATES = frozenset({'RED', 'GIVEN_UP', 'PREFLIGHT_REFUSED'})
 
 _RECEIPT_RE = re.compile(r'^(\d+)-(\d+)\.json$')
+_SHA_RE = re.compile(r'^[0-9a-fA-F]{7,64}$')
 
 
 def _ci_watch():
@@ -86,9 +89,13 @@ def read_ships():
 
 
 def list_ships():
-    """Return tracked `(key, record)` pairs: active states first, then terminal, newest `updated_at` first."""
+    """Return tracked `(key, record)` pairs: active states and pending revert proposals first, newest first."""
     items = [(k, v) for k, v in read_ships().items() if isinstance(v, dict)]
-    items.sort(key=lambda item: (item[1].get('state') in TERMINAL_STATES, -(item[1].get('updated_at') or 0), item[0]))
+    items.sort(key=lambda item: (
+        item[1].get('state') in TERMINAL_STATES and not has_pending_revert_proposal(item[1]),
+        -(item[1].get('updated_at') or 0),
+        item[0],
+    ))
     return items
 
 
@@ -178,12 +185,16 @@ def record_ship(key, updates):
             'repo_dir': existing.get('repo_dir', ''),
             'session': existing.get('session'),
             'invocation_id': existing.get('invocation_id'),
+            'merge_commit': existing.get('merge_commit'),
+            'merge_method': existing.get('merge_method'),
+            'after_merge': existing.get('after_merge'),
+            'revert_proposal': existing.get('revert_proposal'),
             'updated_at': int(time.time()),
         }
         for field, val in updates.items():
             if field == 'receipts':
                 continue
-            if val is not None or field in {'substate', 'class', 'reason', 'decided_by', 'rerun_mode'}:
+            if val is not None or field in {'substate', 'class', 'reason', 'decided_by', 'rerun_mode', 'merge_method', 'after_merge', 'revert_proposal'}:
                 merged[field] = val
         merged['receipts'] = receipts
         merged['updated_at'] = int(time.time())
@@ -247,6 +258,316 @@ def _rerun_default(repo_dir):
     except ValueError:
         return None
     return cfg.get('rerun', {}).get('default')
+
+
+def _after_merge_watch(repo_dir, *, repo=None):
+    """Read optional `[after_merge].watch` workflow names from `.tare/ship.toml` when repo_dir matches `repo`."""
+    if not repo_dir or not Path(repo_dir).is_dir():
+        return []
+    if repo:
+        origin = _ci_watch().remote_repo(repo_dir)
+        if origin and origin.casefold() != repo.casefold():
+            return []
+    try:
+        cfg = _ship_config().load(repo_dir)
+    except ValueError:
+        return []
+    return list(cfg.get('after_merge', {}).get('watch') or [])
+
+
+def _extract_merge_commit(view):
+    """Return a validated merge commit SHA from a `gh pr view` payload, or None."""
+    raw = (view or {}).get('mergeCommit')
+    if isinstance(raw, dict):
+        raw = raw.get('oid') or raw.get('sha')
+    if isinstance(raw, str) and _SHA_RE.fullmatch(raw.strip()):
+        return raw.strip().lower()
+    return None
+
+
+def _workflow_paths(repo_dir, repo):
+    """Map workflow database id -> workflow path/name via `gh workflow list --json id,name,path` (best-effort)."""
+    cw = _ci_watch()
+    try:
+        raw = cw.gh(['workflow', 'list', '-R', repo, '--json', 'id,name,path'], repo_dir or '.')
+        rows = json.loads(raw or '[]')
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+    mapping = {}
+    for row in rows if isinstance(rows, list) else ():
+        if isinstance(row, dict) and row.get('id') is not None:
+            mapping[row['id']] = (row.get('path') or '', row.get('name') or '')
+    return mapping
+
+
+def _matches_workflow(run, declared, workflow_paths=None):
+    """True when a GitHub Actions run matches a `[after_merge].watch` entry (filename, path, stem, or name)."""
+    if not isinstance(run, dict) or not declared:
+        return False
+    target = declared.strip().casefold()
+    candidates = set()
+    wname = (run.get('workflowName') or '').strip()
+    if wname:
+        candidates.add(wname.casefold())
+    raw_path = (run.get('path') or '').replace('\\', '/').strip()
+    if not raw_path and workflow_paths and run.get('workflowDatabaseId') in workflow_paths:
+        wpath, mapped_name = workflow_paths[run['workflowDatabaseId']]
+        raw_path = (wpath or '').replace('\\', '/').strip()
+        if mapped_name:
+            candidates.add(mapped_name.strip().casefold())
+    if raw_path:
+        candidates.add(raw_path.casefold())
+        leaf = raw_path.rsplit('/', 1)[-1]
+        candidates.add(leaf.casefold())
+        stem = leaf.rsplit('.', 1)[0] if '.' in leaf else leaf
+        candidates.add(stem.casefold())
+    return target in candidates
+
+
+def has_pending_revert_proposal(record):
+    """True when a Ship record has an unapproved revert proposal waiting for operator approval (AC-19)."""
+    if not isinstance(record, dict):
+        return False
+    proposal = record.get('revert_proposal')
+    return isinstance(proposal, dict) and proposal.get('status') == 'NEEDS_OPERATOR_APPROVAL'
+
+
+def build_revert_proposal(*, repo, base, number, merge_commit, failed_runs, receipts=(), merge_method=None):
+    """Create a reviewable, unexecuted revert proposal requiring explicit operator approval (AC-19)."""
+    if not isinstance(merge_commit, str) or not _SHA_RE.fullmatch(merge_commit):
+        raise ValueError(f'Invalid merge commit SHA for revert proposal: {merge_commit!r}')
+    method = (merge_method or '').strip().lower()
+    cmd = f'git revert {merge_commit}' if method == 'squash' else f'git revert -m 1 {merge_commit}'
+    failed_summary = [
+        {
+            'databaseId': r.get('databaseId'),
+            'attempt': r.get('attempt', 1),
+            'workflowName': r.get('workflowName') or '(workflow)',
+            'conclusion': r.get('conclusion') or 'failure',
+            'url': r.get('url') or '',
+        }
+        for r in failed_runs if isinstance(r, dict)
+    ]
+    names = ', '.join(item['workflowName'] for item in failed_summary) or 'default-branch CI'
+    return {
+        'schema': REVERT_PROPOSAL_SCHEMA,
+        'status': 'NEEDS_OPERATOR_APPROVAL',
+        'approval_required': True,
+        'approved': False,
+        'executed': False,
+        'repo': repo,
+        'base': base or 'main',
+        'pr_number': int(number) if number is not None else None,
+        'merge_commit': merge_commit,
+        'suggested_command': cmd,
+        'reason': f"Default branch '{base or 'main'}' turned red after merging #{number} ({merge_commit[:8]}): {names}.",
+        'failed_runs': failed_summary,
+        'receipts': list(receipts),
+        'created_at': int(time.time()),
+    }
+
+
+def _merge_commit_runs(repo_dir, merge_commit, repo):
+    cw = _ci_watch()
+    raw = cw.gh(
+        ['run', 'list', '-R', repo, '--commit', merge_commit, '--json',
+         'databaseId,attempt,status,conclusion,workflowName,workflowDatabaseId,url'],
+        repo_dir or '.',
+    )
+    rows = json.loads(raw or '[]')
+    return [r for r in rows if isinstance(r, dict)]
+
+
+def after_merge_alert_kind(number):
+    return f'after-merge#{int(number)}' if number is not None else 'after-merge'
+
+
+def watch_after_merge(repo_dir, repo, number, merge_commit, *, base='main', watch_workflows=None,
+                      session=None, every=30, limit=1800, grace_rounds=2, sleep=time.sleep,
+                      url='', title='', branch='', merge_method=None, on_beat=None):
+    """Watch the merge commit's runs and declared `[after_merge].watch` workflows without deploying (AC-18/AC-19).
+
+    Read-only observation: never triggers deployments, workflows, or git reverts. If any observed run on the
+    merge commit fails, writes untrusted triage receipt(s), records a revert proposal with
+    `status='NEEDS_OPERATOR_APPROVAL'`, and raises an `after-merge` operator alert keyed per PR.
+    """
+    if not isinstance(merge_commit, str) or not _SHA_RE.fullmatch(merge_commit.strip()):
+        raise ValueError(f'Invalid merge commit SHA: {merge_commit!r}')
+    merge_commit = merge_commit.strip().lower()
+    cw = _ci_watch()
+    key = ship_key(repo, number, repo_dir=repo_dir)
+    existing = read_ships().get(key) or {}
+    effective_method = merge_method or existing.get('merge_method')
+    watched = list(watch_workflows) if watch_workflows is not None else _after_merge_watch(repo_dir, repo=repo)
+    workflow_paths = _workflow_paths(repo_dir, repo) if watched else {}
+    recorded_receipts = recorded_receipt_attempts(existing)
+    new_receipts = []
+    started = time.monotonic()
+    empty_rounds = 0
+    runs = []
+    status = 'watching'
+    missing = list(watched)
+
+    def _run_summaries(items):
+        out = []
+        for r in items:
+            wpath = (workflow_paths.get(r.get('workflowDatabaseId')) or ('', ''))[0]
+            out.append({
+                'databaseId': r.get('databaseId'),
+                'attempt': r.get('attempt', 1),
+                'workflowName': r.get('workflowName') or '',
+                'path': wpath,
+                'status': r.get('status') or '',
+                'conclusion': r.get('conclusion') or '',
+                'url': r.get('url') or '',
+            })
+        return out
+
+    # Mark watching before first poll so status/TUI reflect in-flight observation.
+    record_ship(key, {
+        'repo': repo,
+        'number': int(number) if number is not None else existing.get('number'),
+        'branch': branch or existing.get('branch') or '',
+        'base': base or existing.get('base') or 'main',
+        'state': 'MERGED',
+        'substate': None,
+        'merge_commit': merge_commit,
+        'merge_method': effective_method,
+        'url': url or existing.get('url', ''),
+        'title': title or existing.get('title', ''),
+        'repo_dir': str(repo_dir or existing.get('repo_dir') or ''),
+        'session': session if session is not None else existing.get('session'),
+        'after_merge': {
+            'merge_commit': merge_commit,
+            'base': base or 'main',
+            'watched_workflows': watched,
+            'missing_workflows': missing,
+            'status': 'watching',
+            'runs': [],
+            'deployed': False,
+            'updated_at': int(time.time()),
+        },
+    })
+
+    rounds = 0
+    max_rounds = max(1, int(limit / every) + 1) if (limit is not None and every and every > 0) else 60
+    while True:
+        rounds += 1
+        if on_beat is not None:
+            on_beat()
+        try:
+            runs = _merge_commit_runs(repo_dir, merge_commit, repo)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            runs = []
+
+        # Record untrusted triage receipts for every newly observed failed run attempt (deduplicated).
+        for run in runs:
+            if run.get('status') == 'completed' and run.get('conclusion') in cw.FAILED:
+                run_attempt = cw.attempt(run)
+                if run_attempt not in recorded_receipts:
+                    _, target = cw.record_failure_receipt(
+                        repo, repo_dir or '.', run, pr=number, head_sha=merge_commit,
+                    )
+                    recorded_receipts.add(run_attempt)
+                    new_receipts.append(target.name)
+
+        missing = [w for w in watched if not any(_matches_workflow(r, w, workflow_paths) for r in runs)]
+        all_completed = all(r.get('status') == 'completed' for r in runs)
+        failed = [r for r in runs if r.get('status') == 'completed' and r.get('conclusion') in cw.FAILED]
+
+        if runs:
+            empty_rounds = 0
+            if all_completed and not missing:
+                status = 'red' if failed else 'green'
+                break
+        else:
+            empty_rounds += 1
+            if not watched and empty_rounds >= max(1, grace_rounds):
+                status = 'no_runs'
+                break
+
+        elapsed = time.monotonic() - started
+        if (limit is not None and elapsed >= limit) or rounds >= max_rounds:
+            status = 'red' if failed else 'timed_out'
+            break
+        sleep(every)
+
+    failed = [r for r in runs if r.get('status') == 'completed' and r.get('conclusion') in cw.FAILED]
+    after_merge = {
+        'merge_commit': merge_commit,
+        'base': base or 'main',
+        'watched_workflows': watched,
+        'missing_workflows': missing,
+        'status': status,
+        'runs': _run_summaries(runs),
+        'deployed': False,
+        'updated_at': int(time.time()),
+    }
+    updates = {
+        'repo': repo,
+        'number': int(number) if number is not None else existing.get('number'),
+        'branch': branch or existing.get('branch') or '',
+        'base': base or existing.get('base') or 'main',
+        'state': 'MERGED',
+        'substate': None,
+        'merge_commit': merge_commit,
+        'merge_method': effective_method,
+        'after_merge': after_merge,
+        'receipts': new_receipts,
+        'url': url or existing.get('url', ''),
+        'title': title or existing.get('title', ''),
+        'repo_dir': str(repo_dir or existing.get('repo_dir') or ''),
+        'session': session if session is not None else existing.get('session'),
+    }
+
+    alert_kind = after_merge_alert_kind(number)
+    if status == 'red':
+        failed_receipts = [
+            f"{r['databaseId']}-{r.get('attempt', 1)}.json"
+            for r in failed if r.get('databaseId') is not None
+        ]
+        for leaf in new_receipts:
+            if leaf not in failed_receipts:
+                failed_receipts.append(leaf)
+        proposal = build_revert_proposal(
+            repo=repo,
+            base=base or 'main',
+            number=number,
+            merge_commit=merge_commit,
+            failed_runs=failed,
+            receipts=failed_receipts,
+            merge_method=effective_method,
+        )
+        updates['revert_proposal'] = proposal
+        updates['reason'] = proposal['reason'] + ' Revert proposal awaits operator approval.'
+        alert_errors = [
+            f"{r.get('workflowName') or 'CI'}: {r.get('conclusion')} ({r.get('url') or ''})".strip()
+            for r in failed
+        ] + [
+            f"Revert proposal (needs operator approval, NOT executed): {proposal['suggested_command']}",
+        ]
+        cw.pr_alert(
+            repo,
+            number,
+            {'headRefName': base or 'main', 'url': url or existing.get('url', ''),
+             'title': title or existing.get('title', '') or f'#{number}'},
+            f'after-merge red on {base or "main"} (revert proposal needs approval)',
+            alert_errors,
+            session if session is not None else existing.get('session'),
+            kind=alert_kind,
+            workflow='after-merge',
+        )
+    elif status == 'green':
+        cw.update(lambda alerts: alerts.pop(f"{repo}|{alert_kind}|{base or 'main'}", None))
+        updates['revert_proposal'] = None
+        updates['reason'] = f"After-merge checks green on {base or 'main'} ({merge_commit[:8]})."
+    elif status == 'timed_out':
+        missing_note = f" Missing declared workflow(s): {', '.join(missing)}." if missing else ''
+        updates['reason'] = f"After-merge watch timed out on {base or 'main'} ({merge_commit[:8]}).{missing_note}"
+    else:
+        updates['reason'] = f"Merged on {base or 'main'} ({merge_commit[:8]}); no after-merge runs observed."
+
+    return record_ship(key, updates)
 
 
 def _head_matches_remote(repo_dir, branch):
@@ -540,6 +861,9 @@ def inspect_flow(directory):
         return {**state, 'live': live, 'state': live.get('state', state.get('state')),
                 'status': live.get('state', state.get('status')),
                 'substate': live.get('substate'), 'class': live.get('class'),
+                'merge_commit': live.get('merge_commit'),
+                'after_merge': live.get('after_merge'),
+                'revert_proposal': live.get('revert_proposal'),
                 'receipts': live.get('receipts') or [], 'reason': live.get('reason') or state.get('reason', '')}
     return state
 
@@ -624,6 +948,18 @@ def render(result):
         lines.append(f"URL: {result['url']}")
     if result.get('reason'):
         lines.append(f"Reason: {result['reason']}")
+    after = result.get('after_merge')
+    if isinstance(after, dict):
+        lines.append(
+            f"After-merge ({after.get('base') or 'main'} @ {(after.get('merge_commit') or '')[:8]}): "
+            f"{after.get('status', 'unknown')} · deployed={bool(after.get('deployed'))}"
+        )
+    proposal = result.get('revert_proposal')
+    if isinstance(proposal, dict):
+        lines.append(
+            f"Revert proposal ({proposal.get('status', 'NEEDS_OPERATOR_APPROVAL')}): "
+            f"{proposal.get('suggested_command', '')}"
+        )
     if result.get('receipts'):
         lines.append('Receipts: ' + ', '.join(result['receipts']))
     if result.get('invocation_id'):
@@ -639,13 +975,16 @@ def format_status(records=None):
     lines = []
     for key, rec in rows:
         state = rec.get('state', 'UNKNOWN')
-        detail = rec.get('substate') or rec.get('class') or ''
+        after = rec.get('after_merge') if isinstance(rec.get('after_merge'), dict) else None
+        detail = rec.get('substate') or rec.get('class') or (f"after-merge:{after['status']}" if after and after.get('status') else '')
         tag = f'{state}/{detail}' if detail else state
         num = f"#{rec['number']}" if rec.get('number') is not None else '(no PR)'
         repo = rec.get('repo') or rec.get('repo_dir') or key
         branch = rec.get('branch') or ''
         receipts = len(rec.get('receipts') or [])
         line = f'- [{tag}] {repo} {num}' + (f' ({branch})' if branch else '')
+        if has_pending_revert_proposal(rec):
+            line += ' · REVERT PROPOSAL (needs operator approval)'
         if receipts:
             line += f' · {receipts} receipt(s)'
         if rec.get('url'):
@@ -680,6 +1019,60 @@ def main(argv=None):
         else:
             print(format_status(rows))
         return 0
+
+    if argv and argv[0] == 'after-merge':
+        ap = argparse.ArgumentParser(
+            prog='tare ship after-merge',
+            description='Watch the merge commit runs and declared [after_merge].watch workflows (SPEC-OS-SHIP-001 AC-18/AC-19).',
+        )
+        ap.add_argument('--repo-dir', type=Path, default=Path.cwd())
+        ap.add_argument('-R', '--repo', help='GitHub repository as OWNER/REPO')
+        ap.add_argument('--pr', type=int, required=True, help='Merged pull request number')
+        ap.add_argument('--merge-commit', help='Explicit merge commit SHA (default: read from GitHub PR)')
+        ap.add_argument('--limit', type=float, default=1800, help='Maximum seconds to watch')
+        ap.add_argument('--format', choices=('text', 'json'), default='text')
+        aargs = ap.parse_args(argv[1:])
+        try:
+            cw = _ci_watch()
+            repo_dir = aargs.repo_dir.resolve()
+            resolved_repo = cw.repo_name(aargs.repo) if aargs.repo else None
+            if not resolved_repo:
+                resolved_repo = cw.remote_repo(repo_dir) or json.loads(
+                    cw.gh(['repo', 'view', '--json', 'nameWithOwner'], repo_dir)
+                )['nameWithOwner']
+            view = json.loads(cw.gh(
+                ['pr', 'view', str(aargs.pr), '-R', resolved_repo, '--json',
+                 'state,mergeCommit,autoMergeRequest,baseRefName,headRefName,url,title'],
+                repo_dir,
+            ))
+            sha = aargs.merge_commit or _extract_merge_commit(view)
+            if not sha:
+                raise ValueError(f'Pull request #{aargs.pr} in {resolved_repo} has no mergeCommit yet (state={view.get("state")}).')
+            matched_dir = repo_dir if (cw.remote_repo(repo_dir) or '').casefold() == resolved_repo.casefold() else ''
+            method = (view.get('autoMergeRequest') or {}).get('mergeMethod')
+            rec = watch_after_merge(
+                matched_dir, resolved_repo, aargs.pr, sha,
+                base=view.get('baseRefName') or 'main',
+                limit=aargs.limit,
+                url=view.get('url', ''),
+                title=view.get('title', ''),
+                branch=view.get('headRefName', ''),
+                merge_method=method,
+            )
+            if aargs.format == 'json':
+                print(json.dumps(rec, ensure_ascii=False))
+            else:
+                print(render(rec))
+            am_status = (rec.get('after_merge') or {}).get('status')
+            return 0 if am_status in ('green', 'no_runs') else 1
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            detail = getattr(exc, 'stderr', '') or ''
+            msg = f'{exc} {detail}'.strip()
+            if aargs.format == 'json':
+                print(json.dumps({'status': 'ERROR', 'error': msg}, ensure_ascii=False))
+            else:
+                print(f'tare ship after-merge: {msg}', file=sys.stderr)
+            return 1
 
     parser = argparse.ArgumentParser(
         prog='tare ship',

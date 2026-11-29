@@ -55,6 +55,33 @@ def format_ship_detail(key, record):
         lines.append(f"Reason: {record['reason']}")
     if record.get('invocation_id'):
         lines.append(f"Invocation: {record['invocation_id']}")
+    after = record.get('after_merge')
+    if isinstance(after, dict):
+        lines.append('')
+        lines.append(
+            f"After-merge watch ({after.get('base') or 'main'} @ {(after.get('merge_commit') or '')[:8]}): "
+            f"{after.get('status', 'unknown')} (deployed={'yes' if after.get('deployed') else 'no'})"
+        )
+        if after.get('watched_workflows'):
+            lines.append('  Declared workflows: ' + ', '.join(str(w) for w in after['watched_workflows']))
+        if after.get('missing_workflows'):
+            lines.append('  Missing workflows: ' + ', '.join(str(w) for w in after['missing_workflows']))
+        for run in (after.get('runs') or [])[:8]:
+            if isinstance(run, dict):
+                wname = run.get('workflowName') or run.get('path') or '(workflow)'
+                lines.append(f"  - {wname}: {run.get('status')}/{run.get('conclusion') or 'pending'} {run.get('url') or ''}".rstrip())
+    proposal = record.get('revert_proposal')
+    if isinstance(proposal, dict):
+        lines.append('')
+        lines.append(f"Revert proposal ({proposal.get('status', 'NEEDS_OPERATOR_APPROVAL')}):")
+        lines.append(
+            f"  Approval required: {'yes' if proposal.get('approval_required', True) else 'no'} · "
+            f"Executed: {'yes' if proposal.get('executed') else 'no'}"
+        )
+        if proposal.get('reason'):
+            lines.append(f"  Reason: {proposal['reason']}")
+        if proposal.get('suggested_command'):
+            lines.append(f"  Suggested command: {proposal['suggested_command']}")
     receipts = list(record.get('receipts') or [])
     if receipts:
         lines.append('')
@@ -133,19 +160,28 @@ class ShipPanel(SupportPanel):
         alerts = ci_watch.alert_entries()
         self.rows = [('ship', k, rec) for k, rec in ships] + [('alert', k, a) for k, a in alerts]
         active = sum(1 for _, rec in ships if rec.get('state') not in ship_state.TERMINAL_STATES)
-        summary = f'{len(ships)} tracked PR(s) ({active} active) · {len(alerts)} open CI alert(s)'
+        reverts = sum(1 for _, rec in ships if ship_state.has_pending_revert_proposal(rec))
+        revert_part = f' · {reverts} revert proposal(s)' if reverts else ''
+        summary = f'{len(ships)} tracked PR(s) ({active} active){revert_part} · {len(alerts)} open CI alert(s)'
         self.query_one('#ship-summary', Static).update(plain(summary))
         options = []
         for kind, key, item in self.rows:
             if kind == 'ship':
                 state = item.get('state', 'UNKNOWN')
-                icon = STATE_ICON.get(state, '·')
-                sub = item.get('substate') or item.get('class') or ''
+                after = item.get('after_merge') if isinstance(item.get('after_merge'), dict) else None
+                pending_revert = ship_state.has_pending_revert_proposal(item)
+                icon = '!' if pending_revert else STATE_ICON.get(state, '·')
+                sub = (
+                    item.get('substate')
+                    or item.get('class')
+                    or (f"after-merge:{after['status']}" if after and after.get('status') else '')
+                )
                 tag = f'{state}/{sub}' if sub else state
                 num = f"#{item['number']}" if item.get('number') is not None else '(preflight)'
                 repo = item.get('repo') or Path(item.get('repo_dir') or '.').name
                 branch = item.get('branch') or ''
-                options.append(Text(plain(f'{icon} [{tag}] {repo} {num}' + (f' ({branch})' if branch else ''))))
+                suffix = ' · REVERT?' if pending_revert else ''
+                options.append(Text(plain(f'{icon} [{tag}] {repo} {num}' + (f' ({branch})' if branch else '') + suffix)))
             else:
                 options.append(Text(plain(f"! [ALERT] {item.get('repo', '')} · {item.get('workflow', '')} ({item.get('branch', '')})")))
         menu = self.query_one('#ship-list', OptionList)
