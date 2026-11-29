@@ -2008,6 +2008,9 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
             self._message_unresolved = True
             return
         self._message_next_poll = time.monotonic() + 1
+        if (not self.header_loading and self.header_details and self.header_details.identity is None
+                and self.header_details.model == 'Reading saved model…'):
+            self.sync_header(force=True)
         output.delivery_notice('')
         # Show a bounded recent window. Native custody retains every full receipt;
         # repeatedly reading history must never cycle old rows through the DOM.

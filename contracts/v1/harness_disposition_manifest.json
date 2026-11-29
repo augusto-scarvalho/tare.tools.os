@@ -2351,8 +2351,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns console presentation and project/session selection; observations never authorize execution.",
-      "size_bytes": 19829,
-      "sha256": "f44b19b220ac64b8a43c3a85464506d9b29393a71a018d4c609e73a1127f7659"
+      "size_bytes": 20077,
+      "sha256": "d7517303b8d6fc09cf3b78f2cb7d35c52a499bccca818dbf15e3ecec58a076f1"
     },
     {
       "name": "console_images.py",
@@ -3151,8 +3151,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "Native flows/TUI composition qualified in the post-Aider roadmap; provider and tactical loop owners remain Kernel and Runtime.",
-      "size_bytes": 196256,
-      "sha256": "4f33bf285ff5ce616a7c2ee97e33c2232b946ac5508bfc8f633d822d586c43b1"
+      "size_bytes": 196474,
+      "sha256": "0fe265f5e6a0b2a6ee90068d9578e33e71a3a6966cbb2acc77a54be35adf81b1"
     },
     {
       "name": "native_continuity.py",
