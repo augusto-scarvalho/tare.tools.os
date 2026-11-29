@@ -877,6 +877,10 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
         if pane is not None:
             pane.display = shown
             pane.set_visible_state(shown)
+            from textual.screen import ModalScreen
+            if (compact and shown and not isinstance(self.screen, ModalScreen)
+                    and (self.focused is None or pane not in self.focused.ancestors)):
+                self.query_one('#files-touched').focus()
 
     def action_files(self):
         if self.files_open and not self.query_one('#files-pane').display:
@@ -1949,6 +1953,7 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
             return
         root, _, session, *_ = scope
         selection = Selection(root=root, mode='session', session=session)
+        startup_pending = False
         try:
             read = asyncio.create_task(asyncio.to_thread(self.backend.message_observations, selection))
             try:
@@ -1966,6 +1971,8 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
             error = None
         except Exception as exc:
             items, error = None, exc
+            if isinstance(exc, FileNotFoundError) and self.busy:
+                startup_pending = not await asyncio.to_thread((Path(session)/'native-agent.json').exists)
         if scope != self.message_observation_scope():
             return
         output = self.query_one('#output', Transcript)
@@ -1973,8 +1980,15 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
             output.clear_message_deliveries()
             self._message_proofs.clear()
         self._message_observed_scope = scope
-        self._message_next_poll = time.monotonic() + (5 if error else 1)
         if error is not None:
+            if startup_pending and self.busy and not output.message_rows and not self._message_proofs:
+                # A newly started conversation reserves its session path before the runtime writes
+                # native-agent.json; wait briefly instead of flashing an observation-unavailable error.
+                output.delivery_notice('')
+                self._message_next_poll = time.monotonic() + 0.5
+                self._message_unresolved = True
+                return
+            self._message_next_poll = time.monotonic() + 5
             for row in output.message_rows.values():
                 row.set_error('Delivery observation unavailable; last confirmed state retained.')
             if not output.message_rows:
@@ -1982,6 +1996,7 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
             self.query_one('#message-status', Static).update('Message delivery observation unavailable.')
             self._message_unresolved = True
             return
+        self._message_next_poll = time.monotonic() + 1
         output.delivery_notice('')
         # Show a bounded recent window. Native custody retains every full receipt;
         # repeatedly reading history must never cycle old rows through the DOM.

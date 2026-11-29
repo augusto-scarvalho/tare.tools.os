@@ -688,4 +688,8 @@ class FilesPane(Vertical):
             self.app.notify('Copied '+path)
 
     def action_leave(self):
+        detail = self.app.query_one_optional('#detail')
+        if detail is not None and not detail.display:
+            self.app.action_files()
+            return
         self.app.focus_composer()
