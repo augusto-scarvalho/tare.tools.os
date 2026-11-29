@@ -2741,8 +2741,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns conversation and cross-flow navigation; execution and evidence owners stay unchanged.",
-      "size_bytes": 42639,
-      "sha256": "566b7744f420717b17090201fe48c3edf15d118ded1c81aa4ee4bedcf36113f4"
+      "size_bytes": 43129,
+      "sha256": "ca161b23123d4016cf6febdb4757192d1f665e8a1f7b1758761e3769e4c2af90"
     },
     {
       "name": "demand_outcome.py",
@@ -2851,8 +2851,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 33452,
-      "sha256": "b3d65e863fed1f576d664e80aeb7ec4e007923bff78155a1bd7535863beaac1f"
+      "size_bytes": 34707,
+      "sha256": "6df2da7f6477edafc6e18fec1863dad136e20a683589e926edf2d9fddf3fddb6"
     },
     {
       "name": "fleet.py",
@@ -4281,8 +4281,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 25063,
-      "sha256": "f17e8d07ee5700dadfc50ffe27ac59e2ca17332ef308136936be3ae87310d206"
+      "size_bytes": 25402,
+      "sha256": "dc15d2ebb7fdf48bbbef982e50e56e17da018dbb27e709e58e6559845cbbe541"
     },
     {
       "name": "work_inference.py",

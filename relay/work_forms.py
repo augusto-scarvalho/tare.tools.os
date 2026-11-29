@@ -167,6 +167,11 @@ def record_turn(config, deployment, result, conversation=False, jev=None):
     TARE_WORK_FORM_SHADOW=off turns it off."""
     if os.environ.get('TARE_WORK_FORM_SHADOW', '').lower() == 'off':
         return
+    # Never pollute the operator's default work-form.jsonl from unisolated pytest runs or fixture probes (#53).
+    if not os.environ.get('TARE_STORAGE_ROOT'):
+        model_name = ((deployment or {}).get('native_profile') or {}).get('model')
+        if os.environ.get('PYTEST_CURRENT_TEST') or model_name == 'fixture':
+            return
     try:
         from .challenger_variants import accounting
         from .turn_engine import judge_log

@@ -335,9 +335,26 @@ def glyph(touch, status=None):
             'p' if touch.proposed and not applied else 'e' if touch.edited else 'r')
 
 
-def summary_text(found, *, turn_only):
+def history_capped(history, *, omitted=0):
+    """True when earlier tool rows were dropped or hit retained_history()'s 100-row cap (full edits stay in F3)."""
+    if omitted and omitted > 0:
+        return True
+    direct = delegated = 0
+    for row in history:
+        if isinstance(row, dict) and row.get('kind') == 'tool-activity':
+            if row.get('source'):
+                delegated += 1
+            else:
+                direct += 1
+            if direct >= 100 or delegated >= 100:
+                return True
+    return False
+
+
+def summary_text(found, *, turn_only, capped=False):
     edited = sum(touch.edited for touch in found)
-    return f"{'This turn' if turn_only else 'Session'} · read {len(found)-edited} · edited {edited}"
+    base = f"{'This turn' if turn_only else 'Session'} · read {len(found)-edited} · edited {edited}"
+    return base + (' · earlier edits in F3' if capped else '')
 
 
 def label(touch, width, edited_style='yellow', status=None):
@@ -519,16 +536,18 @@ class FilesPane(Vertical):
         if self.ticks >= self.wait and self.failures < 3 and not self.polling:
             self.ticks, self.wait, self.polling = 0, POLL_TICKS, True
             self.poll(root, relist=not self.paths)
-        found = touches(getattr(app, 'assistant_history', ()), turn_only=self.turn_only)
+        history = getattr(app, 'assistant_history', ())
+        found = touches(history, turn_only=self.turn_only)
+        capped = history_capped(history, omitted=getattr(app, 'assistant_history_omitted', 0))
         self.follow(found)
         width = max(16, self.size.width or 36)
         title = 'Files · '+Path(root).name
         edited = app.theme_variables.get('warning') or 'yellow'  # follows the light and high-contrast themes
-        if (found, width, self.turn_only, title, edited, self.revision) == self.shown:
+        if (found, width, self.turn_only, capped, title, edited, self.revision) == self.shown:
             return
-        self.shown, self.found = (found, width, self.turn_only, title, edited, self.revision), found
+        self.shown, self.found = (found, width, self.turn_only, capped, title, edited, self.revision), found
         self.query_one('#files-title', Static).update(title)
-        self.query_one('#files-summary', Static).update(summary_text(found, turn_only=self.turn_only))
+        self.query_one('#files-summary', Static).update(summary_text(found, turn_only=self.turn_only, capped=capped))
         listing = self.query_one('#files-touched', OptionList)
         highlighted, scrolled = listing.highlighted, listing.scroll_y  # a new row must not jump the view
         listing.clear_options()
@@ -686,6 +705,15 @@ class FilesPane(Vertical):
         if (path := self.selected()) is not None:
             self.app.copy_to_clipboard(path)
             self.app.notify('Copied '+path)
+
+    def on_key(self, event):
+        # When no files have been touched yet, Down from the empty #files-touched list glides directly into FileTree.
+        if event.key == 'down' and not self.found and self.app.focused is self.query_one('#files-touched', OptionList):
+            tree = self.query_one(FileTree)
+            tree.focus()
+            if tree.cursor_node is None and tree.root.children:
+                tree.move_cursor(tree.root.children[0])
+            event.stop()
 
     def action_leave(self):
         detail = self.app.query_one_optional('#detail')
