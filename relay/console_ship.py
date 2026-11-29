@@ -3,6 +3,7 @@ import asyncio
 import json
 from pathlib import Path
 
+from rich.text import Text
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, OptionList, Static, TextArea
@@ -110,7 +111,7 @@ class ShipPanel(SupportPanel):
                 yield Static('Ship · pull requests & CI', classes='panel-title')
                 yield Button('Back · Esc', id='ship-close')
             yield Static('Loading tracked pull requests and CI alerts…', id='ship-summary', markup=False)
-            yield OptionList(id='ship-list')
+            yield OptionList(id='ship-list', markup=False)
             yield TextArea('', read_only=True, id='ship-detail')
             yield Static('Read-only status from ships.json and alerts.json; no model calls.', id='ship-status', markup=False)
             with Horizontal(classes='panel-actions'):
@@ -121,6 +122,8 @@ class ShipPanel(SupportPanel):
 
     def on_mount(self):
         self.reload_items()
+        if self.rows:
+            self.query_one('#ship-list', OptionList).focus()
 
     def action_close(self):
         self.dismiss(None)
@@ -142,9 +145,9 @@ class ShipPanel(SupportPanel):
                 num = f"#{item['number']}" if item.get('number') is not None else '(preflight)'
                 repo = item.get('repo') or Path(item.get('repo_dir') or '.').name
                 branch = item.get('branch') or ''
-                options.append(plain(f'{icon} [{tag}] {repo} {num}' + (f' ({branch})' if branch else '')))
+                options.append(Text(plain(f'{icon} [{tag}] {repo} {num}' + (f' ({branch})' if branch else ''))))
             else:
-                options.append(plain(f"! [ALERT] {item.get('repo', '')} · {item.get('workflow', '')} ({item.get('branch', '')})"))
+                options.append(Text(plain(f"! [ALERT] {item.get('repo', '')} · {item.get('workflow', '')} ({item.get('branch', '')})")))
         menu = self.query_one('#ship-list', OptionList)
         menu.set_options(options)
         if options:

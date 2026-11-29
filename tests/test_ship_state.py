@@ -279,6 +279,10 @@ def test_ship_tui_panel_opens_on_single_enter_and_renders_ships_receipts_and_ale
         'state': 'RED', 'class': 'regression', 'receipts': ['501-1.json'],
         'url': 'https://github.com/me/proj/pull/8', 'reason': 'CI failed',
     })
+    ship_state.record_ship('me/proj#7', {
+        'repo': 'me/proj', 'number': 7, 'branch': 'chore/[docs]', 'base': 'main',
+        'state': 'MERGED', 'url': 'https://github.com/me/proj/pull/7',
+    })
     ci_watch.update(lambda alerts: alerts.__setitem__('me/proj|CI|fix/mul', {
         'repo': 'me/proj', 'workflow': 'CI', 'branch': 'fix/mul',
         'commit': '#8 CI failed: fix/mul', 'url': 'https://github.com/me/proj/actions/runs/501',
@@ -296,13 +300,20 @@ def test_ship_tui_panel_opens_on_single_enter_and_renders_ships_receipts_and_ale
             await settle(pilot)
             panel = app.screen
             assert isinstance(panel, ShipPanel) and prompt.text == ''
-            assert '1 tracked PR(s) (1 active) · 1 open CI alert(s)' in str(panel.query_one('#ship-summary', Static).render())
+            assert '2 tracked PR(s) (1 active) · 1 open CI alert(s)' in str(panel.query_one('#ship-summary', Static).render())
+            menu = panel.query_one('#ship-list', OptionList)
+            # #ship-list receives focus on open and renders [MERGED]/[ALERT]/untrusted brackets literally.
+            assert app.focused is menu
+            rendered_rows = [menu.render_line(i).text for i in range(3)]
+            assert any('[MERGED]' in line and '[docs]' in line for line in rendered_rows), rendered_rows
+            assert any('[ALERT]' in line for line in rendered_rows), rendered_rows
             detail = panel.query_one('#ship-detail', TextArea).text
             assert 'me/proj' in detail and '501-1.json' in detail and 'untrusted=True' in detail
             assert panel.query_one('#ship-dismiss', Button).disabled
-            # Move highlight to the alert row and dismiss it.
-            panel.query_one('#ship-list', OptionList).highlighted = 1
+            # Navigate strictly with the keyboard (Down twice) from RED -> MERGED -> ALERT and dismiss it.
+            await pilot.press('down', 'down')
             await settle(pilot)
+            assert menu.highlighted == 2
             assert not panel.query_one('#ship-dismiss', Button).disabled
             await pilot.click('#ship-dismiss')
             await app.workers.wait_for_complete()

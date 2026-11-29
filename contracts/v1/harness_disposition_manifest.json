@@ -3921,8 +3921,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns the terminal UI surface for Ship state inspection and explicit alert management.",
-      "size_bytes": 10355,
-      "sha256": "0fd93af8fc0fb3719a8673d08ab107e1a9534346ad5f6135e6a69387dfb849fd"
+      "size_bytes": 10491,
+      "sha256": "3fbff25e743121c7b9ddfa6fff3fc43211b523391d4fd581af582520ffe12c44"
     },
     {
       "name": "ship_config.py",
