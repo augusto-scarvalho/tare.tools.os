@@ -741,6 +741,7 @@ def shepherd(repo_dir, number, *, session=None, every=60, limit=None, sleep=time
     started, state, alerted, settled, recorded_receipts = time.monotonic(), None, None, set(), set()
     name, view, failing = f'{repo_dir or repo}#{number}', None, 0
     stored = read('shepherds.json').get(name, {})
+    explicit_repo = bool(repo)
     repo = repo_name(repo) or stored.get('repo')
     branch, base = stored.get('branch'), stored.get('base')  # a revive keeps the head and base branches it read
     private = stored.get('private')
@@ -840,7 +841,7 @@ def shepherd(repo_dir, number, *, session=None, every=60, limit=None, sleep=time
                 return state
             problem, failures, problem_class = None, [], None
             conflict_label = f'conflicts with {target_base}'
-            origin_repo = remote_repo(repo_dir) if repo_dir and Path(repo_dir).is_dir() else None
+            origin_repo = remote_repo(repo_dir) if (explicit_repo and repo_dir and Path(repo_dir).is_dir()) else None
             origin_matches = bool(repo_dir) and (
                 origin_repo.casefold() == repo.casefold() if (origin_repo and repo) else True
             )

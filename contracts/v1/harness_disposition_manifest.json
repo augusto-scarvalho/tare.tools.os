@@ -2131,8 +2131,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 85288,
-      "sha256": "21161cf84f2b15d4b007d9d89aae486f475656df12f5243fa10c24add455641c"
+      "size_bytes": 85339,
+      "sha256": "00fce7ba75daf58f745462cdc6d2c76386656f1a1d436fb17530c5e7e0a63b19"
     },
     {
       "name": "cli_discovery.py",
