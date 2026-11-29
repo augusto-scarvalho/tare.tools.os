@@ -225,7 +225,7 @@ def mark_terminal(key, state, *, reason='', repo=None, number=None, branch=None,
         'reason': reason,
     })
     if rec_number is not None:
-        beat = beat_name or f'{rec_dir}#{rec_number}'
+        beat = beat_name or f'{rec_dir or rec_repo}#{rec_number}'
         cw.retire(beat, rec_dir, rec_number, rec_repo, rec_branch)
     return record
 
@@ -606,7 +606,10 @@ def _ensure_shepherd(repo_dir, number, repo, branch, base, private, session, *, 
     cw.update(claim, 'shepherds.json')
     if need_shepherd[0] and start_detached:
         try:
-            cw.detached('shepherd', repo_dir or '.', number, session=session)
+            detached_args = ['shepherd', str(repo_dir) if repo_dir else '-', number]
+            if repo:
+                detached_args.extend(['-R', repo])
+            cw.detached(*detached_args, session=session)
         except BaseException:
             cw.update(lambda beats: beats.pop(name, None), 'shepherds.json')
             raise
@@ -676,17 +679,21 @@ def ship_branch(repo_dir, *, repo=None, pr_number=None, wait=False, body=None,
         if not resolved_repo:
             info = json.loads(cw.gh(['repo', 'view', '--json', 'nameWithOwner'], repo_dir))
             resolved_repo = info['nameWithOwner']
+        # Only bind the local checkout directory when its origin matches the adopted repository;
+        # otherwise track read-only so catch_up() can never push to an unrelated origin.
+        local_origin = cw.remote_repo(repo_dir)
+        matched_dir = str(repo_dir) if (local_origin and local_origin.casefold() == resolved_repo.casefold()) else ''
         try:
             view = json.loads(cw.gh(
                 ['pr', 'view', str(pr_number), '-R', resolved_repo, '--json',
                  'number,url,state,mergeStateStatus,reviewDecision,autoMergeRequest,headRefName,headRefOid,baseRefName,title'],
-                repo_dir,
+                matched_dir,
             ))
         except subprocess.CalledProcessError as exc:
             if cw.gone(exc):
                 key = ship_key(resolved_repo, pr_number)
                 rec = mark_terminal(key, 'GONE', reason='Pull request not found',
-                                    repo=resolved_repo, number=pr_number, repo_dir=repo_dir)
+                                    repo=resolved_repo, number=pr_number, repo_dir=matched_dir)
                 return {**rec, 'status': rec['state'], 'ship_key': key, 'resumed': False}
             raise
         key = ship_key(resolved_repo, pr_number)
@@ -697,17 +704,13 @@ def ship_branch(repo_dir, *, repo=None, pr_number=None, wait=False, body=None,
         existing = read_ships().get(key)
         if view.get('state') == 'MERGED':
             rec = mark_terminal(key, 'MERGED', repo=resolved_repo, number=pr_number,
-                                branch=branch, repo_dir=repo_dir)
+                                branch=branch, repo_dir=matched_dir)
             return {**rec, 'status': 'MERGED', 'ship_key': key, 'resumed': bool(existing)}
         if view.get('state') != 'OPEN':
             rec = mark_terminal(key, 'GONE', reason=f"Pull request state is {view.get('state')}",
-                                repo=resolved_repo, number=pr_number, branch=branch, repo_dir=repo_dir)
+                                repo=resolved_repo, number=pr_number, branch=branch, repo_dir=matched_dir)
             return {**rec, 'status': 'GONE', 'ship_key': key, 'resumed': bool(existing)}
         sub = waiting_substate(view)
-        # Only bind the local checkout directory when its origin matches the adopted repository;
-        # otherwise track read-only so catch_up() can never push to an unrelated origin.
-        local_origin = cw.remote_repo(repo_dir)
-        matched_dir = str(repo_dir) if (local_origin and local_origin.casefold() == resolved_repo.casefold()) else ''
         rec = record_ship(key, {
             'repo': resolved_repo,
             'number': pr_number,
@@ -716,7 +719,7 @@ def ship_branch(repo_dir, *, repo=None, pr_number=None, wait=False, body=None,
             'owned': existing.get('owned', False) if existing else False,
             'state': 'WAITING',
             'substate': sub,
-            'rerun_mode': rerun_mode or (existing.get('rerun_mode') if existing else None),
+            'rerun_mode': (_rerun_default(matched_dir) if matched_dir else None) or (existing.get('rerun_mode') if existing else None),
             'url': url,
             'title': title,
             'repo_dir': matched_dir,

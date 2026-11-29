@@ -119,8 +119,8 @@ def notice(alerts):
 
 
 def gh(args, cwd):
-    # A removed checkout cannot be a working directory; `-R` calls do not need it.
-    return subprocess.run(['gh', *args], cwd=cwd if Path(cwd).is_dir() else None, capture_output=True, text=True,
+    # A removed checkout or empty cross-repo dir cannot be a working directory; `-R` calls do not need it.
+    return subprocess.run(['gh', *args], cwd=cwd if cwd and Path(cwd).is_dir() else None, capture_output=True, text=True,
                           encoding='utf-8', errors='replace', timeout=120, check=True).stdout
 
 
@@ -701,7 +701,12 @@ def revive(now=None):
     for beat in retired:
         update(lambda alerts: alerts.pop(f"{beat['repo_dir']}|pull request|#{beat['number']}", None))
     for beat in stale:
-        detached('shepherd', beat['repo_dir'], beat['number'], session=beat.get('session'))
+        if beat.get('repo_dir'):
+            detached('shepherd', beat['repo_dir'], beat['number'], session=beat.get('session'))
+        elif beat.get('repo'):
+            detached('shepherd', '-', beat['number'], '-R', beat['repo'], session=beat.get('session'))
+        else:
+            detached('shepherd', beat['repo_dir'], beat['number'], session=beat.get('session'))
     return [beat['number'] for beat in stale]
 
 
@@ -715,7 +720,7 @@ def live_shepherd(beats, repo_dir, number, repo=None, now=None):
         beat_at = beat.get('at')
         if not isinstance(beat_at, (int, float)) or now - beat_at > SHEPHERD_SILENCE:
             continue
-        if repo and beat.get('repo') == repo:
+        if repo and beat.get('repo') and beat['repo'].casefold() == repo.casefold():
             return key
         beat_dir = beat.get('repo_dir')
         if beat_dir and (str(beat_dir) == str(repo_dir) or str(Path(beat_dir).resolve()) == target_dir):
@@ -745,6 +750,7 @@ def shepherd(repo_dir, number, *, session=None, every=60, limit=None, sleep=time
     repo = repo_name(repo) or stored.get('repo')
     branch, base = stored.get('branch'), stored.get('base')  # a revive keeps the head and base branches it read
     private = stored.get('private')
+    session = session or stored.get('session')
     ship_mod = _ship_state()
     existing_ship_key, existing_ship = ship_mod.find_ship(repo=repo, number=number, repo_dir=repo_dir)
     if existing_ship:
@@ -1461,8 +1467,9 @@ def main(argv=None):
     pr.add_argument('-R', '--repo', help='GitHub repository as OWNER/REPO (default: read from origin/GitHub)')
     pr.add_argument('--body', help='the pull request description (default: its commits)')
     keep = sub.add_parser('shepherd', help='keep a pull request up to date with its base branch until it merges')
-    keep.add_argument('repo_dir', type=Path)
+    keep.add_argument('repo_dir', help='Local checkout path, or "-" when following a remote repository without a local checkout')
     keep.add_argument('number', type=int)
+    keep.add_argument('-R', '--repo', help='GitHub repository as OWNER/REPO (preserves cross-repo target without a local checkout)')
     args = parser.parse_args(argv)
     if args.action in ('watch', 'nightly', 'check', 'stop-hook'):
         try:  # every turn's end, push and daily check restarts a shepherd that stopped
@@ -1471,7 +1478,8 @@ def main(argv=None):
             pass  # never in the way of the check itself
     if args.action == 'shepherd':
         session = os.environ.get('CLAUDE_CODE_SESSION_ID')  # inherited from the agent that ran tare ci pr, if any
-        print(json.dumps({'state': shepherd(args.repo_dir.resolve(), args.number, session=session)}))
+        target_dir = '' if args.repo_dir in ('', '-') else Path(args.repo_dir).resolve()
+        print(json.dumps({'state': shepherd(target_dir, args.number, session=session, repo=args.repo)}))
         return 0
     if args.action == 'pr':
         try:

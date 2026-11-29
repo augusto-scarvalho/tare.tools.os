@@ -2131,8 +2131,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 87073,
-      "sha256": "7bb5c99cc5dd00fea8b3d9f7640a7dab6bb9da4b3754a5ef4220a2770498a93a"
+      "size_bytes": 87782,
+      "sha256": "d8f13fe054fcf11e8f030e445c33c4860255d780b1f14f880731fcfc0153e226"
     },
     {
       "name": "cli_discovery.py",
@@ -3941,8 +3941,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns durable Ship state under the alerts lock, idempotent PR resume, CLI dispatch, and TUI flow recovery.",
-      "size_bytes": 50244,
-      "sha256": "37b15252d2f482ecefd5dfd69195ab81dd122c2b4c2f2c99e1158a94e809680a"
+      "size_bytes": 50448,
+      "sha256": "5cd9b217fcd20b5944e6df219d7c3e9ce65253fd7e063dc6fc682df67f6758f5"
     },
     {
       "name": "ship_triage.py",

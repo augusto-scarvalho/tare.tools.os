@@ -606,3 +606,101 @@ def test_after_merge_red_default_branch_yields_revert_proposal_requiring_operato
     assert recovered['after_merge']['status'] == 'green'
     assert recovered['revert_proposal'] is None
     assert 'me/demo|after-merge#42|main' not in dict(ci_watch.alert_entries())
+
+
+def test_cross_repo_adopt_without_wait_and_revive_keep_target_repo_and_never_touch_local_checkout(tmp_path, monkeypatch):
+    """Regression (#336): `tare ship -R other/repo --pr N` (without --wait) and `revive()` must keep `-R other/repo`,
+    query ONLY PR #N of other/repo, and leave the local checkout completely untouched."""
+    local_repo, _ = _init_git_repo(tmp_path, branch='feat/local-work')
+    subprocess.run(['git', '-C', str(local_repo), 'remote', 'set-url', 'origin', 'https://github.com/me/local-os.git'], check=True)
+    head_before = subprocess.check_output(['git', '-C', str(local_repo), 'rev-parse', 'HEAD'], text=True).strip()
+    status_before = subprocess.check_output(['git', '-C', str(local_repo), 'status', '--porcelain'], text=True)
+
+    # Guard: catch_up() and any mutating git command must NEVER run on the local checkout.
+    monkeypatch.setattr(ci_watch, 'catch_up', lambda *a, **kw: pytest.fail(f'catch_up called on local checkout: {a} {kw}'))
+
+    detached_calls = []
+    monkeypatch.setattr(ci_watch, 'detached', lambda *args, session=None: detached_calls.append((list(map(str, args)), session)))
+
+    gh_seen = []
+    pr_states = iter([
+        # 1. Initial adopt `tare ship -R other/repo --pr 99` (no --wait)
+        {'number': 99, 'url': 'https://github.com/other/repo/pull/99', 'state': 'OPEN',
+         'mergeStateStatus': 'BEHIND', 'reviewDecision': '', 'autoMergeRequest': None,
+         'headRefName': 'feat/remote-pr', 'headRefOid': 'remhead1', 'baseRefName': 'main', 'title': 'Remote PR'},
+        # 2. Detached shepherd first round (still OPEN, then stops on limit / simulates crash before merge)
+        {'state': 'OPEN', 'mergeStateStatus': 'BEHIND', 'autoMergeRequest': {'mergeMethod': 'MERGE'},
+         'headRefName': 'feat/remote-pr', 'headRefOid': 'remhead1', 'baseRefName': 'main',
+         'url': 'https://github.com/other/repo/pull/99', 'title': 'Remote PR'},
+        # 3. Revived shepherd observes MERGED on other/repo#99
+        {'state': 'MERGED', 'mergeStateStatus': 'CLEAN', 'autoMergeRequest': {'mergeMethod': 'MERGE'},
+         'headRefName': 'feat/remote-pr', 'headRefOid': 'remhead1', 'baseRefName': 'main',
+         'url': 'https://github.com/other/repo/pull/99', 'title': 'Remote PR'},
+    ])
+
+    def fake_gh(args, cwd):
+        gh_seen.append((list(args), str(cwd)))
+        # Strict invariant: EVERY gh call must explicitly target `other/repo` (never local `me/local-os`).
+        assert 'other/repo' in args, f'gh call lost -R other/repo target: {args} (cwd={cwd})'
+        assert 'me/local-os' not in ' '.join(args)
+        if args[:2] == ['repo', 'view']:
+            assert args[2] == 'other/repo'
+            return json.dumps({'nameWithOwner': 'other/repo', 'isArchived': False, 'isPrivate': False})
+        if args[:2] == ['pr', 'view']:
+            assert args[2] == '99'
+            assert args[args.index('-R') + 1] == 'other/repo'
+            return json.dumps(next(pr_states))
+        if args[:2] == ['run', 'list']:
+            assert args[args.index('-R') + 1] == 'other/repo'
+            return '[]'
+        raise AssertionError(f'Unexpected gh call: {args}')
+
+    monkeypatch.setattr(ci_watch, 'gh', fake_gh)
+
+    # 1. Start `tare ship -R other/repo --pr 99` WITHOUT `--wait` from local checkout.
+    res = ship_state.ship_branch(local_repo, repo='other/repo', pr_number=99, wait=False, session='sess-cross')
+    assert res['state'] == 'WAITING'
+    assert res['repo'] == 'other/repo' and res['repo_dir'] == ''
+    assert res['shepherd'] == 'started'
+    assert len(detached_calls) == 1
+    launched_argv, launched_session = detached_calls[0]
+    assert launched_argv == ['shepherd', '-', '99', '-R', 'other/repo']
+    assert launched_session == 'sess-cross'
+
+    # 2. Execute the launched background CLI `ci_watch.main(launched_argv)` (1 full round, then simulated crash).
+    real_shepherd = ci_watch.shepherd
+    clock = [100.0]
+    monkeypatch.setattr(ci_watch.time, 'monotonic', lambda: clock[0])
+    def advance_past_limit(_seconds):
+        clock[0] += 50.0
+    monkeypatch.setattr(
+        ci_watch, 'shepherd',
+        lambda repo_dir, number, **kw: real_shepherd(repo_dir, number, limit=10.0, every=1, sleep=advance_past_limit, **kw),
+    )
+    assert ci_watch.main(launched_argv) == 0
+    assert 'other/repo#99' in ci_watch.read('shepherds.json')
+    assert ship_state.read_ships()['other/repo#99']['repo_dir'] == ''
+    assert any(args[:3] == ['pr', 'view', '99'] and args[args.index('-R') + 1] == 'other/repo' for args, _ in gh_seen[1:])
+
+    # 3. Simulate silence/restart -> `revive()` must preserve `-R other/repo` and NOT pass local checkout!
+    detached_calls.clear()
+    stale_now = ci_watch.time.time() + ci_watch.SHEPHERD_SILENCE + 10
+    assert ci_watch.revive(stale_now) == [99]
+    assert len(detached_calls) == 1
+    revived_argv, revived_session = detached_calls[0]
+    assert revived_argv == ['shepherd', '-', '99', '-R', 'other/repo']
+    assert revived_session == 'sess-cross'
+
+    # 4. Run the revived CLI shepherd -> transitions `other/repo#99` cleanly to MERGED and retires beat.
+    monkeypatch.setattr(
+        ci_watch, 'shepherd',
+        lambda repo_dir, number, **kw: real_shepherd(repo_dir, number, every=1, sleep=lambda _: None, **kw),
+    )
+    assert ci_watch.main(revived_argv) == 0
+    assert ship_state.read_ships()['other/repo#99']['state'] == 'MERGED'
+    assert ci_watch.read('shepherds.json') == {}
+
+    # 5. Local checkout stayed 100% untouched.
+    assert subprocess.check_output(['git', '-C', str(local_repo), 'rev-parse', 'HEAD'], text=True).strip() == head_before
+    assert subprocess.check_output(['git', '-C', str(local_repo), 'status', '--porcelain'], text=True) == status_before
+    assert len(gh_seen) >= 4
