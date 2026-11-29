@@ -57,6 +57,10 @@ class Selection:
     synthesis_sha256: str = ''
     research: str = ''
     urls: str = ''
+    ship: str = ''
+    ship_repo: str = ''
+    ship_pr: str = ''
+    ship_wait: bool = False
     auditor: str = ''
     retry_audit: bool = False
     reattest: bool = False  # set only by the confirmed re-attestation dialog, never saved with a demand
@@ -141,6 +145,29 @@ def command(selection, resume=False, *, replan=False, assistant=False):
         raise ValueError('Selected file context is for direct conversations. Remove it before starting a flow.')
     if replan and (resume or selection.mode != 'plan'):
         raise ValueError('Replan requires PLAN mode and a new execution.')
+    if selection.mode == 'ship':
+        from . import ship_state
+        if resume:
+            if not selection.ship:
+                raise ValueError('Select a saved Ship flow first.')
+            saved = ship_state.inspect_flow(selection.ship)
+            if Path(saved['root']).resolve() != root:
+                raise ValueError('Saved Ship flow belongs to another project.')
+            args = ['ship', '--ship', selection.ship, '--repo-dir', str(root), '--resume', '--format', 'json']
+        else:
+            selection.ship = str(ship_state.flow_root() / uuid4().hex)
+            args = ['ship', '--ship', selection.ship, '--repo-dir', str(root), '--format', 'json']
+            if selection.ship_repo.strip():
+                args += ['-R', selection.ship_repo.strip()]
+            if selection.ship_pr.strip():
+                if not selection.ship_pr.strip().isdecimal() or int(selection.ship_pr.strip()) <= 0:
+                    raise ValueError('Pull request number must be a positive integer.')
+                args += ['--pr', selection.ship_pr.strip()]
+            if selection.ship_wait:
+                args += ['--wait']
+            if selection.prompt.strip():
+                args += ['--body', selection.prompt.strip()]
+        return args
     if selection.mode == 'synthesis':
         from . import research_synthesis as synthesis
         if resume:
@@ -636,6 +663,13 @@ class Backend:
             process.send_signal(signal.CTRL_BREAK_EVENT if os.name == 'nt' else signal.SIGINT)
 
     def progress(self, selection):
+        if selection.mode == 'ship':
+            from . import ship_state
+            value = ship_state.inspect_flow(selection.ship)
+            if Path(value['root']).resolve() != Path(selection.root).resolve():
+                raise ValueError('Saved Ship flow belongs to another project.')
+            sub = value.get('substate') or value.get('class') or ''
+            return 'Ship · ' + str(value.get('state') or value.get('status') or 'RUNNING') + (f' ({sub})' if sub else '')
         if selection.mode == 'synthesis':
             return self.synthesis_view(selection)['status']+' · advisory synthesis'
         if selection.mode == 'research':
@@ -691,6 +725,12 @@ class Backend:
         return 'Session running; waiting for the next observation.'
 
     def inspect(self, selection):
+        if selection.mode == 'ship':
+            from . import ship_state
+            value = ship_state.inspect_flow(selection.ship)
+            if Path(value['root']).resolve() != Path(selection.root).resolve():
+                raise ValueError('Saved Ship flow belongs to another project.')
+            return ship_state.render(value)
         if selection.mode == 'synthesis':
             from .research_synthesis import render
             return render(self.synthesis_view(selection))
@@ -713,7 +753,7 @@ class Backend:
             'Repositories: '+json.dumps(state['config']['repositories'])])
 
     def review(self, selection):
-        if selection.mode in {'research', 'parallel', 'synthesis'}:
+        if selection.mode in {'research', 'parallel', 'synthesis', 'ship'}:
             return self.inspect(selection)
         if selection.mode == 'plan':
             from .native_plan import render

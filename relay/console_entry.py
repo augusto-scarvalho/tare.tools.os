@@ -65,6 +65,7 @@ COMMANDS = (('/new', '', 'Save this conversation and start a new one'),
             ('/project', '', 'Browse folders and recent projects'),
             ('/permissions', '', 'Inspect scope and project defaults for new conversations'),
             ('/backlog', '', 'Bind and inspect this project’s backlog graph'),
+            ('/ship', '', 'Follow pull requests, CI triage receipts, and ship this branch'),
             ('/terminal', '', 'Inspect processes in this session'),
             ('/bg', '', 'Move the active turn to background or manage background runs'),
             ('/files', '', 'Show what the agents read and edit, this turn or this session'),
@@ -78,7 +79,7 @@ COMMANDS = (('/new', '', 'Save this conversation and start a new one'),
             ('/attach', '[PATH]', 'Preview and attach a file or image'),
             ('/help', '', 'Show command help'))
 CONVERSATION_COMMANDS = {'/new', '/model', '/reasoning', '/diff', '/sessions', '/project', '/permissions', '/backlog', '/terminal', '/bg', '/files', '/resume', '/attach', '/delivery'}
-CONVERSATION_COMMANDS |= {'/artifacts', '/tasks', '/team', '/usage', '/tools', '/skills', '/challenger', '/storage', '/delegation', '/routes', '/guidance', '/fleet', '/quota', '/setup', '/recheck', '/retry_delivery', '/repair_plan', '/heads-up', '/missed'}
+CONVERSATION_COMMANDS |= {'/artifacts', '/tasks', '/team', '/usage', '/tools', '/skills', '/challenger', '/storage', '/ship', '/delegation', '/routes', '/guidance', '/fleet', '/quota', '/setup', '/recheck', '/retry_delivery', '/repair_plan', '/heads-up', '/missed'}
 COMMAND_SHORTCUTS = {'/diff': 'F3', '/sessions': 'F1', '/terminal': 'F4', '/project': 'F5', '/files': 'F8'}
 
 
@@ -133,6 +134,7 @@ HELP = ('Conversation sends ordinary messages directly to the assistant, with wo
         '/tools shows effective tools and instructions; /skills previews project skills and adds a path to your draft. '
         '/permissions shows saved permissions, instructions and project defaults for new conversations. '
         '/backlog binds and inspects the project graph for planning and individual Work execution. '
+        '/ship shows tracked pull requests, CI triage receipts, and ships the current branch. '
         '/project browses folders and recent projects, saving the current draft in its original project. '
         '/status shows the last result; /help shows this help. Ctrl+X cancels the current operation.')
 SYSTEM = '''Select a flow for the operator's demand. You cannot inspect repositories or execute tools.

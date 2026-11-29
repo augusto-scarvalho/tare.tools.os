@@ -1,0 +1,382 @@
+"""Offline tests for Ship Phase 1 state (`ships.json`), `tare ship` CLI, stop-hook AC-12, and `/ship` TUI flow AC-20."""
+import asyncio
+import json
+import subprocess
+from uuid import uuid4
+
+import pytest
+from textual.widgets import Button, Checkbox, Input, OptionList, Select, Static, TextArea
+
+from relay import ci_watch, console_demand, console_recovery, flow_invocation, relay_mesh, ship_state, ship_triage
+from relay.console_backend import Selection, command
+from relay.console_ship import ShipPanel
+from relay.native_console import WorkConsole
+from test_console_slash import edit, settle
+from test_native_console import FakeBackend
+
+
+@pytest.fixture(autouse=True)
+def isolated_ci_store(tmp_path, monkeypatch):
+    monkeypatch.setenv('TARE_CI_ALERTS', str(tmp_path / 'ci'))
+    monkeypatch.setattr(ci_watch, 'logged_in', lambda: True)
+    monkeypatch.setattr(ci_watch, 'notify', lambda alert: None)
+
+
+def _init_git_repo(tmp_path, *, branch='feat/demo', origin_url='https://github.com/me/demo.git', push_origin=True):
+    origin = tmp_path / 'origin.git'
+    subprocess.run(['git', 'init', '--bare', '-q', str(origin)], check=True)
+    repo = tmp_path / 'repo'
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(repo)], check=True)
+    subprocess.run(['git', '-C', str(repo), 'config', 'user.name', 'Tester'], check=True)
+    subprocess.run(['git', '-C', str(repo), 'config', 'user.email', 'tester@users.noreply.github.com'], check=True)
+    (repo / 'app.py').write_text('x = 1\n', encoding='utf-8')
+    subprocess.run(['git', '-C', str(repo), 'add', 'app.py'], check=True)
+    subprocess.run(['git', '-C', str(repo), 'commit', '-q', '-m', 'init'], check=True)
+    subprocess.run(['git', '-C', str(repo), 'remote', 'add', 'origin', str(origin)], check=True)
+    subprocess.run(['git', '-C', str(repo), 'push', '-q', '-u', 'origin', 'main'], check=True)
+    subprocess.run(['git', '-C', str(repo), 'checkout', '-q', '-b', branch], check=True)
+    (repo / 'app.py').write_text('x = 2\n', encoding='utf-8')
+    subprocess.run(['git', '-C', str(repo), 'commit', '-q', '-am', 'feat: update x'], check=True)
+    if push_origin:
+        subprocess.run(['git', '-C', str(repo), 'push', '-q', '-u', 'origin', branch], check=True)
+    return repo, origin
+
+
+def test_ship_state_persists_under_alerts_lock_and_resumes_without_double_push(tmp_path, monkeypatch):
+    """AC-11 + AC-07: ships.json lives beside alerts.json; a restarted process resumes without pushing or spawning twice."""
+    repo, _ = _init_git_repo(tmp_path, branch='feat/x', push_origin=False)
+    detached_calls, pr_calls = [], []
+
+    def fake_pull_request(repo_dir, body=None, *, repo=None, start_shepherd=True):
+        pr_calls.append((str(repo_dir), body, repo, start_shepherd))
+        # Simulate that pull_request pushed origin/feat/x.
+        subprocess.run(['git', '-C', str(repo_dir), 'push', '-q', '-u', 'origin', 'feat/x'], check=True)
+        ci_watch.update(lambda beats: beats.__setitem__(
+            f'{repo_dir}#42',
+            {'repo_dir': str(repo_dir), 'number': 42, 'repo': 'me/demo', 'branch': 'feat/x',
+             'base': 'main', 'at': ci_watch.time.time()},
+        ), 'shepherds.json')
+        return {'number': 42, 'url': 'https://github.com/me/demo/pull/42', 'state': 'CLEAN',
+                'repo': 'me/demo', 'base': 'main', 'preflight': {'method': 'merge'},
+                'sandbox_probe': 'not needed', 'shepherd': 'started'}
+
+    def fake_gh(args, cwd):
+        if args[:2] == ['pr', 'view']:
+            return json.dumps({
+                'number': 42, 'url': 'https://github.com/me/demo/pull/42', 'state': 'OPEN',
+                'mergeStateStatus': 'BLOCKED', 'reviewDecision': '', 'autoMergeRequest': {'enabledAt': 'now'},
+                'headRefName': 'feat/x', 'headRefOid': 'abc', 'baseRefName': 'main', 'title': 'feat: update x',
+            })
+        raise AssertionError(args)
+
+    monkeypatch.setattr(ci_watch, 'pull_request', fake_pull_request)
+    monkeypatch.setattr(ci_watch, 'gh', fake_gh)
+    monkeypatch.setattr(ci_watch, 'detached', lambda *a, **kw: detached_calls.append((a, kw)))
+
+    first = ship_state.ship_branch(repo, repo='me/demo')
+    assert first['state'] == 'OPENED' and first['number'] == 42 and first['resumed'] is False
+    assert (ci_watch.store() / 'ships.json').is_file()
+    assert len(pr_calls) == 1
+
+    # Simulated restart on the same HEAD: resumes from ships.json without calling pull_request or starting a 2nd shepherd!
+    second = ship_state.ship_branch(repo, repo='me/demo')
+    assert second['resumed'] is True and second['number'] == 42 and second['state'] == 'WAITING'
+    assert second['shepherd'] == 'attached'
+    assert len(pr_calls) == 1 and detached_calls == []
+
+
+def test_ship_adopt_pr_and_wait_terminal_and_status_cli(tmp_path, monkeypatch, capsys):
+    """AC-11: tare ship --pr N --wait adopts without pushing, tracks state to MERGED, and tare ship status reports it."""
+    repo, _ = _init_git_repo(tmp_path, branch='feat/adopt')
+    views = iter([
+        {'number': 7, 'url': 'https://github.com/me/demo/pull/7', 'state': 'OPEN',
+         'mergeStateStatus': 'CLEAN', 'reviewDecision': '', 'autoMergeRequest': {'enabledAt': 'now'},
+         'headRefName': 'feat/adopt', 'headRefOid': 'aaa', 'baseRefName': 'main', 'title': 'Adopt me'},
+        {'state': 'OPEN', 'mergeStateStatus': 'CLEAN', 'autoMergeRequest': {'enabledAt': 'now'},
+         'headRefName': 'feat/adopt', 'headRefOid': 'aaa', 'baseRefName': 'main',
+         'url': 'https://github.com/me/demo/pull/7', 'title': 'Adopt me'},
+        {'state': 'MERGED', 'mergeStateStatus': 'CLEAN', 'autoMergeRequest': None,
+         'headRefName': 'feat/adopt', 'headRefOid': 'aaa', 'baseRefName': 'main',
+         'url': 'https://github.com/me/demo/pull/7', 'title': 'Adopt me'},
+    ])
+
+    def fake_gh(args, cwd):
+        if args[:2] == ['repo', 'view']:
+            return json.dumps({'nameWithOwner': 'me/demo', 'isArchived': False, 'isPrivate': False})
+        if args[:2] == ['pr', 'view']:
+            return json.dumps(next(views))
+        if args[:2] == ['run', 'list']:
+            return '[]'
+        raise AssertionError(args)
+
+    monkeypatch.setattr(ci_watch, 'gh', fake_gh)
+    monkeypatch.setattr(ci_watch, 'pull_request', lambda *a, **kw: pytest.fail('adopt must not push or open PR'))
+
+    res = ship_state.ship_branch(repo, repo='me/demo', pr_number=7, wait=True, sleep=lambda _: None)
+    assert res['state'] == 'MERGED' and res['owned'] is False
+    assert ci_watch.read('shepherds.json') == {} and ci_watch.read() == {}
+
+    assert ship_state.main(['status', '--json']) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert len(rows) == 1 and rows[0]['state'] == 'MERGED' and rows[0]['number'] == 7
+
+    assert ship_state.main(['status']) == 0
+    assert '[MERGED] me/demo #7' in capsys.readouterr().out
+
+
+def test_ship_preflight_refusal_records_terminal_state_and_exit_2(tmp_path, monkeypatch, capsys):
+    repo, _ = _init_git_repo(tmp_path, branch='feat/bad-email')
+    monkeypatch.setattr(ci_watch, 'pull_request', lambda *a, **kw: (_ for _ in ()).throw(
+        ValueError('Preflight refused: commit abc12345 uses personal@example.com.')))
+    rc = ship_state.main(['--repo-dir', str(repo), '-R', 'me/demo', '--format', 'json'])
+    assert rc == 2
+    out = json.loads(capsys.readouterr().out)
+    assert out['state'] == 'PREFLIGHT_REFUSED' and 'personal@example.com' in out['reason']
+    ships = ship_state.read_ships()
+    assert any(rec['state'] == 'PREFLIGHT_REFUSED' for rec in ships.values())
+
+
+def test_shepherd_restarts_without_re_triaging_recorded_receipts(tmp_path, monkeypatch):
+    """AC-11: shepherd writes RED + receipt filename to ships.json, and a restarted shepherd skips already-recorded attempts."""
+    calls = []
+    views = iter([
+        {'state': 'OPEN', 'mergeStateStatus': 'BLOCKED', 'autoMergeRequest': {'enabledAt': 'now'},
+         'headRefName': 'feat/red', 'headRefOid': 'deadbeef', 'baseRefName': 'main',
+         'url': 'https://github.com/me/demo/pull/12', 'title': 'Red PR'},
+        {'state': 'MERGED', 'mergeStateStatus': 'CLEAN', 'autoMergeRequest': None,
+         'headRefName': 'feat/red', 'headRefOid': 'deadbeef', 'baseRefName': 'main',
+         'url': 'https://github.com/me/demo/pull/12', 'title': 'Red PR'},
+    ])
+    failed_run = {'databaseId': 999, 'attempt': 1, 'status': 'completed', 'conclusion': 'failure',
+                  'workflowName': 'CI', 'url': 'https://github.com/me/demo/actions/runs/999',
+                  'headBranch': 'feat/red', 'createdAt': '2026-11-28T00:00:00Z', 'displayTitle': 'Red PR'}
+
+    def fake_gh(args, cwd):
+        if args[:2] == ['repo', 'view']:
+            return json.dumps({'nameWithOwner': 'me/demo', 'isArchived': False, 'isPrivate': False})
+        if args[:2] == ['pr', 'view']:
+            return json.dumps(next(views))
+        if args[:2] == ['run', 'list']:
+            return json.dumps([failed_run])
+        if args[:2] == ['run', 'view']:
+            calls.append(args)
+            return 'job\tstep\t2026-11-28T00:00:00Z FAILED tests/test_a.py::test_one - AssertionError\n'
+        raise AssertionError(args)
+
+    monkeypatch.setattr(ci_watch, 'gh', fake_gh)
+    ship_state.record_ship('me/demo#12', {
+        'repo': 'me/demo', 'number': 12, 'branch': 'feat/red', 'state': 'RED',
+        'receipts': ['999-1.json'], 'repo_dir': str(tmp_path),
+    })
+    # Pre-create the receipt file as an earlier shepherd would have written it.
+    triage = ship_triage.classify(log='FAILED tests/test_a.py::test_one - AssertionError\n', run=failed_run)
+    ship_triage.write_receipt(ci_watch.store(), repo='me/demo', pr=12, run_id=999, attempt=1,
+                              head_sha='deadbeef', triage=triage, transition='RED')
+    record_spy = []
+    orig_record = ci_watch.record_failure_receipt
+    monkeypatch.setattr(ci_watch, 'record_failure_receipt', lambda *a, **kw: record_spy.append(a) or orig_record(*a, **kw))
+
+    assert ci_watch.shepherd(tmp_path, 12, repo='me/demo', sleep=lambda _: None) == 'MERGED'
+    assert record_spy == [], 'Restarted shepherd must not re-record an attempt already listed in ships.json'
+    assert ship_state.read_ships()['me/demo#12']['state'] == 'MERGED'
+
+
+def test_stop_hook_never_holds_for_waiting_or_fixing_and_holds_for_decision_or_given_up(capsys):
+    """AC-12: stop_hook holds only for a decision Ship needs (RED/PREFLIGHT_REFUSED) or GIVEN_UP, never WAITING or FIXING."""
+    # Even if an alert exists on the branch, WAITING and FIXING never block stop_hook.
+    for non_blocking in ('WAITING', 'FIXING'):
+        ship_state.record_ship('me/demo#5', {
+            'repo': 'me/demo', 'number': 5, 'branch': 'feat/a', 'state': non_blocking,
+            'substate': 'running' if non_blocking == 'WAITING' else None, 'session': 'sess-1',
+        })
+        ci_watch.update(lambda alerts: alerts.__setitem__('me/demo|pull request|feat/a', {
+            'repo': 'me/demo', 'workflow': 'pull request', 'branch': 'feat/a',
+            'commit': '#5 CI failed: feat/a', 'url': 'https://gh/5', 'created_at': '2026-11-28T00:00:00Z',
+            'errors': ['boom'], 'session': 'sess-1',
+        }))
+        assert ci_watch.stop_hook(json.dumps({'session_id': 'sess-1'})) == 0
+        assert capsys.readouterr().out == '', f'{non_blocking} must never hold stop_hook'
+
+    # GIVEN_UP and RED DO hold the owning session (once), never another session or when stop_hook_active=true.
+    for blocking in ('GIVEN_UP', 'RED', 'PREFLIGHT_REFUSED'):
+        ship_state.record_ship('me/demo#5', {
+            'repo': 'me/demo', 'number': 5, 'branch': 'feat/a', 'state': blocking,
+            'class': 'regression', 'reason': 'Failed twice', 'session': 'sess-1',
+        })
+        assert ci_watch.stop_hook(json.dumps({'session_id': 'other-sess'})) == 0
+        assert capsys.readouterr().out == ''
+        assert ci_watch.stop_hook(json.dumps({'session_id': 'sess-1', 'stop_hook_active': True})) == 0
+        assert capsys.readouterr().out == ''
+        assert ci_watch.stop_hook(json.dumps({'session_id': 'sess-1'})) == 0
+        decision = json.loads(capsys.readouterr().out)
+        assert decision['decision'] == 'block' and blocking in decision['reason']
+
+
+def test_ship_tui_flow_carries_invocation_id_through_recovery_and_demand_restore(tmp_path, monkeypatch):
+    """AC-20: /ship flow carries invocation_id through flow_invocation + console_recovery and restores selection."""
+    root, _ = _init_git_repo(tmp_path, branch='feat/flow')
+    storage = tmp_path / 'storage'
+    control = tmp_path / 'control'
+    control.mkdir()
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(storage))
+    monkeypatch.setattr(relay_mesh, 'RELAY_ROOT', control)
+    monkeypatch.setattr(ci_watch, 'gh', lambda args, cwd: json.dumps({
+        'number': 19, 'url': 'https://github.com/me/demo/pull/19', 'state': 'OPEN',
+        'mergeStateStatus': 'CLEAN', 'reviewDecision': '', 'autoMergeRequest': {'enabledAt': 'now'},
+        'headRefName': 'feat/flow', 'headRefOid': '111', 'baseRefName': 'main', 'title': 'Ship flow',
+    }))
+    monkeypatch.setattr(ci_watch, 'detached', lambda *a, **kw: None)
+
+    inv_id = uuid4().hex
+    flow_dir = ship_state.flow_root() / 'flow-1'
+    result = ship_state.run_flow(flow_dir, root, repo='me/demo', pr_number=19, wait=False, invocation_id=inv_id)
+    assert result['invocation_id'] == inv_id and result['status'] == 'WAITING' and result['number'] == 19
+    assert flow_invocation.receipt_path(flow_dir, inv_id).is_file()
+
+    # Build a demand with an interrupted execution_requested for this ship invocation, then recover via console_recovery.
+    sel = Selection(root=str(root), mode='ship', ship=str(flow_dir), ship_repo='me/demo', ship_pr='19', ship_wait=True)
+    cmd = command(Selection(root=str(root), mode='ship', ship_repo='me/demo', ship_pr='19', ship_wait=True))
+    assert cmd[0] == 'ship' and '-R' in cmd and 'me/demo' in cmd and '--pr' in cmd and '19' in cmd and '--wait' in cmd
+
+    saved = console_demand.save(None, 0, root, control, 'execution_requested', {
+        'selection': sel.__dict__, 'interface_mode': 'ship', 'assistant_session': None,
+        'assistant_history': [], 'entry_history': [], 'entry_questions': [],
+        'entry_proposal': None, 'entry_selection': None, 'last_result': None,
+        'message_draft': '', 'order_draft': {},
+    }, detail={'invocation_id': inv_id})
+    obs = console_recovery.observe(saved)
+    assert obs['state'] == 'RECOVERED' and obs['invocation_id'] == inv_id
+    assert obs['result']['number'] == 19 and obs['result']['invocation_id'] == inv_id and len(obs['receipts']) == 1
+
+    # Verify demand_console.restore_selection() restores all ship fields in the live WorkConsole.
+    async def scenario():
+        app = WorkConsole(root, backend=FakeBackend(), initial_mode='assistant',
+                          storage_preferred=storage, storage_fallback=storage)
+        async with app.run_test(size=(130, 44)) as pilot:
+            await app.workers.wait_for_complete()
+            app.restore_selection(saved['snapshot']['selection'])
+            await settle(pilot)
+            restored = app.selection()
+            assert restored.mode == 'ship'
+            assert restored.ship == str(flow_dir)
+            assert restored.ship_repo == 'me/demo'
+            assert restored.ship_pr == '19'
+            assert restored.ship_wait is True
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('size', [(80, 24), (130, 44)])
+def test_ship_tui_panel_opens_on_single_enter_and_renders_ships_receipts_and_alerts(tmp_path, size):
+    """/ship panel renders tracked PRs, untrusted receipts, and alerts cleanly across wide & compact viewports."""
+    root = tmp_path / 'proj'
+    root.mkdir()
+    triage = ship_triage.classify(log='FAILED tests/test_calc.py::test_mul - AssertionError\n',
+                                  run={'databaseId': 501, 'attempt': 1, 'conclusion': 'failure'})
+    ship_triage.write_receipt(ci_watch.store(), repo='me/proj', pr=8, run_id=501, attempt=1,
+                              head_sha='abcdef01', triage=triage, transition='RED')
+    ship_state.record_ship('me/proj#8', {
+        'repo': 'me/proj', 'number': 8, 'branch': 'fix/mul', 'base': 'main',
+        'state': 'RED', 'class': 'regression', 'receipts': ['501-1.json'],
+        'url': 'https://github.com/me/proj/pull/8', 'reason': 'CI failed',
+    })
+    ci_watch.update(lambda alerts: alerts.__setitem__('me/proj|CI|fix/mul', {
+        'repo': 'me/proj', 'workflow': 'CI', 'branch': 'fix/mul',
+        'commit': '#8 CI failed: fix/mul', 'url': 'https://github.com/me/proj/actions/runs/501',
+        'created_at': '2026-11-28T00:00:00Z', 'errors': ['FAILED tests/test_calc.py::test_mul'],
+    }))
+
+    async def scenario():
+        app = WorkConsole(root, backend=FakeBackend(), initial_mode='assistant')
+        async with app.run_test(size=size) as pilot:
+            await app.workers.wait_for_complete()
+            await settle(pilot)
+            prompt = app.query_one('#prompt', TextArea)
+            await edit(pilot, prompt, '/ship', (0, 5))
+            await pilot.press('enter')
+            await settle(pilot)
+            panel = app.screen
+            assert isinstance(panel, ShipPanel) and prompt.text == ''
+            assert '1 tracked PR(s) (1 active) · 1 open CI alert(s)' in str(panel.query_one('#ship-summary', Static).render())
+            detail = panel.query_one('#ship-detail', TextArea).text
+            assert 'me/proj' in detail and '501-1.json' in detail and 'untrusted=True' in detail
+            assert panel.query_one('#ship-dismiss', Button).disabled
+            # Move highlight to the alert row and dismiss it.
+            panel.query_one('#ship-list', OptionList).highlighted = 1
+            await settle(pilot)
+            assert not panel.query_one('#ship-dismiss', Button).disabled
+            await pilot.click('#ship-dismiss')
+            await app.workers.wait_for_complete()
+            await settle(pilot)
+            assert ci_watch.open_alerts() == []
+            await pilot.press('escape')
+            await settle(pilot)
+            assert not isinstance(app.screen, ShipPanel)
+    asyncio.run(scenario())
+
+
+def test_ship_codex_review_regressions(tmp_path, monkeypatch, capsys):
+    """Covers all 4 Codex review findings: Ship branch button, cross-repo adoption safety,
+    stale preflight refusal cleanup, and --wait on PRs with auto-merge disabled."""
+    # 1. Adopting a PR in other/repo from a checkout whose origin is me/demo must NOT bind repo_dir or push catch_up.
+    repo, _ = _init_git_repo(tmp_path, branch='feat/same-name')
+    subprocess.run(['git', '-C', str(repo), 'remote', 'set-url', 'origin', 'https://github.com/me/demo.git'], check=True)
+    catch_up_calls = []
+    monkeypatch.setattr(ci_watch, 'catch_up', lambda *a, **kw: catch_up_calls.append((a, kw)) or [])
+    views = iter([
+        {'number': 99, 'url': 'https://github.com/other/repo/pull/99', 'state': 'OPEN',
+         'mergeStateStatus': 'BEHIND', 'reviewDecision': '', 'autoMergeRequest': None,
+         'headRefName': 'feat/same-name', 'headRefOid': 'abc', 'baseRefName': 'main', 'title': 'Other PR'},
+        {'state': 'OPEN', 'mergeStateStatus': 'BEHIND', 'autoMergeRequest': None,
+         'headRefName': 'feat/same-name', 'headRefOid': 'abc', 'baseRefName': 'main',
+         'url': 'https://github.com/other/repo/pull/99', 'title': 'Other PR'},
+        {'state': 'MERGED', 'mergeStateStatus': 'CLEAN', 'autoMergeRequest': None,
+         'headRefName': 'feat/same-name', 'headRefOid': 'abc', 'baseRefName': 'main',
+         'url': 'https://github.com/other/repo/pull/99', 'title': 'Other PR'},
+    ])
+    def fake_gh(args, cwd):
+        if args[:2] == ['repo', 'view']:
+            return json.dumps({'nameWithOwner': 'other/repo', 'isArchived': False, 'isPrivate': False})
+        if args[:2] == ['pr', 'view']:
+            return json.dumps(next(views))
+        if args[:2] == ['run', 'list']:
+            return '[]'
+        raise AssertionError(args)
+    monkeypatch.setattr(ci_watch, 'gh', fake_gh)
+
+    # 2 & 4. Adopted PR with auto-merge disabled keeps waiting until MERGED and NEVER calls catch_up on wrong origin!
+    res = ship_state.ship_branch(repo, repo='other/repo', pr_number=99, wait=True, sleep=lambda _: None)
+    assert res['state'] == 'MERGED' and res['repo_dir'] == '' and catch_up_calls == []
+
+    # 3. Resolved PREFLIGHT_REFUSED is cleared once the branch ships cleanly so stop_hook stops blocking.
+    ship_state.record_ship('preflight|me/demo|feat/same-name', {
+        'repo': 'me/demo', 'number': None, 'branch': 'feat/same-name', 'state': 'PREFLIGHT_REFUSED',
+        'reason': 'Preflight refused: bad email', 'repo_dir': str(repo), 'session': 'sess-fix',
+    })
+    assert ci_watch.stop_hook(json.dumps({'session_id': 'sess-fix'})) == 0
+    assert 'PREFLIGHT_REFUSED' in capsys.readouterr().out
+    monkeypatch.setattr(ci_watch, 'pull_request', lambda *a, **kw: {
+        'number': 101, 'url': 'https://github.com/me/demo/pull/101', 'state': 'CLEAN',
+        'repo': 'me/demo', 'base': 'main', 'preflight': {'method': 'merge'},
+        'sandbox_probe': 'not needed', 'shepherd': 'started',
+    })
+    shipped = ship_state.ship_branch(repo, repo='me/demo', session='sess-fix')
+    assert shipped['state'] == 'OPENED'
+    assert not any(r.get('state') == 'PREFLIGHT_REFUSED' for r in ship_state.read_ships().values())
+    assert ci_watch.stop_hook(json.dumps({'session_id': 'sess-fix'})) == 0
+    assert capsys.readouterr().out == ''
+
+    # 1 (UI). Clicking Ship branch inside ShipPanel must switch to ship mode and invoke execute(False) without NameError.
+    async def ui_scenario():
+        executed = []
+        app = WorkConsole(repo, backend=FakeBackend(), initial_mode='assistant')
+        app.execute = lambda *a, **kw: executed.append((app.query_one('#mode', Select).value, a, kw))
+        async with app.run_test(size=(120, 40)) as pilot:
+            await app.workers.wait_for_complete()
+            app.action_ship()
+            await settle(pilot)
+            assert isinstance(app.screen, ShipPanel)
+            await pilot.click('#ship-start')
+            await settle(pilot)
+            assert not isinstance(app.screen, ShipPanel)
+            assert executed == [('ship', (False,), {})]
+    asyncio.run(ui_scenario())

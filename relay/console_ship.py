@@ -1,0 +1,230 @@
+"""/ship panel: inspect tracked pull requests (`ships.json`), CI triage receipts, and alerts (SPEC-OS-SHIP-001)."""
+import asyncio
+import json
+from pathlib import Path
+
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
+from textual.widgets import Button, OptionList, Static, TextArea
+
+from .console_output import plain
+from .console_panels import SupportPanel
+from . import ci_watch, ship_state
+
+
+STATE_ICON = {
+    'MERGED': '✓',
+    'OPENED': '○',
+    'WAITING': '◔',
+    'FIXING': '◔',
+    'RED': '!',
+    'GIVEN_UP': '×',
+    'PREFLIGHT_REFUSED': '×',
+    'GONE': '·',
+}
+
+
+def _read_receipt(name):
+    """Read one untrusted triage receipt file from the CI store without trusting its contents."""
+    leaf = Path(str(name)).name
+    path = ci_watch.store() / 'receipts' / leaf
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+
+
+def format_ship_detail(key, record):
+    """Render bounded, read-only detail for one tracked Ship record and its latest triage receipt."""
+    lines = [
+        f"Key: {key}",
+        f"Repository: {record.get('repo') or '(unknown)'}",
+        f"Pull request: #{record['number']}" if record.get('number') is not None else 'Pull request: (not opened)',
+        f"Branch: {record.get('branch') or '(unknown)'} -> {record.get('base') or 'main'}",
+        f"State: {record.get('state', 'UNKNOWN')}" + (f" ({record['substate']})" if record.get('substate') else ''),
+        f"Owned by Ship: {'yes' if record.get('owned', True) else 'adopted'}",
+    ]
+    if record.get('class'):
+        lines.append(f"Triage class: {record['class']}")
+    if record.get('rerun_mode'):
+        lines.append(f"Rerun mode: {record['rerun_mode']}")
+    if record.get('url'):
+        lines.append(f"URL: {record['url']}")
+    if record.get('reason'):
+        lines.append(f"Reason: {record['reason']}")
+    if record.get('invocation_id'):
+        lines.append(f"Invocation: {record['invocation_id']}")
+    receipts = list(record.get('receipts') or [])
+    if receipts:
+        lines.append('')
+        lines.append(f'Triage receipts ({len(receipts)}, untrusted CI log evidence):')
+        for leaf in receipts[-3:]:
+            data = _read_receipt(leaf)
+            if not isinstance(data, dict):
+                lines.append(f'  - {leaf} (unreadable)')
+                continue
+            lines.append(f"  - {leaf}: class={data.get('class')} rule={data.get('rule')} untrusted={data.get('untrusted', True)}")
+            for ev in (data.get('evidence') or [])[:6]:
+                lines.append(f'      {str(ev)[:200]}')
+    return '\n'.join(lines)
+
+
+def format_alert_detail(key, alert):
+    lines = [
+        f"Alert key: {key}",
+        f"Repository: {alert.get('repo', '')}",
+        f"Workflow: {alert.get('workflow', '')} ({alert.get('branch', '')})",
+        f"Commit: {alert.get('commit', '')}",
+    ]
+    if alert.get('url'):
+        lines.append(f"URL: {alert['url']}")
+    if alert.get('errors'):
+        lines.append('')
+        lines.append('Untrusted CI failure excerpt:')
+        for err in alert['errors'][-10:]:
+            lines.append(f'  {str(err)[:220]}')
+    return '\n'.join(lines)
+
+
+class ShipPanel(SupportPanel):
+    """Read-only inspection and explicit actions for tracked pull requests and CI alerts (SPEC-OS-SHIP-001)."""
+    BINDINGS = [Binding('escape', 'close', 'Back', priority=True)]
+    DEFAULT_CSS = '''
+    ShipPanel #ship-summary { height: auto; max-height: 2; }
+    ShipPanel #ship-list { height: 1fr; min-height: 4; border: none; }
+    ShipPanel #ship-detail { height: 1fr; min-height: 5; border: none; }
+    ShipPanel #ship-status { height: auto; max-height: 3; }
+    ShipPanel .panel-actions Button { min-width: 10; }
+    '''
+
+    def __init__(self, project_root, *, on_ship_branch=None):
+        super().__init__()
+        self.project_root = Path(project_root)
+        self.on_ship_branch = on_ship_branch
+        self.rows = []  # [('ship'|'alert', key, payload)]
+        self.working = False
+
+    def compose(self):
+        with Vertical(classes='support-body'):
+            with Horizontal(classes='panel-header'):
+                yield Static('Ship · pull requests & CI', classes='panel-title')
+                yield Button('Back · Esc', id='ship-close')
+            yield Static('Loading tracked pull requests and CI alerts…', id='ship-summary', markup=False)
+            yield OptionList(id='ship-list')
+            yield TextArea('', read_only=True, id='ship-detail')
+            yield Static('Read-only status from ships.json and alerts.json; no model calls.', id='ship-status', markup=False)
+            with Horizontal(classes='panel-actions'):
+                yield Button('Ship branch', id='ship-start', classes='panel-primary')
+                yield Button('Refresh', id='ship-refresh')
+                yield Button('Prune gone', id='ship-prune')
+                yield Button('Dismiss alert', id='ship-dismiss', disabled=True)
+
+    def on_mount(self):
+        self.reload_items()
+
+    def action_close(self):
+        self.dismiss(None)
+
+    def reload_items(self):
+        ships = ship_state.list_ships()
+        alerts = ci_watch.alert_entries()
+        self.rows = [('ship', k, rec) for k, rec in ships] + [('alert', k, a) for k, a in alerts]
+        active = sum(1 for _, rec in ships if rec.get('state') not in ship_state.TERMINAL_STATES)
+        summary = f'{len(ships)} tracked PR(s) ({active} active) · {len(alerts)} open CI alert(s)'
+        self.query_one('#ship-summary', Static).update(plain(summary))
+        options = []
+        for kind, key, item in self.rows:
+            if kind == 'ship':
+                state = item.get('state', 'UNKNOWN')
+                icon = STATE_ICON.get(state, '·')
+                sub = item.get('substate') or item.get('class') or ''
+                tag = f'{state}/{sub}' if sub else state
+                num = f"#{item['number']}" if item.get('number') is not None else '(preflight)'
+                repo = item.get('repo') or Path(item.get('repo_dir') or '.').name
+                branch = item.get('branch') or ''
+                options.append(plain(f'{icon} [{tag}] {repo} {num}' + (f' ({branch})' if branch else '')))
+            else:
+                options.append(plain(f"! [ALERT] {item.get('repo', '')} · {item.get('workflow', '')} ({item.get('branch', '')})"))
+        menu = self.query_one('#ship-list', OptionList)
+        menu.set_options(options)
+        if options:
+            menu.highlighted = 0
+            self._show_index(0)
+        else:
+            self.query_one('#ship-detail', TextArea).load_text(
+                'No pull requests or CI alerts recorded yet.\n\n'
+                'Use Ship branch below, or run `tare ship` in a Git branch, to open or adopt a pull request '
+                'and track its CI state and triage receipts here.'
+            )
+            self.query_one('#ship-dismiss', Button).disabled = True
+
+    def _show_index(self, index):
+        if index is None or not 0 <= index < len(self.rows):
+            self.query_one('#ship-dismiss', Button).disabled = True
+            return
+        kind, key, item = self.rows[index]
+        text = format_ship_detail(key, item) if kind == 'ship' else format_alert_detail(key, item)
+        self.query_one('#ship-detail', TextArea).load_text(text)
+        self.query_one('#ship-dismiss', Button).disabled = self.working or kind != 'alert'
+
+    def on_option_list_option_highlighted(self, event):
+        if event.option_list.id == 'ship-list':
+            self._show_index(event.option_index)
+
+    def _set_working(self, busy):
+        self.working = busy
+        for name in ('ship-start', 'ship-refresh', 'ship-prune'):
+            self.query_one('#' + name, Button).disabled = busy
+        idx = self.query_one('#ship-list', OptionList).highlighted
+        is_alert = idx is not None and 0 <= idx < len(self.rows) and self.rows[idx][0] == 'alert'
+        self.query_one('#ship-dismiss', Button).disabled = busy or not is_alert
+
+    async def on_button_pressed(self, event):
+        event.stop()
+        bid = event.button.id
+        if bid == 'ship-close':
+            self.action_close()
+            return
+        if bid == 'ship-refresh':
+            self.reload_items()
+            self.query_one('#ship-status', Static).update('Refreshed ships.json and alerts.json.')
+            return
+        if bid == 'ship-start':
+            if self.on_ship_branch is not None:
+                self.dismiss('ship-branch')
+                self.on_ship_branch()
+            else:
+                self.query_one('#ship-status', Static).update('Run `tare ship` or select SHIP flow to ship this branch.')
+            return
+        if bid == 'ship-prune':
+            self._set_working(True)
+            self.query_one('#ship-status', Static).update('Checking alerts whose pull request or repository is gone…')
+            try:
+                removed = await asyncio.to_thread(ci_watch.prune)
+                if self.is_mounted:
+                    self.reload_items()
+                    self.query_one('#ship-status', Static).update(f'Pruned {removed} alert(s) whose subject is gone.')
+            except Exception as exc:
+                if self.is_mounted:
+                    self.query_one('#ship-status', Static).update('Prune unavailable: ' + str(exc))
+            finally:
+                if self.is_mounted:
+                    self._set_working(False)
+            return
+        if bid == 'ship-dismiss':
+            idx = self.query_one('#ship-list', OptionList).highlighted
+            if idx is None or not 0 <= idx < len(self.rows) or self.rows[idx][0] != 'alert':
+                return
+            key = self.rows[idx][1]
+            self._set_working(True)
+            try:
+                await asyncio.to_thread(ci_watch.update, lambda alerts: alerts.pop(key, None))
+                if self.is_mounted:
+                    self.reload_items()
+                    self.query_one('#ship-status', Static).update(f'Dismissed alert {key}.')
+            except Exception as exc:
+                if self.is_mounted:
+                    self.query_one('#ship-status', Static).update('Dismiss failed: ' + str(exc))
+            finally:
+                if self.is_mounted:
+                    self._set_working(False)

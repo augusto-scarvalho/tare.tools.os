@@ -35,7 +35,7 @@ def observe(value):
     observation = {'request_event': index, 'invocation_id': identity,
                    'state': 'UNKNOWN', 'session': selected.get('session'), 'result': None,
                    'mode': selected['mode'], 'owner': selected.get(field), 'owner_field': field}
-    if selected['mode'] not in {'session', 'plan', 'work', 'parallel', 'research', 'sequence', 'synthesis'} or not identity:
+    if selected['mode'] not in {'session', 'plan', 'work', 'parallel', 'research', 'sequence', 'synthesis', 'ship'} or not identity:
         return {**observation, 'reason': 'This request has no qualified invocation binding. Review its owner receipts.'}
     try:
         if selected['mode'] != 'session':

@@ -498,6 +498,17 @@ class ConversationWorkbench:
         except (OSError, ValueError) as exc:
             self.set_status(str(exc))
 
+    def action_ship(self):
+        from textual.widgets import Select
+        from .console_ship import ShipPanel
+        def start_branch():
+            if self.busy:
+                self.set_status('Wait for the current operation before shipping this branch.')
+                return
+            self.query_one('#mode', Select).value = 'ship'
+            self.execute(False)
+        self.push_screen(ShipPanel(self.workspace_root, on_ship_branch=start_branch))
+
     @work(thread=True, group='cli-discovery')
     def run_cli_discovery(self):
         from .cli_discovery import discover, summary
