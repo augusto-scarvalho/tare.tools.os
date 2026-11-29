@@ -2841,8 +2841,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 33287,
-      "sha256": "2c48b1f278fa3e2a760da6b09f2548cf39eb65962c1039992554332cb21d889c"
+      "size_bytes": 33452,
+      "sha256": "b3d65e863fed1f576d664e80aeb7ec4e007923bff78155a1bd7535863beaac1f"
     },
     {
       "name": "fleet.py",
@@ -3151,8 +3151,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "Native flows/TUI composition qualified in the post-Aider roadmap; provider and tactical loop owners remain Kernel and Runtime.",
-      "size_bytes": 195253,
-      "sha256": "660861bc12698c502122d0428415c4328882c09b0e9aabea3202442227bf81bc"
+      "size_bytes": 196256,
+      "sha256": "4f33bf285ff5ce616a7c2ee97e33c2232b946ac5508bfc8f633d822d586c43b1"
     },
     {
       "name": "native_continuity.py",
