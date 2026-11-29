@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 444,
+  "total_modules": 445,
   "modules": [
     {
       "name": "acceptances.py",
@@ -2495,14 +2495,24 @@
       "sha256": "e8fbea435a4677bfe45f48f9735c3ce68d92db5b7fbfa3a7f646de97661908d8"
     },
     {
+      "name": "console_ship.py",
+      "path": "tare.tools.os/relay/console_ship.py",
+      "summary": "/ship TUI panel for inspecting tracked pull requests, untrusted CI triage receipts, and alerts (SPEC-OS-SHIP-001).",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns the terminal UI surface for Ship state inspection and explicit alert management.",
+      "size_bytes": 12679,
+      "sha256": "a580e0c4e0ba9bee005f5cac24f3e66436a3bf85da091c9a20838986795d9b26"
+    },
+    {
       "name": "console_skills.py",
       "path": "tare.tools.os/relay/console_skills.py",
       "summary": "/skills TUI panel for project skill snapshots, inert local bundle capture, and managed configurable skills (SKL-01/SKL-02).",
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 46248,
-      "sha256": "9a4d38a8d7e7416bd276e1330874a9c89685257c26de8e4cc64a02786304f3da"
+      "size_bytes": 48794,
+      "sha256": "573a99e95a82e8a82fac442e2b9e36f0124c55a8f51eb9ea6f255dff12ee1c9d"
     },
     {
       "name": "console_storage.py",
@@ -3915,16 +3925,6 @@
       "sha256": "26b9580abaa3aced64d3b7960c970940ca63be26aa81285a5e7c929b9df66100"
     },
     {
-      "name": "console_ship.py",
-      "path": "tare.tools.os/relay/console_ship.py",
-      "summary": "/ship TUI panel for inspecting tracked pull requests, untrusted CI triage receipts, and alerts (SPEC-OS-SHIP-001).",
-      "disposition": "RETAIN_CORE",
-      "target_repository": "tare.tools.os",
-      "rationale": "OS owns the terminal UI surface for Ship state inspection and explicit alert management.",
-      "size_bytes": 12679,
-      "sha256": "a580e0c4e0ba9bee005f5cac24f3e66436a3bf85da091c9a20838986795d9b26"
-    },
-    {
       "name": "ship_config.py",
       "path": "tare.tools.os/relay/ship_config.py",
       "summary": "Optional validated .tare/ship.toml project configuration (SPEC-OS-SHIP-001 AC-10).",
@@ -3961,8 +3961,18 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 91792,
-      "sha256": "b2aeac9c8c80139556abd4f757174144aabbbbe4a6f987438db5e8d09a5f8c33"
+      "size_bytes": 92532,
+      "sha256": "8991309b371059ceb727e616572a5d30f7286bdb8c850870c981256d876657c2"
+    },
+    {
+      "name": "skill_scanner.py",
+      "path": "tare.tools.os/relay/skill_scanner.py",
+      "summary": "Deterministic static security scanner and focal audit evidence for external and managed skills (SKL-03).",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "Deterministic static security scanner & focal audit evidence for external/managed skills (SKL-03).",
+      "size_bytes": 20976,
+      "sha256": "e60963a1e5ba12699aedfe611fee32541cfb8e583a1a17c5731daaa64a0e86c8"
     },
     {
       "name": "skill_selector.py",
