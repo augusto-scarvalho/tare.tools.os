@@ -119,8 +119,8 @@ def notice(alerts):
 
 
 def gh(args, cwd):
-    # A removed checkout cannot be a working directory; `-R` calls do not need it.
-    return subprocess.run(['gh', *args], cwd=cwd if Path(cwd).is_dir() else None, capture_output=True, text=True,
+    # A removed checkout or empty cross-repo dir cannot be a working directory; `-R` calls do not need it.
+    return subprocess.run(['gh', *args], cwd=cwd if cwd and Path(cwd).is_dir() else None, capture_output=True, text=True,
                           encoding='utf-8', errors='replace', timeout=120, check=True).stdout
 
 
@@ -317,7 +317,7 @@ def stop_hook(stdin):
                 non_blocking_prs.add((rec['repo'], int(rec['number'])))
             if rec.get('repo') and rec.get('branch'):
                 non_blocking_branches.add((rec['repo'], rec['branch']))
-        elif state in ship_mod.DECISION_STATES:
+        elif state in ship_mod.DECISION_STATES or ship_mod.has_pending_revert_proposal(rec):
             blocking_ships.append((key, rec))
 
     def _masked_by_waiting_ship(alert):
@@ -604,9 +604,9 @@ def failed_runs(repo_dir, sha, repo):
     return [run for run in runs if run['status'] == 'completed' and run['conclusion'] in FAILED]
 
 
-def pr_alert(repo, number, view, what, errors, session, kind='pull request'):
+def pr_alert(repo, number, view, what, errors, session, kind='pull request', *, workflow='pull request'):
     """`kind` names the alert's key: the shepherd clears the 'pull request' one when it ends."""
-    alert = {'repo': repo, 'workflow': 'pull request', 'branch': view['headRefName'],
+    alert = {'repo': repo, 'workflow': workflow, 'branch': view['headRefName'],
              'commit': f"#{number} {what}: {view['title']}", 'url': view['url'],
              'created_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'errors': errors[:20],
              'session': session}
@@ -676,7 +676,7 @@ def retire(name, repo_dir, number, repo=None, branch=None):
         if repo:
             named = re.compile(rf'#{number}(?!\d)')
             for key in [k for k, alert in alerts.items()
-                        if alert.get('repo') == repo
+                        if alert.get('repo') == repo and alert.get('workflow') != 'after-merge'
                         and (named.search(alert.get('commit') or '') or branch and alert.get('branch') == branch)]:
                 del alerts[key]
     update(forget)
@@ -701,7 +701,12 @@ def revive(now=None):
     for beat in retired:
         update(lambda alerts: alerts.pop(f"{beat['repo_dir']}|pull request|#{beat['number']}", None))
     for beat in stale:
-        detached('shepherd', beat['repo_dir'], beat['number'], session=beat.get('session'))
+        if beat.get('repo_dir'):
+            detached('shepherd', beat['repo_dir'], beat['number'], session=beat.get('session'))
+        elif beat.get('repo'):
+            detached('shepherd', '-', beat['number'], '-R', beat['repo'], session=beat.get('session'))
+        else:
+            detached('shepherd', beat['repo_dir'], beat['number'], session=beat.get('session'))
     return [beat['number'] for beat in stale]
 
 
@@ -715,7 +720,7 @@ def live_shepherd(beats, repo_dir, number, repo=None, now=None):
         beat_at = beat.get('at')
         if not isinstance(beat_at, (int, float)) or now - beat_at > SHEPHERD_SILENCE:
             continue
-        if repo and beat.get('repo') == repo:
+        if repo and beat.get('repo') and beat['repo'].casefold() == repo.casefold():
             return key
         beat_dir = beat.get('repo_dir')
         if beat_dir and (str(beat_dir) == str(repo_dir) or str(Path(beat_dir).resolve()) == target_dir):
@@ -724,7 +729,7 @@ def live_shepherd(beats, repo_dir, number, repo=None, now=None):
 
 
 def shepherd(repo_dir, number, *, session=None, every=60, limit=None, sleep=time.sleep, repo=None,
-             stop_without_auto_merge=True):
+             stop_without_auto_merge=True, after_merge_limit=1800):
     """Keep pull request `number` up to date with its base branch until it merges, closes or loses auto-merge.
     A conflict outside CHANGELOG.md, or the first CI failure, is an alert of the pushing `session`
     for as long as it lasts (once per head). It beats in shepherds.json until the pull request is done, so revive()
@@ -745,6 +750,7 @@ def shepherd(repo_dir, number, *, session=None, every=60, limit=None, sleep=time
     repo = repo_name(repo) or stored.get('repo')
     branch, base = stored.get('branch'), stored.get('base')  # a revive keeps the head and base branches it read
     private = stored.get('private')
+    session = session or stored.get('session')
     ship_mod = _ship_state()
     existing_ship_key, existing_ship = ship_mod.find_ship(repo=repo, number=number, repo_dir=repo_dir)
     if existing_ship:
@@ -754,7 +760,8 @@ def shepherd(repo_dir, number, *, session=None, every=60, limit=None, sleep=time
         if existing_ship.get('owned') is False:
             stop_without_auto_merge = False
 
-    def _sync_ship(new_state, *, substate=None, triage_class=None, receipts=None, reason='', url='', title=''):
+    def _sync_ship(new_state, *, substate=None, triage_class=None, receipts=None, reason='', url='', title='',
+                   merge_commit=None):
         skey = ship_mod.ship_key(repo, number, repo_dir=repo_dir)
         updates = {
             'repo': repo,
@@ -775,6 +782,8 @@ def shepherd(repo_dir, number, *, session=None, every=60, limit=None, sleep=time
             updates['url'] = url
         if title:
             updates['title'] = title
+        if merge_commit:
+            updates['merge_commit'] = merge_commit
         ship_mod.record_ship(skey, updates)
 
     def beat():  # written before it waits, so a restart answered not-found still knows the branch it read
@@ -804,7 +813,7 @@ def shepherd(repo_dir, number, *, session=None, every=60, limit=None, sleep=time
                     _sync_ship('GONE', reason='Repository is archived')
                     return 'GONE'
                 view = json.loads(gh(['pr', 'view', str(number), '-R', repo, '--json',
-                                      'state,mergeStateStatus,autoMergeRequest,headRefName,headRefOid,baseRefName,url,title'],
+                                      'state,mergeStateStatus,autoMergeRequest,headRefName,headRefOid,baseRefName,url,title,mergeCommit'],
                                      repo_dir))
             except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
                 if not gone(error):
@@ -827,8 +836,25 @@ def shepherd(repo_dir, number, *, session=None, every=60, limit=None, sleep=time
                     settle(repo, repo_dir, run, session)
             if state != 'OPEN' or (stop_without_auto_merge and not view.get('autoMergeRequest')):
                 if state == 'MERGED':
+                    merge_commit = ship_mod._extract_merge_commit(view)
+                    method = (view.get('autoMergeRequest') or {}).get('mergeMethod')
+                    _sync_ship('MERGED', url=view.get('url', ''), title=view.get('title', ''),
+                               merge_commit=merge_commit)
+                    prior_after = (ship_mod.read_ships().get(ship_mod.ship_key(repo, number, repo_dir=repo_dir)) or {}).get('after_merge')
+                    already_settled = isinstance(prior_after, dict) and prior_after.get('status') in ('green', 'red', 'no_runs', 'timed_out')
+                    if merge_commit and after_merge_limit is not None and after_merge_limit > 0 and not already_settled:
+                        # Keep the shepherd beat alive across the after-merge watch so revive() recovers if interrupted;
+                        # clear pre-merge PR alerts now and retire the beat once observation completes.
+                        update(lambda alerts: [alerts.pop(k, None) for k in list(alerts)
+                                               if k in (key, f'{repo}|sandbox probe|{branch}')])
+                        ship_mod.watch_after_merge(
+                            repo_dir, repo, number, merge_commit,
+                            base=target_base, session=session, every=every,
+                            limit=after_merge_limit, sleep=sleep,
+                            url=view.get('url', ''), title=view.get('title', ''),
+                            branch=branch, merge_method=method, on_beat=beat,
+                        )
                     retire(name, str(repo_dir), number, repo, branch)
-                    _sync_ship('MERGED', url=view.get('url', ''), title=view.get('title', ''))
                 elif state != 'OPEN':
                     retire(name, str(repo_dir), number, repo, branch)
                     _sync_ship('GONE', reason=f'Pull request ended with state {state}',
@@ -1441,8 +1467,9 @@ def main(argv=None):
     pr.add_argument('-R', '--repo', help='GitHub repository as OWNER/REPO (default: read from origin/GitHub)')
     pr.add_argument('--body', help='the pull request description (default: its commits)')
     keep = sub.add_parser('shepherd', help='keep a pull request up to date with its base branch until it merges')
-    keep.add_argument('repo_dir', type=Path)
+    keep.add_argument('repo_dir', help='Local checkout path, or "-" when following a remote repository without a local checkout')
     keep.add_argument('number', type=int)
+    keep.add_argument('-R', '--repo', help='GitHub repository as OWNER/REPO (preserves cross-repo target without a local checkout)')
     args = parser.parse_args(argv)
     if args.action in ('watch', 'nightly', 'check', 'stop-hook'):
         try:  # every turn's end, push and daily check restarts a shepherd that stopped
@@ -1451,7 +1478,8 @@ def main(argv=None):
             pass  # never in the way of the check itself
     if args.action == 'shepherd':
         session = os.environ.get('CLAUDE_CODE_SESSION_ID')  # inherited from the agent that ran tare ci pr, if any
-        print(json.dumps({'state': shepherd(args.repo_dir.resolve(), args.number, session=session)}))
+        target_dir = '' if args.repo_dir in ('', '-') else Path(args.repo_dir).resolve()
+        print(json.dumps({'state': shepherd(target_dir, args.number, session=session, repo=args.repo)}))
         return 0
     if args.action == 'pr':
         try:

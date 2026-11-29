@@ -2131,8 +2131,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 85339,
-      "sha256": "00fce7ba75daf58f745462cdc6d2c76386656f1a1d436fb17530c5e7e0a63b19"
+      "size_bytes": 87782,
+      "sha256": "d8f13fe054fcf11e8f030e445c33c4860255d780b1f14f880731fcfc0153e226"
     },
     {
       "name": "cli_discovery.py",
@@ -2501,8 +2501,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns the terminal UI surface for Ship state inspection and explicit alert management.",
-      "size_bytes": 10491,
-      "sha256": "3fbff25e743121c7b9ddfa6fff3fc43211b523391d4fd581af582520ffe12c44"
+      "size_bytes": 12679,
+      "sha256": "a580e0c4e0ba9bee005f5cac24f3e66436a3bf85da091c9a20838986795d9b26"
     },
     {
       "name": "console_skills.py",
@@ -3941,8 +3941,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns durable Ship state under the alerts lock, idempotent PR resume, CLI dispatch, and TUI flow recovery.",
-      "size_bytes": 32502,
-      "sha256": "882be907de260147d4ca5d565575b946066144a16f617e70bf10c08fc336a045"
+      "size_bytes": 50448,
+      "sha256": "5cd9b217fcd20b5944e6df219d7c3e9ce65253fd7e063dc6fc682df67f6758f5"
     },
     {
       "name": "ship_triage.py",

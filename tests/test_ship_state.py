@@ -391,3 +391,316 @@ def test_ship_codex_review_regressions(tmp_path, monkeypatch, capsys):
             assert not isinstance(app.screen, ShipPanel)
             assert executed == [('ship', (False,), {})]
     asyncio.run(ui_scenario())
+
+
+def test_after_merge_watches_merge_commit_and_declared_workflows_without_deploying(tmp_path, monkeypatch, capsys):
+    """SPEC-OS-SHIP-001 AC-18: watch merge commit runs + [after_merge].watch workflows and report without deploying."""
+    repo, _ = _init_git_repo(tmp_path, branch='feat/release')
+    subprocess.run(['git', '-C', str(repo), 'remote', 'set-url', 'origin', 'https://github.com/me/demo.git'], check=True)
+    tare_dir = repo / '.tare'
+    tare_dir.mkdir()
+    (tare_dir / 'ship.toml').write_text('[after_merge]\nwatch = ["release.yml"]\n', encoding='utf-8')
+
+    merge_sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
+    gh_calls = []
+    valid_run_list_fields = {
+        'attempt', 'conclusion', 'createdAt', 'databaseId', 'displayTitle', 'event',
+        'headBranch', 'headSha', 'name', 'number', 'startedAt', 'status', 'updatedAt',
+        'url', 'workflowDatabaseId', 'workflowName',
+    }
+    after_merge_polls = iter([
+        [{'databaseId': 701, 'attempt': 1, 'status': 'completed', 'conclusion': 'success',
+          'workflowName': 'CI', 'workflowDatabaseId': 11, 'url': 'https://github.com/me/demo/actions/runs/701'}],
+        [{'databaseId': 701, 'attempt': 1, 'status': 'completed', 'conclusion': 'success',
+          'workflowName': 'CI', 'workflowDatabaseId': 11, 'url': 'https://github.com/me/demo/actions/runs/701'},
+         {'databaseId': 702, 'attempt': 1, 'status': 'in_progress', 'conclusion': '',
+          'workflowName': 'Release Pipeline', 'workflowDatabaseId': 22, 'url': 'https://github.com/me/demo/actions/runs/702'}],
+        [{'databaseId': 701, 'attempt': 1, 'status': 'completed', 'conclusion': 'success',
+          'workflowName': 'CI', 'workflowDatabaseId': 11, 'url': 'https://github.com/me/demo/actions/runs/701'},
+         {'databaseId': 702, 'attempt': 1, 'status': 'completed', 'conclusion': 'success',
+          'workflowName': 'Release Pipeline', 'workflowDatabaseId': 22, 'url': 'https://github.com/me/demo/actions/runs/702'}],
+    ])
+    beats_seen_during_watch = []
+
+    def fake_gh(args, cwd):
+        gh_calls.append(list(args))
+        if args[:2] == ['repo', 'view']:
+            return json.dumps({'nameWithOwner': 'me/demo', 'isArchived': False, 'isPrivate': False})
+        if args[:2] == ['workflow', 'list']:
+            return json.dumps([
+                {'id': 11, 'name': 'CI', 'path': '.github/workflows/ci.yml'},
+                {'id': 22, 'name': 'Release Pipeline', 'path': '.github/workflows/release.yml'},
+            ])
+        if args[:2] == ['pr', 'view']:
+            return json.dumps({
+                'state': 'MERGED', 'mergeStateStatus': 'CLEAN',
+                'autoMergeRequest': {'mergeMethod': 'MERGE'},
+                'headRefName': 'feat/release', 'headRefOid': 'head1234',
+                'baseRefName': 'main', 'url': 'https://github.com/me/demo/pull/41', 'title': 'Release PR',
+                'mergeCommit': {'oid': merge_sha},
+            })
+        if args[:2] == ['run', 'list']:
+            # Guard against requesting unsupported gh run list --json fields (e.g. 'path').
+            fields = set(args[args.index('--json') + 1].split(','))
+            assert fields <= valid_run_list_fields, f'Unsupported gh run list fields: {fields - valid_run_list_fields}'
+            commit_idx = args.index('--commit') + 1
+            if args[commit_idx] == merge_sha:
+                beats_seen_during_watch.append(bool(ci_watch.read('shepherds.json')))
+                return json.dumps(next(after_merge_polls))
+            return '[]'
+        raise AssertionError(f'Unexpected gh call (no deploys/triggers allowed): {args}')
+
+    monkeypatch.setattr(ci_watch, 'gh', fake_gh)
+    assert ci_watch.shepherd(repo, 41, session='sess-am-green', every=1, sleep=lambda _: None) == 'MERGED'
+    # Shepherd beat stayed alive throughout after-merge observation and retired only once done.
+    assert beats_seen_during_watch == [True, True, True]
+    assert ci_watch.read('shepherds.json') == {}
+
+    rec = ship_state.read_ships()['me/demo#41']
+    assert rec['state'] == 'MERGED'
+    assert rec['merge_commit'] == merge_sha
+    assert rec['after_merge']['status'] == 'green'
+    assert rec['after_merge']['deployed'] is False
+    assert rec['after_merge']['watched_workflows'] == ['release.yml']
+    assert rec['after_merge']['missing_workflows'] == []
+    assert len(rec['after_merge']['runs']) == 2
+    assert rec['revert_proposal'] is None
+    # Strictly read-only observation: never triggers workflows, deployments, or reverts.
+    assert not any(c[:2] in (['workflow', 'run'], ['release', 'create']) for c in gh_calls)
+    assert ci_watch.stop_hook(json.dumps({'session_id': 'sess-am-green'})) == 0
+    assert capsys.readouterr().out == ''
+
+
+def test_after_merge_red_default_branch_yields_revert_proposal_requiring_operator_approval(tmp_path, monkeypatch, capsys):
+    """SPEC-OS-SHIP-001 AC-19: red default branch after merge yields an unexecuted revert proposal needing approval."""
+    repo, _ = _init_git_repo(tmp_path, branch='feat/bad-merge')
+    subprocess.run(['git', '-C', str(repo), 'remote', 'set-url', 'origin', 'https://github.com/me/demo.git'], check=True)
+    tare_dir = repo / '.tare'
+    tare_dir.mkdir()
+    (tare_dir / 'ship.toml').write_text('[after_merge]\nwatch = ["release.yml"]\n', encoding='utf-8')
+
+    merge_sha = 'deadbeef1234567890abcdef1234567890abcdef'
+    git_mutating_calls = []
+    real_git_in = ci_watch.git_in
+
+    def spy_git_in(repo_dir, *args):
+        if args and args[0] in ('revert', 'push', 'commit'):
+            git_mutating_calls.append(args)
+        return real_git_in(repo_dir, *args)
+
+    monkeypatch.setattr(ci_watch, 'git_in', spy_git_in)
+
+    am_runs = [
+        {'databaseId': 801, 'attempt': 1, 'status': 'completed', 'conclusion': 'failure',
+         'workflowName': 'CI', 'workflowDatabaseId': 11, 'url': 'https://github.com/me/demo/actions/runs/801'},
+        {'databaseId': 802, 'attempt': 1, 'status': 'completed', 'conclusion': 'failure',
+         'workflowName': 'Release Pipeline', 'workflowDatabaseId': 22, 'url': 'https://github.com/me/demo/actions/runs/802'},
+    ]
+    other_sha = '111122223333444455556666777788889999aaaa'
+
+    def fake_gh(args, cwd):
+        if args[:2] == ['repo', 'view']:
+            return json.dumps({'nameWithOwner': 'me/demo', 'isArchived': False, 'isPrivate': False})
+        if args[:2] == ['workflow', 'list']:
+            return json.dumps([
+                {'id': 11, 'name': 'CI', 'path': '.github/workflows/ci.yml'},
+                {'id': 22, 'name': 'Release Pipeline', 'path': '.github/workflows/release.yml'},
+            ])
+        if args[:2] == ['pr', 'view']:
+            return json.dumps({
+                'state': 'MERGED', 'mergeStateStatus': 'CLEAN',
+                'autoMergeRequest': {'mergeMethod': 'SQUASH'},
+                'headRefName': 'feat/bad-merge', 'headRefOid': 'head5678',
+                'baseRefName': 'main', 'url': 'https://github.com/me/demo/pull/42', 'title': 'Bad merge',
+                'mergeCommit': {'oid': merge_sha},
+            })
+        if args[:2] == ['run', 'list']:
+            commit_idx = args.index('--commit') + 1
+            if args[commit_idx] == merge_sha:
+                return json.dumps(am_runs)
+            if args[commit_idx] == other_sha:
+                return json.dumps([
+                    {'databaseId': 901, 'attempt': 1, 'status': 'completed', 'conclusion': 'success',
+                     'workflowName': 'CI', 'workflowDatabaseId': 11, 'url': 'https://github.com/me/demo/actions/runs/901'},
+                    {'databaseId': 902, 'attempt': 1, 'status': 'completed', 'conclusion': 'success',
+                     'workflowName': 'Release Pipeline', 'workflowDatabaseId': 22, 'url': 'https://github.com/me/demo/actions/runs/902'},
+                ])
+            return '[]'
+        if args[:2] == ['run', 'view']:
+            return 'FAILED tests/test_prod.py::test_boot - AssertionError\n'
+        raise AssertionError(f'Unexpected gh call: {args}')
+
+    monkeypatch.setattr(ci_watch, 'gh', fake_gh)
+    assert ci_watch.shepherd(repo, 42, session='sess-am-red', every=1, sleep=lambda _: None) == 'MERGED'
+
+    rec = ship_state.read_ships()['me/demo#42']
+    assert rec['state'] == 'MERGED'
+    assert rec['after_merge']['status'] == 'red'
+    assert rec['after_merge']['deployed'] is False
+    proposal = rec['revert_proposal']
+    assert proposal['schema'] == ship_state.REVERT_PROPOSAL_SCHEMA
+    assert proposal['status'] == 'NEEDS_OPERATOR_APPROVAL'
+    assert proposal['approval_required'] is True
+    assert proposal['approved'] is False
+    assert proposal['executed'] is False
+    assert proposal['suggested_command'] == f'git revert {merge_sha}'
+    assert len(proposal['failed_runs']) == 2
+    assert '801-1.json' in proposal['receipts'] and '802-1.json' in proposal['receipts']
+    assert (ci_watch.store() / 'receipts' / '801-1.json').is_file()
+    # Ship NEVER executes git revert, push, or commit automatically!
+    assert git_mutating_calls == []
+
+    # After-merge alert is keyed per PR, stays open after retire(), and survives prune() while the repo is live.
+    alerts = dict(ci_watch.alert_entries())
+    assert 'me/demo|after-merge#42|main' in alerts
+    assert alerts['me/demo|after-merge#42|main']['workflow'] == 'after-merge'
+    assert ci_watch.prune() == 0
+
+    # Another merged PR (#43) passing on the same base branch must NOT clear PR #42's outstanding revert alert.
+    other_rec = ship_state.watch_after_merge(repo, 'me/demo', 43, other_sha, base='main', sleep=lambda _: None)
+    assert other_rec['after_merge']['status'] == 'green'
+    assert 'me/demo|after-merge#42|main' in dict(ci_watch.alert_entries())
+
+    # Stop hook holds the pushing session until the operator addresses the revert proposal.
+    assert ci_watch.stop_hook(json.dumps({'session_id': 'sess-am-red'})) == 0
+    decision = json.loads(capsys.readouterr().out)
+    assert decision['decision'] == 'block'
+    assert 'REVERT PROPOSAL' in decision['reason']
+
+    # CLI `tare ship status` and `tare ship after-merge` surface the revert proposal cleanly (preserving squash revert cmd).
+    assert ship_state.main(['status']) == 0
+    status_out = capsys.readouterr().out
+    assert '[MERGED/after-merge:red]' in status_out and 'REVERT PROPOSAL (needs operator approval)' in status_out
+    assert ship_state.main(['after-merge', '--repo-dir', str(repo), '--pr', '42', '--limit', '1', '--format', 'json']) == 1
+    cli_json = json.loads(capsys.readouterr().out)
+    assert cli_json['revert_proposal']['status'] == 'NEEDS_OPERATOR_APPROVAL'
+    assert cli_json['revert_proposal']['suggested_command'] == f'git revert {merge_sha}'
+
+    # /ship TUI panel renders after-merge watch + unexecuted revert proposal cleanly at 80x24.
+    async def ui_scenario():
+        app = WorkConsole(repo, backend=FakeBackend(), initial_mode='assistant')
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
+            app.action_ship()
+            await settle(pilot)
+            panel = app.screen
+            assert isinstance(panel, ShipPanel)
+            assert '1 revert proposal(s)' in str(panel.query_one('#ship-summary', Static).render())
+            row0 = panel.query_one('#ship-list', OptionList).render_line(0).text
+            assert '[MERGED/after-merge:red]' in row0 and 'REVERT?' in row0
+            detail = panel.query_one('#ship-detail', TextArea).text
+            assert 'After-merge watch' in detail and 'deployed=no' in detail
+            assert 'Revert proposal (NEEDS_OPERATOR_APPROVAL)' in detail
+            assert 'Approval required: yes · Executed: no' in detail
+            assert f'git revert {merge_sha}' in detail
+    asyncio.run(ui_scenario())
+
+    # Once a rerun turns PR #42's merge commit green, re-watching clears PR #42's revert proposal and alert.
+    am_runs[:] = [
+        {'databaseId': 801, 'attempt': 2, 'status': 'completed', 'conclusion': 'success',
+         'workflowName': 'CI', 'workflowDatabaseId': 11, 'url': 'https://github.com/me/demo/actions/runs/801'},
+        {'databaseId': 802, 'attempt': 2, 'status': 'completed', 'conclusion': 'success',
+         'workflowName': 'Release Pipeline', 'workflowDatabaseId': 22, 'url': 'https://github.com/me/demo/actions/runs/802'},
+    ]
+    recovered = ship_state.watch_after_merge(repo, 'me/demo', 42, merge_sha, base='main', sleep=lambda _: None)
+    assert recovered['after_merge']['status'] == 'green'
+    assert recovered['revert_proposal'] is None
+    assert 'me/demo|after-merge#42|main' not in dict(ci_watch.alert_entries())
+
+
+def test_cross_repo_adopt_without_wait_and_revive_keep_target_repo_and_never_touch_local_checkout(tmp_path, monkeypatch):
+    """Regression (#336): `tare ship -R other/repo --pr N` (without --wait) and `revive()` must keep `-R other/repo`,
+    query ONLY PR #N of other/repo, and leave the local checkout completely untouched."""
+    local_repo, _ = _init_git_repo(tmp_path, branch='feat/local-work')
+    subprocess.run(['git', '-C', str(local_repo), 'remote', 'set-url', 'origin', 'https://github.com/me/local-os.git'], check=True)
+    head_before = subprocess.check_output(['git', '-C', str(local_repo), 'rev-parse', 'HEAD'], text=True).strip()
+    status_before = subprocess.check_output(['git', '-C', str(local_repo), 'status', '--porcelain'], text=True)
+
+    # Guard: catch_up() and any mutating git command must NEVER run on the local checkout.
+    monkeypatch.setattr(ci_watch, 'catch_up', lambda *a, **kw: pytest.fail(f'catch_up called on local checkout: {a} {kw}'))
+
+    detached_calls = []
+    monkeypatch.setattr(ci_watch, 'detached', lambda *args, session=None: detached_calls.append((list(map(str, args)), session)))
+
+    gh_seen = []
+    pr_states = iter([
+        # 1. Initial adopt `tare ship -R other/repo --pr 99` (no --wait)
+        {'number': 99, 'url': 'https://github.com/other/repo/pull/99', 'state': 'OPEN',
+         'mergeStateStatus': 'BEHIND', 'reviewDecision': '', 'autoMergeRequest': None,
+         'headRefName': 'feat/remote-pr', 'headRefOid': 'remhead1', 'baseRefName': 'main', 'title': 'Remote PR'},
+        # 2. Detached shepherd first round (still OPEN, then stops on limit / simulates crash before merge)
+        {'state': 'OPEN', 'mergeStateStatus': 'BEHIND', 'autoMergeRequest': {'mergeMethod': 'MERGE'},
+         'headRefName': 'feat/remote-pr', 'headRefOid': 'remhead1', 'baseRefName': 'main',
+         'url': 'https://github.com/other/repo/pull/99', 'title': 'Remote PR'},
+        # 3. Revived shepherd observes MERGED on other/repo#99
+        {'state': 'MERGED', 'mergeStateStatus': 'CLEAN', 'autoMergeRequest': {'mergeMethod': 'MERGE'},
+         'headRefName': 'feat/remote-pr', 'headRefOid': 'remhead1', 'baseRefName': 'main',
+         'url': 'https://github.com/other/repo/pull/99', 'title': 'Remote PR'},
+    ])
+
+    def fake_gh(args, cwd):
+        gh_seen.append((list(args), str(cwd)))
+        # Strict invariant: EVERY gh call must explicitly target `other/repo` (never local `me/local-os`).
+        assert 'other/repo' in args, f'gh call lost -R other/repo target: {args} (cwd={cwd})'
+        assert 'me/local-os' not in ' '.join(args)
+        if args[:2] == ['repo', 'view']:
+            assert args[2] == 'other/repo'
+            return json.dumps({'nameWithOwner': 'other/repo', 'isArchived': False, 'isPrivate': False})
+        if args[:2] == ['pr', 'view']:
+            assert args[2] == '99'
+            assert args[args.index('-R') + 1] == 'other/repo'
+            return json.dumps(next(pr_states))
+        if args[:2] == ['run', 'list']:
+            assert args[args.index('-R') + 1] == 'other/repo'
+            return '[]'
+        raise AssertionError(f'Unexpected gh call: {args}')
+
+    monkeypatch.setattr(ci_watch, 'gh', fake_gh)
+
+    # 1. Start `tare ship -R other/repo --pr 99` WITHOUT `--wait` from local checkout.
+    res = ship_state.ship_branch(local_repo, repo='other/repo', pr_number=99, wait=False, session='sess-cross')
+    assert res['state'] == 'WAITING'
+    assert res['repo'] == 'other/repo' and res['repo_dir'] == ''
+    assert res['shepherd'] == 'started'
+    assert len(detached_calls) == 1
+    launched_argv, launched_session = detached_calls[0]
+    assert launched_argv == ['shepherd', '-', '99', '-R', 'other/repo']
+    assert launched_session == 'sess-cross'
+
+    # 2. Execute the launched background CLI `ci_watch.main(launched_argv)` (1 full round, then simulated crash).
+    real_shepherd = ci_watch.shepherd
+    clock = [100.0]
+    monkeypatch.setattr(ci_watch.time, 'monotonic', lambda: clock[0])
+    def advance_past_limit(_seconds):
+        clock[0] += 50.0
+    monkeypatch.setattr(
+        ci_watch, 'shepherd',
+        lambda repo_dir, number, **kw: real_shepherd(repo_dir, number, limit=10.0, every=1, sleep=advance_past_limit, **kw),
+    )
+    assert ci_watch.main(launched_argv) == 0
+    assert 'other/repo#99' in ci_watch.read('shepherds.json')
+    assert ship_state.read_ships()['other/repo#99']['repo_dir'] == ''
+    assert any(args[:3] == ['pr', 'view', '99'] and args[args.index('-R') + 1] == 'other/repo' for args, _ in gh_seen[1:])
+
+    # 3. Simulate silence/restart -> `revive()` must preserve `-R other/repo` and NOT pass local checkout!
+    detached_calls.clear()
+    stale_now = ci_watch.time.time() + ci_watch.SHEPHERD_SILENCE + 10
+    assert ci_watch.revive(stale_now) == [99]
+    assert len(detached_calls) == 1
+    revived_argv, revived_session = detached_calls[0]
+    assert revived_argv == ['shepherd', '-', '99', '-R', 'other/repo']
+    assert revived_session == 'sess-cross'
+
+    # 4. Run the revived CLI shepherd -> transitions `other/repo#99` cleanly to MERGED and retires beat.
+    monkeypatch.setattr(
+        ci_watch, 'shepherd',
+        lambda repo_dir, number, **kw: real_shepherd(repo_dir, number, every=1, sleep=lambda _: None, **kw),
+    )
+    assert ci_watch.main(revived_argv) == 0
+    assert ship_state.read_ships()['other/repo#99']['state'] == 'MERGED'
+    assert ci_watch.read('shepherds.json') == {}
+
+    # 5. Local checkout stayed 100% untouched.
+    assert subprocess.check_output(['git', '-C', str(local_repo), 'rev-parse', 'HEAD'], text=True).strip() == head_before
+    assert subprocess.check_output(['git', '-C', str(local_repo), 'status', '--porcelain'], text=True) == status_before
+    assert len(gh_seen) >= 4
