@@ -1584,6 +1584,11 @@ def main(argv=None) -> int:
     auto_mode.add_argument('--disable', action='store_true', help='Disable automatic skill selection (manual Activate only)')
     p_auto.add_argument('--json', action='store_true', dest='as_json')
 
+    p_scan = sub.add_parser('scan', help='Run deterministic static security audit on a skill folder, snapshot, or managed skill (evidence only)')
+    p_scan.add_argument('target', help='Managed skill id, bundle[@snapshot], or local skill directory path')
+    p_scan.add_argument('--project', type=Path, help='Resolve per-project overlay when scanning a managed skill')
+    p_scan.add_argument('--json', action='store_true', dest='as_json')
+
     args = parser.parse_args(argv)
     try:
         if args.action == 'inspect':
@@ -1843,6 +1848,11 @@ def main(argv=None) -> int:
                 print(json.dumps({'auto_skills': enabled}, indent=2))
             else:
                 print('Auto-select managed skills: ' + ('ENABLED' if enabled else 'DISABLED'))
+            return 0
+        if args.action == 'scan':
+            from . import skill_scanner as scanner
+            report = scanner.scan_target(args.target, project=args.project)
+            print(json.dumps(report, indent=2, ensure_ascii=False) if args.as_json else scanner.format_scan(report))
             return 0
     except ValueError as exc:
         print(f'Error: {exc}', file=sys.stderr)

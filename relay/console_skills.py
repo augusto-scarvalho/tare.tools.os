@@ -561,13 +561,42 @@ class SkillsPanel(WorkbenchPanel):
         try:
             if self.view_mode == 'bindings':
                 body = managed.format_bindings()
-                message = 'Per-runtime bindings for tare managed skills. Click View to return to content.'
+                message = 'Per-runtime bindings for tare managed skills. Click View to inspect security audit or return to content.'
                 valid = True
                 if kind == 'managed':
                     view = managed.effective_view(self.current['skill_id'], project=self.root)
                     has_update = bool(view['upstream_update'].get('available')) or bool(
                         (view.get('origin_drift') or {}).get('available')
                     )
+            elif self.view_mode == 'audit':
+                from . import skill_scanner as scanner
+                if kind == 'managed':
+                    view = managed.effective_view(self.current['skill_id'], project=self.root)
+                    has_update = bool(view['upstream_update'].get('available')) or bool(
+                        (view.get('origin_drift') or {}).get('available')
+                    )
+                    report = scanner.scan_managed(self.current['skill_id'], project=self.root)
+                elif kind == 'snapshot':
+                    report = scanner.scan_snapshot(self.current['bundle_id'], self.current['snapshot_id'])
+                elif kind == 'vendor':
+                    report = scanner.scan_directory(
+                        Path(self.current['capture_root']),
+                        label=f"{'+'.join(self.current['vendors'])}:{self.current['slug']}",
+                    )
+                elif kind == 'project':
+                    report = scanner.scan_project_skill(self.root, self.current['path'], self.current['sha256'])
+                else:
+                    report = None
+                if report is not None:
+                    body = scanner.format_scan(report)
+                    message = (
+                        f"Security audit (evidence only): {scanner.summary_badge(report)}. "
+                        'Authority and policy still govern every effect. Click View to return to content.'
+                    )
+                else:
+                    body = 'Select a project, managed, snapshot, or vendor skill to inspect its static security audit.'
+                    message = 'Static security audit applies to skill entries (evidence only). Click View to return to content.'
+                valid = True
             elif kind == 'project':
                 text = preview_skill(self.root, self.current['path'], self.current['sha256'])
                 body = (
@@ -619,18 +648,29 @@ class SkillsPanel(WorkbenchPanel):
                 )
                 valid = True
             elif kind == 'vendor':
+                from . import skill_scanner as scanner
                 body = vendor_cat.preview_vendor_item(self.current)
+                try:
+                    v_scan = scanner.scan_directory(
+                        Path(self.current['capture_root']),
+                        label=f"{'+'.join(self.current['vendors'])}:{self.current['slug']}",
+                    )
+                    badge = scanner.summary_badge(v_scan)
+                    body = f"Static security scan (evidence only): {badge}\n\n{body}"
+                    scan_warn = f" Security scan: {badge} (click View for audit)." if v_scan['summary']['risk'] in ('high', 'review') else ''
+                except (OSError, ValueError):
+                    scan_warn = ''
                 cls_tag = self.current['classification']
                 if self.current['sync_status'] == 'vendor_changed':
-                    message = f"Vendor origin changed for managed skill {self.current['managed_skill_id']}; select the managed row and click Update."
+                    message = f"Vendor origin changed for managed skill {self.current['managed_skill_id']}; select the managed row and click Update.{scan_warn}"
                 elif self.current['sync_status'] == 'in_sync':
-                    message = f"Already managed as {self.current['managed_skill_id']} (in sync with vendor origin)."
+                    message = f"Already managed as {self.current['managed_skill_id']} (in sync with vendor origin).{scan_warn}"
                 elif cls_tag == 'needs_sanitization':
-                    message = 'Classified as needs_sanitization (oversized or foreign harness cues). Review before importing.'
+                    message = f'Classified as needs_sanitization (oversized or foreign harness cues). Review before importing.{scan_warn}'
                 elif cls_tag in vendor_cat.HIDDEN_CLASSES:
-                    message = f'Auto-hidden ({cls_tag}): vendor-specific or blocked external API; native CLI skill loading stays off.'
+                    message = f'Auto-hidden ({cls_tag}): vendor-specific or blocked external API; native CLI skill loading stays off.{scan_warn}'
                 else:
-                    message = f"Inert vendor skill ({cls_tag}). Click Import to capture and manage with suggested roles."
+                    message = f"Inert vendor skill ({cls_tag}). Click Import to capture and manage with suggested roles.{scan_warn}"
                 valid = True
             elif kind == 'auto_skills_toggle':
                 fp = managed.catalog_index_fingerprint(project=self.root)
@@ -820,7 +860,7 @@ class SkillsPanel(WorkbenchPanel):
                     )
                     self._run_remote_check()
             elif bid == 'skills-view':
-                order = ('content', 'diff', 'bindings')
+                order = ('content', 'diff', 'bindings', 'audit')
                 self.view_mode = order[(order.index(self.view_mode) + 1) % len(order)]
                 if self.rows:
                     idx = next((i for i, r in enumerate(self.rows) if self.current and r['id'] == self.current['id']), 0)
