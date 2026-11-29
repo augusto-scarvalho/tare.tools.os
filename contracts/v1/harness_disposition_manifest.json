@@ -2181,8 +2181,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 87472,
-      "sha256": "7684cf3d635c732cce10b31cac02b24edc64e25e27e50367ce4477565ff7cd41"
+      "size_bytes": 87944,
+      "sha256": "3f45ddb4eb32ad8a1183a4e3d0f56caa33c69d330015cdc59036400df5e2e8ab"
     },
     {
       "name": "confined_actions.py",
