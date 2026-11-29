@@ -113,10 +113,10 @@ def inventory(root, control_root):
 def result_summary(result):
     if result is None:
         return None
-    return {k: result[k] for k in ('invocation_id', 'run_id', 'status', 'reason', 'error', 'stage', 'work_id', 'work_ids',
+    return {k: result[k] for k in ('invocation_id', 'run_id', 'status', 'state', 'reason', 'error', 'stage', 'work_id', 'work_ids',
         'session', 'plan_dir', 'graph_path', 'train_id', 'candidate_commit', 'duration_ms', 'model_calls', 'tokens',
         'batch', 'directory', 'sequence', 'completed', 'total', 'active_work', 'revision', 'invalidated', 'replacements', 'operational_control',
-        'execution', 'unschedulable') if k in result}
+        'execution', 'unschedulable', 'repo', 'number', 'url') if k in result}
 
 
 def guidance(value):

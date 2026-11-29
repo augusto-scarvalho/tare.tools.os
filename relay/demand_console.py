@@ -198,6 +198,7 @@ class DemandConsole:
             'sequence_revision_reason': 'sequence-revision-reason', 'sequence_revision_works': 'sequence-revision-works',
             'batch': 'batch', 'workers': 'workers',
             'research': 'research', 'synthesis': 'synthesis', 'synthesis_sha256': 'synthesis-sha256',
+            'ship': 'ship', 'ship_repo': 'ship-repo', 'ship_pr': 'ship-pr',
             'plan_reviewer_profile': 'plan-reviewer-profile'}
         selects = {'mode': 'mode', 'deployment': 'model', 'role': 'session-role', 'session': 'session',
                    'source_ref': 'source-ref', 'auditor': 'auditor', 'plan_reviewer': 'plan-reviewer',
@@ -212,7 +213,7 @@ class DemandConsole:
                 except Exception:
                     widget.set_options([(value+' (saved)', value)])
                     widget.value = value
-            for key in ('unlimited', 'refresh', 'retry_plan', 'retry_audit', 'auto_planner', 'auto_execution', 'guide_next', 'streaming', 'terminal', 'local_models', 'specgraph_context'):
+            for key in ('unlimited', 'refresh', 'retry_plan', 'retry_audit', 'auto_planner', 'auto_execution', 'guide_next', 'streaming', 'terminal', 'local_models', 'specgraph_context', 'ship_wait'):
                 self.query_one('#'+key.replace('_', '-'), Checkbox).value = getattr(selected, key)
             for key, name in {'prompt': 'prompt', 'urls': 'research-urls', 'synthesis_inputs': 'synthesis-inputs',
                               'intake_criteria': 'intake-criteria', 'intake_argv': 'intake-argv',

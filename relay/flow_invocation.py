@@ -6,8 +6,8 @@ from compute_plane.native_journal import custody_lock, regular, save_json
 from . import relay_mesh
 from .native_agent import read_json
 
-FIELDS = {'parallel': 'batch', 'research': 'research', 'sequence': 'sequence', 'synthesis': 'synthesis'}
-RESULT_FIELDS = {**FIELDS, 'research': 'directory', 'synthesis': 'directory'}
+FIELDS = {'parallel': 'batch', 'research': 'research', 'sequence': 'sequence', 'synthesis': 'synthesis', 'ship': 'ship'}
+RESULT_FIELDS = {**FIELDS, 'research': 'directory', 'synthesis': 'directory', 'ship': 'directory'}
 
 
 def receipt_path(directory, identity):

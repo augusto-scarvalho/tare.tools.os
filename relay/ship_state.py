@@ -1,0 +1,730 @@
+"""Per-pull-request Ship state (`ships.json`), `tare ship` CLI, and `/ship` flow custody (SPEC-OS-SHIP-001 AC-11/12/20).
+
+State lives in `ships.json` beside `alerts.json` under the same writer lock (`ci_watch.update`).
+Restarting a process resumes a pull request from its recorded state without opening, pushing, or
+rerunning twice. No model calls or Work execution happen in Phase 1.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+
+SHIP_STATE_SCHEMA = 'tare.tools/ship-state/1'
+SHIP_FLOW_SCHEMA = 'tare.tools/ship-flow/1'
+SHIP_FLOW_FILE = 'ship-flow.json'
+SHIPS_FILE = 'ships.json'
+
+STATES = frozenset({
+    'PREFLIGHT_REFUSED',
+    'OPENED',
+    'WAITING',
+    'RED',
+    'FIXING',
+    'MERGED',
+    'GONE',
+    'GIVEN_UP',
+})
+WAITING_SUBSTATES = frozenset({'queued', 'running', 'behind', 'review', 'approval'})
+TERMINAL_STATES = frozenset({'MERGED', 'GONE', 'GIVEN_UP', 'PREFLIGHT_REFUSED'})
+NON_BLOCKING_STATES = frozenset({'WAITING', 'FIXING'})
+DECISION_STATES = frozenset({'RED', 'GIVEN_UP', 'PREFLIGHT_REFUSED'})
+
+_RECEIPT_RE = re.compile(r'^(\d+)-(\d+)\.json$')
+
+
+def _ci_watch():
+    """Load sibling ci_watch whether imported as `relay.ship_state` or loaded standalone by detached ci_watch."""
+    if __package__:
+        from . import ci_watch
+        return ci_watch
+    if 'relay.ci_watch' in sys.modules:
+        return sys.modules['relay.ci_watch']
+    if 'ci_watch' in sys.modules:
+        return sys.modules['ci_watch']
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('ci_watch', Path(__file__).with_name('ci_watch.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _ship_config():
+    if __package__:
+        from . import ship_config
+        return ship_config
+    if 'relay.ship_config' in sys.modules:
+        return sys.modules['relay.ship_config']
+    if 'ship_config' in sys.modules:
+        return sys.modules['ship_config']
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('ship_config', Path(__file__).with_name('ship_config.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def flow_root():
+    from .native_installation import storage_root
+    return storage_root() / 'ship-flows'
+
+
+def ship_key(repo, number=None, *, repo_dir=None, branch=None):
+    """Canonical key in `ships.json`."""
+    if number is not None:
+        return f'{repo or repo_dir}#{int(number)}'
+    return f'preflight|{repo or repo_dir}|{branch or "HEAD"}'
+
+
+def read_ships():
+    data = _ci_watch().read(SHIPS_FILE)
+    return data if isinstance(data, dict) else {}
+
+
+def list_ships():
+    """Return tracked `(key, record)` pairs: active states first, then terminal, newest `updated_at` first."""
+    items = [(k, v) for k, v in read_ships().items() if isinstance(v, dict)]
+    items.sort(key=lambda item: (item[1].get('state') in TERMINAL_STATES, -(item[1].get('updated_at') or 0), item[0]))
+    return items
+
+
+def find_ship(*, repo=None, number=None, branch=None, repo_dir=None, active_only=False):
+    """Look up a tracked Ship record by `(repo, number)` or `(repo/repo_dir, branch)`."""
+    ships = read_ships()
+    if number is not None and (repo or repo_dir):
+        key = ship_key(repo, number, repo_dir=repo_dir)
+        rec = ships.get(key)
+        if isinstance(rec, dict) and (not active_only or rec.get('state') not in TERMINAL_STATES):
+            return key, rec
+    resolved_dir = str(Path(repo_dir).resolve()) if repo_dir else None
+    candidates = []
+    for key, rec in ships.items():
+        if not isinstance(rec, dict):
+            continue
+        if active_only and rec.get('state') in TERMINAL_STATES:
+            continue
+        if number is not None:
+            if rec.get('number') != int(number):
+                continue
+            if repo and rec.get('repo') and rec['repo'].casefold() != repo.casefold():
+                continue
+            candidates.append((key, rec))
+        elif branch:
+            if rec.get('branch') != branch or rec.get('number') is None:
+                continue
+            repo_match = bool(repo and rec.get('repo') and rec['repo'].casefold() == repo.casefold())
+            dir_match = bool(resolved_dir and rec.get('repo_dir')
+                             and str(Path(rec['repo_dir']).resolve()) == resolved_dir)
+            if repo_match or dir_match:
+                candidates.append((key, rec))
+    if not candidates:
+        return None, None
+    candidates.sort(key=lambda item: (item[1].get('state') in TERMINAL_STATES, -(item[1].get('updated_at') or 0)))
+    return candidates[0]
+
+
+def recorded_receipt_attempts(record):
+    """Extract settled `(run_id, attempt)` tuples from a Ship record's `receipts` list."""
+    out = set()
+    if not isinstance(record, dict):
+        return out
+    for name in record.get('receipts') or ():
+        match = _RECEIPT_RE.match(Path(str(name)).name)
+        if match:
+            out.add((int(match.group(1)), int(match.group(2))))
+    return out
+
+
+def record_ship(key, updates):
+    """Atomically upsert one Ship record in `ships.json` under the alerts folder lock (AC-11)."""
+    state = updates.get('state')
+    if state is not None and state not in STATES:
+        raise ValueError(f'Invalid Ship state: {state!r}')
+    substate = updates.get('substate')
+    if substate is not None and substate not in WAITING_SUBSTATES:
+        raise ValueError(f'Invalid Ship waiting substate: {substate!r}')
+
+    saved = {}
+
+    def mutate(ships):
+        existing = dict(ships.get(key) or {})
+        receipts = list(existing.get('receipts') or [])
+        for name in updates.get('receipts') or ():
+            leaf = Path(str(name)).name
+            if leaf and leaf not in receipts:
+                receipts.append(leaf)
+        merged = {
+            'schema': SHIP_STATE_SCHEMA,
+            'repo': existing.get('repo'),
+            'number': existing.get('number'),
+            'branch': existing.get('branch'),
+            'base': existing.get('base'),
+            'owned': existing.get('owned', True),
+            'state': existing.get('state', 'OPENED'),
+            'substate': existing.get('substate'),
+            'class': existing.get('class'),
+            'round': existing.get('round', 0),
+            'rounds': existing.get('rounds', 3),
+            'rerun_mode': existing.get('rerun_mode'),
+            'decided_by': existing.get('decided_by'),
+            'receipts': receipts,
+            'url': existing.get('url', ''),
+            'title': existing.get('title', ''),
+            'reason': existing.get('reason', ''),
+            'repo_dir': existing.get('repo_dir', ''),
+            'session': existing.get('session'),
+            'invocation_id': existing.get('invocation_id'),
+            'updated_at': int(time.time()),
+        }
+        for field, val in updates.items():
+            if field == 'receipts':
+                continue
+            if val is not None or field in {'substate', 'class', 'reason', 'decided_by', 'rerun_mode'}:
+                merged[field] = val
+        merged['receipts'] = receipts
+        merged['updated_at'] = int(time.time())
+        ships[key] = merged
+        saved['record'] = merged
+
+    _ci_watch().update(mutate, SHIPS_FILE)
+    return saved['record']
+
+
+def mark_terminal(key, state, *, reason='', repo=None, number=None, branch=None, repo_dir=None, beat_name=None):
+    """Transition a Ship record to a terminal state and remove its shepherd beat and alerts (AC-05/11)."""
+    if state not in TERMINAL_STATES:
+        raise ValueError(f'Not a terminal Ship state: {state!r}')
+    cw = _ci_watch()
+    existing = read_ships().get(key) or {}
+    rec_repo = repo or existing.get('repo')
+    rec_number = number if number is not None else existing.get('number')
+    rec_branch = branch or existing.get('branch')
+    rec_dir = str(repo_dir or existing.get('repo_dir') or '')
+    record = record_ship(key, {
+        'repo': rec_repo,
+        'number': rec_number,
+        'branch': rec_branch,
+        'repo_dir': rec_dir,
+        'state': state,
+        'substate': None,
+        'reason': reason,
+    })
+    if rec_number is not None:
+        beat = beat_name or f'{rec_dir}#{rec_number}'
+        cw.retire(beat, rec_dir, rec_number, rec_repo, rec_branch)
+    return record
+
+
+def waiting_substate(view, runs=None):
+    """Map GitHub PR view and head workflow runs to a SPEC-OS-SHIP-001 WAITING substate."""
+    merge_state = (view or {}).get('mergeStateStatus') or ''
+    review = (view or {}).get('reviewDecision') or ''
+    if merge_state == 'BEHIND':
+        return 'behind'
+    if review in ('REVIEW_REQUIRED', 'CHANGES_REQUESTED'):
+        return 'review'
+    if not (view or {}).get('autoMergeRequest') and merge_state == 'BLOCKED':
+        return 'approval'
+    statuses = [r.get('status') for r in (runs or []) if isinstance(r, dict)]
+    if any(s in ('in_progress', 'pending') for s in statuses):
+        return 'running'
+    if any(s in ('queued', 'waiting', 'requested') for s in statuses):
+        return 'queued'
+    if merge_state == 'BLOCKED':
+        return 'approval'
+    return 'running'
+
+
+def _rerun_default(repo_dir):
+    if not repo_dir or not Path(repo_dir).is_dir():
+        return None
+    try:
+        cfg = _ship_config().load(repo_dir)
+    except ValueError:
+        return None
+    return cfg.get('rerun', {}).get('default')
+
+
+def _head_matches_remote(repo_dir, branch):
+    """True when local HEAD equals origin/<branch> (so resuming does not need another push)."""
+    cw = _ci_watch()
+    try:
+        local_head = cw.git_in(repo_dir, 'rev-parse', 'HEAD')
+        remote_head = cw.git_in(repo_dir, 'rev-parse', f'refs/remotes/origin/{branch}')
+        return bool(local_head and local_head == remote_head)
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _ensure_shepherd(repo_dir, number, repo, branch, base, private, session, *, start_detached=True):
+    """Claim a shepherd beat if none is live (AC-07); launch detached shepherd when requested."""
+    cw = _ci_watch()
+    name = f'{repo_dir or repo}#{number}'
+    need_shepherd = []
+
+    def claim(beats):
+        if cw.live_shepherd(beats, repo_dir, number, repo) is not None:
+            need_shepherd.append(False)
+            return
+        beats[name] = {
+            'repo_dir': str(repo_dir),
+            'number': number,
+            'repo': repo,
+            'branch': branch,
+            'base': base,
+            'private': private,
+            'session': session,
+            'at': time.time(),
+        }
+        need_shepherd.append(True)
+
+    cw.update(claim, 'shepherds.json')
+    if need_shepherd[0] and start_detached:
+        try:
+            cw.detached('shepherd', repo_dir or '.', number, session=session)
+        except BaseException:
+            cw.update(lambda beats: beats.pop(name, None), 'shepherds.json')
+            raise
+    return need_shepherd[0]
+
+
+def _clear_preflight_refusals(repo, repo_dir, branch):
+    """Remove obsolete PREFLIGHT_REFUSED records for this branch once a PR ships or resumes cleanly."""
+    if not branch:
+        return
+    resolved_dir = str(Path(repo_dir).resolve()) if repo_dir else ''
+
+    def prune_refused(ships):
+        for k in [key for key, rec in ships.items()
+                  if isinstance(rec, dict) and rec.get('state') == 'PREFLIGHT_REFUSED'
+                  and rec.get('branch') == branch
+                  and ((repo and rec.get('repo') and rec['repo'].casefold() == repo.casefold())
+                       or (resolved_dir and rec.get('repo_dir')
+                           and str(Path(rec['repo_dir']).resolve()) == resolved_dir))]:
+            ships.pop(k, None)
+
+    _ci_watch().update(prune_refused, SHIPS_FILE)
+
+
+def _wait_for_terminal(key, repo_dir, number, repo, *, run_shepherd_inline, session, every, limit, sleep):
+    """Wait until the PR reaches a terminal state (`MERGED`, `GONE`, `GIVEN_UP`, `PREFLIGHT_REFUSED`)."""
+    cw = _ci_watch()
+    if run_shepherd_inline:
+        final = cw.shepherd(repo_dir, number, session=session, every=every, limit=limit, sleep=sleep,
+                            repo=repo, stop_without_auto_merge=False)
+        rec = read_ships().get(key) or {}
+        if rec.get('state') in TERMINAL_STATES:
+            return rec
+        mapped = 'MERGED' if final == 'MERGED' else 'GONE' if final in ('GONE', 'CLOSED') else rec.get('state') or 'WAITING'
+        if mapped in TERMINAL_STATES:
+            return mark_terminal(key, mapped, repo=repo, number=number, repo_dir=repo_dir)
+        return record_ship(key, {'state': mapped})
+    started = time.monotonic()
+    while limit is None or time.monotonic() - started < limit:
+        rec = read_ships().get(key) or {}
+        if rec.get('state') in TERMINAL_STATES:
+            return rec
+        beats = cw.read('shepherds.json')
+        if cw.live_shepherd(beats, repo_dir, number, repo) is None:
+            # The other shepherd exited or died before recording terminal: finish inline cleanly.
+            return _wait_for_terminal(key, repo_dir, number, repo, run_shepherd_inline=True,
+                                      session=session, every=every, limit=limit, sleep=sleep)
+        sleep(every)
+    return read_ships().get(key) or {'state': 'WAITING'}
+
+
+def ship_branch(repo_dir, *, repo=None, pr_number=None, wait=False, body=None,
+                invocation_id=None, session=None, every=60, limit=None, sleep=time.sleep):
+    """Push, open, or adopt a pull request, persist state in `ships.json`, and follow it (AC-11)."""
+    cw = _ci_watch()
+    repo_dir = Path(repo_dir).resolve()
+    if session is None:
+        session = os.environ.get('CLAUDE_CODE_SESSION_ID')
+    rerun_mode = _rerun_default(repo_dir)
+
+    if pr_number is not None:
+        if not isinstance(pr_number, int) or pr_number <= 0:
+            raise ValueError('Pull request number must be a positive integer.')
+        resolved_repo = cw.repo_name(repo) if repo is not None else cw.remote_repo(repo_dir)
+        if repo is not None and not resolved_repo:
+            raise ValueError(f'Invalid repository name: {repo}')
+        if not resolved_repo:
+            info = json.loads(cw.gh(['repo', 'view', '--json', 'nameWithOwner'], repo_dir))
+            resolved_repo = info['nameWithOwner']
+        try:
+            view = json.loads(cw.gh(
+                ['pr', 'view', str(pr_number), '-R', resolved_repo, '--json',
+                 'number,url,state,mergeStateStatus,reviewDecision,autoMergeRequest,headRefName,headRefOid,baseRefName,title'],
+                repo_dir,
+            ))
+        except subprocess.CalledProcessError as exc:
+            if cw.gone(exc):
+                key = ship_key(resolved_repo, pr_number)
+                rec = mark_terminal(key, 'GONE', reason='Pull request not found',
+                                    repo=resolved_repo, number=pr_number, repo_dir=repo_dir)
+                return {**rec, 'status': rec['state'], 'ship_key': key, 'resumed': False}
+            raise
+        key = ship_key(resolved_repo, pr_number)
+        branch = view.get('headRefName') or ''
+        base = view.get('baseRefName') or 'main'
+        url = view.get('url') or ''
+        title = view.get('title') or ''
+        existing = read_ships().get(key)
+        if view.get('state') == 'MERGED':
+            rec = mark_terminal(key, 'MERGED', repo=resolved_repo, number=pr_number,
+                                branch=branch, repo_dir=repo_dir)
+            return {**rec, 'status': 'MERGED', 'ship_key': key, 'resumed': bool(existing)}
+        if view.get('state') != 'OPEN':
+            rec = mark_terminal(key, 'GONE', reason=f"Pull request state is {view.get('state')}",
+                                repo=resolved_repo, number=pr_number, branch=branch, repo_dir=repo_dir)
+            return {**rec, 'status': 'GONE', 'ship_key': key, 'resumed': bool(existing)}
+        sub = waiting_substate(view)
+        # Only bind the local checkout directory when its origin matches the adopted repository;
+        # otherwise track read-only so catch_up() can never push to an unrelated origin.
+        local_origin = cw.remote_repo(repo_dir)
+        matched_dir = str(repo_dir) if (local_origin and local_origin.casefold() == resolved_repo.casefold()) else ''
+        rec = record_ship(key, {
+            'repo': resolved_repo,
+            'number': pr_number,
+            'branch': branch,
+            'base': base,
+            'owned': existing.get('owned', False) if existing else False,
+            'state': 'WAITING',
+            'substate': sub,
+            'rerun_mode': rerun_mode or (existing.get('rerun_mode') if existing else None),
+            'url': url,
+            'title': title,
+            'repo_dir': matched_dir,
+            'session': session or (existing.get('session') if existing else None),
+            'invocation_id': invocation_id or (existing.get('invocation_id') if existing else None),
+        })
+        claimed = _ensure_shepherd(matched_dir, pr_number, resolved_repo, branch, base, None,
+                                   rec.get('session'), start_detached=not wait)
+        if wait:
+            rec = _wait_for_terminal(key, matched_dir, pr_number, resolved_repo,
+                                     run_shepherd_inline=claimed, session=rec.get('session'),
+                                     every=every, limit=limit, sleep=sleep)
+        return {**rec, 'status': rec['state'], 'ship_key': key, 'resumed': bool(existing),
+                'shepherd': 'started' if claimed else 'attached'}
+
+    # Shipping current branch: check ships.json first so a restarted process resumes without re-pushing (AC-11).
+    branch = cw.git_in(repo_dir, 'rev-parse', '--abbrev-ref', 'HEAD')
+    if branch == 'HEAD':
+        raise ValueError('Work on a branch: detached HEAD cannot open a pull request.')
+    hint_repo = cw.repo_name(repo) if repo is not None else cw.remote_repo(repo_dir)
+    if repo is not None and not hint_repo:
+        raise ValueError(f'Invalid repository name: {repo}')
+    existing_key, existing = find_ship(repo=hint_repo, branch=branch, repo_dir=repo_dir, active_only=True)
+    if existing and existing.get('number') and _head_matches_remote(repo_dir, branch):
+        rec_repo = existing.get('repo') or hint_repo
+        rec_num = int(existing['number'])
+        try:
+            view = json.loads(cw.gh(
+                ['pr', 'view', str(rec_num), '-R', rec_repo, '--json',
+                 'number,url,state,mergeStateStatus,reviewDecision,autoMergeRequest,headRefName,headRefOid,baseRefName,title'],
+                repo_dir,
+            ))
+        except subprocess.CalledProcessError as exc:
+            if cw.gone(exc):
+                mark_terminal(existing_key, 'GONE', reason='Pull request not found',
+                              repo=rec_repo, number=rec_num, branch=branch, repo_dir=repo_dir)
+                view = None
+            else:
+                raise
+        if view and view.get('state') == 'MERGED':
+            rec = mark_terminal(existing_key, 'MERGED', repo=rec_repo, number=rec_num,
+                                branch=branch, repo_dir=repo_dir)
+            return {**rec, 'status': 'MERGED', 'ship_key': existing_key, 'resumed': True, 'shepherd': 'done'}
+        if view and view.get('state') == 'OPEN':
+            sub = waiting_substate(view)
+            _clear_preflight_refusals(rec_repo, repo_dir, branch)
+            # Keep RED/FIXING if already flagged, else refresh WAITING substate.
+            next_state = existing.get('state') if existing.get('state') in ('RED', 'FIXING') else 'WAITING'
+            rec = record_ship(existing_key, {
+                'repo': rec_repo,
+                'number': rec_num,
+                'branch': branch,
+                'base': view.get('baseRefName') or existing.get('base') or 'main',
+                'state': next_state,
+                'substate': None if next_state in ('RED', 'FIXING') else sub,
+                'url': view.get('url') or existing.get('url', ''),
+                'title': view.get('title') or existing.get('title', ''),
+                'repo_dir': str(repo_dir),
+                'session': session or existing.get('session'),
+                'invocation_id': invocation_id or existing.get('invocation_id'),
+            })
+            claimed = _ensure_shepherd(repo_dir, rec_num, rec_repo, branch, rec['base'], None,
+                                       rec.get('session'), start_detached=not wait)
+            if wait:
+                rec = _wait_for_terminal(existing_key, repo_dir, rec_num, rec_repo,
+                                         run_shepherd_inline=claimed, session=rec.get('session'),
+                                         every=every, limit=limit, sleep=sleep)
+            return {**rec, 'status': rec['state'], 'ship_key': existing_key, 'resumed': True,
+                    'shepherd': 'started' if claimed else 'attached'}
+
+    # Fresh ship (or new local commits pushed to an existing branch): run full preflight + push + PR via ci_watch.
+    try:
+        pr_res = cw.pull_request(repo_dir, body=body, repo=repo, start_shepherd=not wait)
+    except ValueError as exc:
+        msg = str(exc)
+        if msg.startswith('Preflight refused'):
+            key = ship_key(hint_repo, None, repo_dir=repo_dir, branch=branch)
+            rec = record_ship(key, {
+                'repo': hint_repo,
+                'number': None,
+                'branch': branch,
+                'owned': True,
+                'state': 'PREFLIGHT_REFUSED',
+                'substate': None,
+                'reason': msg,
+                'repo_dir': str(repo_dir),
+                'session': session,
+                'invocation_id': invocation_id,
+            })
+            return {**rec, 'status': 'PREFLIGHT_REFUSED', 'ship_key': key, 'resumed': False}
+        raise
+
+    resolved_repo = pr_res.get('repo') or hint_repo
+    number = int(pr_res['number'])
+    key = ship_key(resolved_repo, number, repo_dir=repo_dir)
+    pr_state = pr_res.get('state') or ''
+    sub = 'approval' if pr_state in (
+        'UNPROTECTED_AWAITING_INTEGRATION', 'PROTECTION_UNCONFIRMED', 'AUTO_MERGE_DISABLED_AWAITING_INTEGRATION',
+    ) else ('behind' if pr_state == 'BEHIND' else 'running')
+    _clear_preflight_refusals(resolved_repo, repo_dir, branch)
+    rec = record_ship(key, {
+        'repo': resolved_repo,
+        'number': number,
+        'branch': branch,
+        'base': pr_res.get('base') or 'main',
+        'owned': True,
+        'state': 'OPENED' if not wait else 'WAITING',
+        'substate': sub,
+        'rerun_mode': rerun_mode,
+        'url': pr_res.get('url', ''),
+        'reason': pr_state if sub == 'approval' else '',
+        'repo_dir': str(repo_dir),
+        'session': session,
+        'invocation_id': invocation_id,
+    })
+    if wait:
+        claimed = pr_res.get('shepherd') == 'started' or sub == 'approval'
+        rec = _wait_for_terminal(key, repo_dir, number, resolved_repo,
+                                 run_shepherd_inline=claimed, session=session,
+                                 every=every, limit=limit, sleep=sleep)
+    return {
+        **rec,
+        'status': rec['state'],
+        'ship_key': key,
+        'resumed': False,
+        'preflight': pr_res.get('preflight'),
+        'sandbox_probe': pr_res.get('sandbox_probe'),
+        'shepherd': pr_res.get('shepherd'),
+    }
+
+
+def inspect_flow(directory):
+    """Read one saved `/ship` flow custody directory and merge live `ships.json` status."""
+    from .native_agent import read_json
+    path = Path(directory).resolve()
+    state = read_json(path / SHIP_FLOW_FILE, 1024 * 1024)
+    if state.get('schema') != SHIP_FLOW_SCHEMA:
+        raise ValueError('Unsupported ship flow schema.')
+    key = state.get('ship_key')
+    live = read_ships().get(key) if key else None
+    if isinstance(live, dict):
+        return {**state, 'live': live, 'state': live.get('state', state.get('state')),
+                'status': live.get('state', state.get('status')),
+                'substate': live.get('substate'), 'class': live.get('class'),
+                'receipts': live.get('receipts') or [], 'reason': live.get('reason') or state.get('reason', '')}
+    return state
+
+
+def run_flow(directory, root, *, repo=None, pr_number=None, wait=False, body=None,
+             resume=False, invocation_id=None, session=None):
+    """Execute or resume a TUI `/ship` flow carrying `invocation_id` through `flow_invocation.record` (AC-20)."""
+    from compute_plane.native_journal import regular, save_json
+    from . import flow_invocation
+    from .native_agent import read_json
+
+    directory = regular(Path(directory)).resolve()
+    root = Path(root).resolve()
+    if directory.is_relative_to(root):
+        raise ValueError('Ship flow custody must be outside the project.')
+
+    if resume:
+        saved = read_json(directory / SHIP_FLOW_FILE, 1024 * 1024)
+        if saved.get('schema') != SHIP_FLOW_SCHEMA or Path(saved['root']).resolve() != root:
+            raise ValueError('Saved ship flow does not match this project.')
+        repo = repo or saved.get('repo') or None
+        pr_number = pr_number if pr_number is not None else (saved.get('number') or saved.get('pr'))
+        wait = wait or bool(saved.get('wait'))
+        body = body or saved.get('body') or None
+    else:
+        directory.mkdir(parents=True, exist_ok=True)
+        save_json(directory / SHIP_FLOW_FILE, {
+            'schema': SHIP_FLOW_SCHEMA,
+            'directory': str(directory),
+            'root': str(root),
+            'repo': repo or '',
+            'pr': pr_number,
+            'wait': bool(wait),
+            'body': body or '',
+            'status': 'RUNNING',
+            'state': 'RUNNING',
+        })
+
+    def action():
+        outcome = ship_branch(root, repo=repo, pr_number=pr_number, wait=wait, body=body,
+                              invocation_id=invocation_id, session=session)
+        final_state = outcome.get('state') or outcome.get('status') or 'OPENED'
+        payload = {
+            'schema': SHIP_FLOW_SCHEMA,
+            'directory': str(directory),
+            'root': str(root),
+            'repo': outcome.get('repo') or repo or '',
+            'pr': pr_number,
+            'number': outcome.get('number'),
+            'branch': outcome.get('branch') or '',
+            'url': outcome.get('url') or '',
+            'wait': bool(wait),
+            'body': body or '',
+            'ship_key': outcome.get('ship_key'),
+            'status': final_state,
+            'state': final_state,
+            'substate': outcome.get('substate'),
+            'class': outcome.get('class'),
+            'reason': outcome.get('reason') or '',
+            'resumed': bool(outcome.get('resumed')),
+            'receipts': list(outcome.get('receipts') or []),
+        }
+        save_json(directory / SHIP_FLOW_FILE, payload)
+        return payload
+
+    return flow_invocation.record(directory, invocation_id, 'ship', SHIP_FLOW_FILE, action)
+
+
+def render(result):
+    """Human-readable summary of a Ship result or flow view."""
+    if not isinstance(result, dict):
+        return str(result)
+    state = result.get('state') or result.get('status') or 'UNKNOWN'
+    sub = result.get('substate')
+    triage_cls = result.get('class')
+    tag = f'{state} ({sub})' if sub else (f'{state} ({triage_cls})' if triage_cls else state)
+    subject = f"{result.get('repo') or '(repo)'}#{result['number']}" if result.get('number') else (
+        f"{result.get('repo') or result.get('root') or '(repo)'} ({result.get('branch') or 'HEAD'})"
+    )
+    lines = [f'Ship {tag}: {subject}']
+    if result.get('url'):
+        lines.append(f"URL: {result['url']}")
+    if result.get('reason'):
+        lines.append(f"Reason: {result['reason']}")
+    if result.get('receipts'):
+        lines.append('Receipts: ' + ', '.join(result['receipts']))
+    if result.get('invocation_id'):
+        lines.append(f"Invocation: {result['invocation_id']}")
+    return '\n'.join(lines)
+
+
+def format_status(records=None):
+    """One compact summary line per tracked Ship PR for `tare ship status`."""
+    rows = list_ships() if records is None else records
+    if not rows:
+        return 'Ship: no tracked pull requests.'
+    lines = []
+    for key, rec in rows:
+        state = rec.get('state', 'UNKNOWN')
+        detail = rec.get('substate') or rec.get('class') or ''
+        tag = f'{state}/{detail}' if detail else state
+        num = f"#{rec['number']}" if rec.get('number') is not None else '(no PR)'
+        repo = rec.get('repo') or rec.get('repo_dir') or key
+        branch = rec.get('branch') or ''
+        receipts = len(rec.get('receipts') or [])
+        line = f'- [{tag}] {repo} {num}' + (f' ({branch})' if branch else '')
+        if receipts:
+            line += f' · {receipts} receipt(s)'
+        if rec.get('url'):
+            line += f" · {rec['url']}"
+        if rec.get('reason'):
+            line += f" — {rec['reason']}"
+        lines.append(line)
+    return '\n'.join(lines)
+
+
+def _exit_code_for(state, *, wait):
+    if state == 'PREFLIGHT_REFUSED':
+        return 2
+    if wait:
+        return 0 if state == 'MERGED' else 1
+    return 0 if state in ('OPENED', 'WAITING', 'MERGED') else 1
+
+
+def main(argv=None):
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(errors='replace')
+    _ci_watch().forget_pushing_worktree()
+    argv = list(sys.argv[1:] if argv is None else argv)
+
+    if argv and argv[0] == 'status':
+        sp = argparse.ArgumentParser(prog='tare ship status', description='Every pull request Ship follows, with its state.')
+        sp.add_argument('--json', action='store_true', dest='as_json', help='emit JSON records')
+        sargs = sp.parse_args(argv[1:])
+        rows = list_ships()
+        if sargs.as_json:
+            print(json.dumps([{'key': k, **rec} for k, rec in rows], indent=2, ensure_ascii=False))
+        else:
+            print(format_status(rows))
+        return 0
+
+    parser = argparse.ArgumentParser(
+        prog='tare ship',
+        description='Push, open or adopt a pull request, persist state in ships.json, and follow it (SPEC-OS-SHIP-001).',
+    )
+    parser.add_argument('--repo-dir', type=Path, default=Path.cwd())
+    parser.add_argument('-R', '--repo', help='GitHub repository as OWNER/REPO (default: read from origin/GitHub)')
+    parser.add_argument('--pr', type=int, help='Adopt an existing pull request number without pushing')
+    parser.add_argument('--wait', action='store_true', help='Wait until MERGED, GONE, GIVEN_UP, or PREFLIGHT_REFUSED')
+    parser.add_argument('--body', help='Pull request description (default: commits)')
+    parser.add_argument('--ship', type=Path, help='Flow custody directory (used by TUI /ship flow)')
+    parser.add_argument('--resume', action='store_true', help='Resume a saved /ship flow custody directory')
+    parser.add_argument('--invocation-id', help='TUI flow invocation id (32 hex chars, AC-20)')
+    parser.add_argument('--format', choices=('text', 'json'), default='text')
+    args = parser.parse_args(argv)
+
+    try:
+        if args.ship is not None:
+            root = args.repo_dir.resolve()
+            if args.resume and not args.repo_dir:
+                root = Path.cwd().resolve()
+            result = run_flow(
+                args.ship, root, repo=args.repo, pr_number=args.pr, wait=args.wait,
+                body=args.body, resume=args.resume, invocation_id=args.invocation_id,
+            )
+        else:
+            result = ship_branch(
+                args.repo_dir.resolve(), repo=args.repo, pr_number=args.pr, wait=args.wait,
+                body=args.body, invocation_id=args.invocation_id,
+            )
+        if args.format == 'json':
+            print(json.dumps(result, ensure_ascii=False))
+        else:
+            print(render(result))
+        return _exit_code_for(result.get('state') or result.get('status'), wait=args.wait)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        detail = getattr(exc, 'stderr', '') or ''
+        message = f'{exc} {detail}'.strip()
+        if args.format == 'json':
+            print(json.dumps({'status': 'ERROR', 'state': 'ERROR', 'error': message,
+                              'invocation_id': args.invocation_id}, ensure_ascii=False))
+        else:
+            print(f'tare ship: {message}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

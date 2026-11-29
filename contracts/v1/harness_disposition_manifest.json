@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 442,
+  "total_modules": 444,
   "modules": [
     {
       "name": "acceptances.py",
@@ -2131,8 +2131,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 79502,
-      "sha256": "a4bf794dcb93973a406ea24bb7122bceeb2257d221ae6f96eb1f129bf736aa64"
+      "size_bytes": 85339,
+      "sha256": "00fce7ba75daf58f745462cdc6d2c76386656f1a1d436fb17530c5e7e0a63b19"
     },
     {
       "name": "cli_discovery.py",
@@ -2231,8 +2231,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "Native flows/TUI composition qualified in the post-Aider roadmap; provider and tactical loop owners remain Kernel and Runtime.",
-      "size_bytes": 43786,
-      "sha256": "23730bd1e9cc00ef9ac43396875be2dbf4c34133b839b8bcf8db8df1333cff07"
+      "size_bytes": 45975,
+      "sha256": "c29df16c258f3ec2e105d55516ef0b85fc2419c03e1c1c103d94cf74b5983f34"
     },
     {
       "name": "console_background.py",
@@ -2301,8 +2301,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns conversation and cross-flow navigation; execution and evidence owners stay unchanged.",
-      "size_bytes": 8556,
-      "sha256": "663160e499f14d3852156db137bf86edb321a8cb2f0307bbb949337af3bd9c09"
+      "size_bytes": 8590,
+      "sha256": "3bb27952e8af8b46e8c3f61d9857d26c36e472814174c647c62bc936d6d3ed0e"
     },
     {
       "name": "console_entry.py",
@@ -2311,8 +2311,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns experience and flow selection; native text inference and execution owners are reused.",
-      "size_bytes": 20192,
-      "sha256": "67ed3885dae7ee67d33db45159146a12d50d8fc8a0e3a5bec0cd55423dd62393"
+      "size_bytes": 20390,
+      "sha256": "c16c8d76db3b5218d65f5397a484405b95e94c68cf779ccd54398043c3a50ba3"
     },
     {
       "name": "console_fleet.py",
@@ -2391,8 +2391,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS presents existing conversation checkpoints; execution and recovery remain with their owners.",
-      "size_bytes": 31961,
-      "sha256": "f48eb97f524b70c58eeae4a17e7e49616fc1d6a6715fcff8a0abec96caedeaf6"
+      "size_bytes": 32067,
+      "sha256": "a8bbddb9e1fa40c07eb5f73b59a83c615aa670326e359f1840456bb0ee88bb25"
     },
     {
       "name": "console_output.py",
@@ -2451,8 +2451,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS links console requests to native session invocation receipts without dispatch or admission.",
-      "size_bytes": 5722,
-      "sha256": "99f96063faea20a84bc47c52f0b18e0c0614ba0eda0b5b58d91e245556584b18"
+      "size_bytes": 5730,
+      "sha256": "457f13c46575568071e1de55520d3807945bbcdfeb2c0be058065b651d74828f"
     },
     {
       "name": "console_resources.py",
@@ -2541,8 +2541,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator views and draft composition; Runtime retains execution authority.",
-      "size_bytes": 47443,
-      "sha256": "66bb66bdef2cb6add3e09b5f8427d0e6fe675a8422beeb729f7ec491de1d054f"
+      "size_bytes": 47907,
+      "sha256": "818688579a1c451f51a5cdf2d09257f0bb68740fe3a69d5e6b12f39af9ec4312"
     },
     {
       "name": "continuity_panel.py",
@@ -2731,8 +2731,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns conversation and cross-flow navigation; execution and evidence owners stay unchanged.",
-      "size_bytes": 42550,
-      "sha256": "f8f052f3bd37fea2c599426e1f8b370739da22d912d43494ae4dda2471d4a6f1"
+      "size_bytes": 42639,
+      "sha256": "566b7744f420717b17090201fe48c3edf15d118ded1c81aa4ee4bedcf36113f4"
     },
     {
       "name": "demand_outcome.py",
@@ -2891,8 +2891,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS preserves invocation identity and historical results; compound flow execution remains with existing owners.",
-      "size_bytes": 3964,
-      "sha256": "cae60b399f7044979e3a9d7376fdd89c4a9d02e8ccfcddb51449a38cf7454e17"
+      "size_bytes": 4001,
+      "sha256": "869070c6dfef21ead4cfae8ce8855ac36fccf72b2e47987ac87f868ee12ecaf5"
     },
     {
       "name": "flow_recovery.py",
@@ -3151,8 +3151,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "Native flows/TUI composition qualified in the post-Aider roadmap; provider and tactical loop owners remain Kernel and Runtime.",
-      "size_bytes": 194937,
-      "sha256": "35a5facb59b25d4092ba39d46f742f5b3262a7dd591655d261e6a904383d96bd"
+      "size_bytes": 196256,
+      "sha256": "4f33bf285ff5ce616a7c2ee97e33c2232b946ac5508bfc8f633d822d586c43b1"
     },
     {
       "name": "native_continuity.py",
@@ -3211,8 +3211,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 5858,
-      "sha256": "f42ff1dbdb1d19a7d8880f968c7d1d24e20bb5a4ab1339485945397a7825755c"
+      "size_bytes": 5868,
+      "sha256": "083fa22689edecf168b83fe923dd0601a2b8f353286a2991321d402a91111ed9"
     },
     {
       "name": "native_limits.py",
@@ -3915,6 +3915,16 @@
       "sha256": "26b9580abaa3aced64d3b7960c970940ca63be26aa81285a5e7c929b9df66100"
     },
     {
+      "name": "console_ship.py",
+      "path": "tare.tools.os/relay/console_ship.py",
+      "summary": "/ship TUI panel for inspecting tracked pull requests, untrusted CI triage receipts, and alerts (SPEC-OS-SHIP-001).",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns the terminal UI surface for Ship state inspection and explicit alert management.",
+      "size_bytes": 10491,
+      "sha256": "3fbff25e743121c7b9ddfa6fff3fc43211b523391d4fd581af582520ffe12c44"
+    },
+    {
       "name": "ship_config.py",
       "path": "tare.tools.os/relay/ship_config.py",
       "summary": "Optional validated .tare/ship.toml project configuration (SPEC-OS-SHIP-001 AC-10).",
@@ -3923,6 +3933,16 @@
       "rationale": "OS owns Ship preflight configuration, merge policy validation and CI triage integration.",
       "size_bytes": 7149,
       "sha256": "916131ddc7e4e577af0dcd91dc0ac07b6ecd79e09a78ed711b5c0ce673e9405a"
+    },
+    {
+      "name": "ship_state.py",
+      "path": "tare.tools.os/relay/ship_state.py",
+      "summary": "Per-pull-request Ship state (ships.json), tare ship CLI, and /ship flow invocation custody (SPEC-OS-SHIP-001 AC-11, AC-12, AC-20).",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns durable Ship state under the alerts lock, idempotent PR resume, CLI dispatch, and TUI flow recovery.",
+      "size_bytes": 32502,
+      "sha256": "882be907de260147d4ca5d565575b946066144a16f617e70bf10c08fc336a045"
     },
     {
       "name": "ship_triage.py",

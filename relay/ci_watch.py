@@ -299,14 +299,53 @@ def stop_hook(stdin):
         event = json.loads(stdin or '{}')
     except ValueError:
         event = {}
-    # Only the session that pushed is held: another agent on this machine has nothing to fix.
-    alerts = [a for a in open_alerts() if a.get('session') and a['session'] == event.get('session_id')]
-    if event.get('stop_hook_active') or not alerts:
+    session_id = event.get('session_id')
+    if event.get('stop_hook_active') or not session_id:
         return 0
+    # SPEC-OS-SHIP-001 AC-12: hold a session only for a decision Ship needs or GIVEN_UP, never for WAITING or FIXING.
+    ship_mod = _ship_state()
+    ships = read('ships.json')
+    non_blocking_prs = set()
+    non_blocking_branches = set()
+    blocking_ships = []
+    for key, rec in (ships.items() if isinstance(ships, dict) else ()):
+        if not isinstance(rec, dict) or rec.get('session') != session_id:
+            continue
+        state = rec.get('state')
+        if state in ship_mod.NON_BLOCKING_STATES:
+            if rec.get('repo') and rec.get('number') is not None:
+                non_blocking_prs.add((rec['repo'], int(rec['number'])))
+            if rec.get('repo') and rec.get('branch'):
+                non_blocking_branches.add((rec['repo'], rec['branch']))
+        elif state in ship_mod.DECISION_STATES:
+            blocking_ships.append((key, rec))
+
+    def _masked_by_waiting_ship(alert):
+        repo = alert.get('repo')
+        branch = alert.get('branch')
+        if repo and branch and (repo, branch) in non_blocking_branches:
+            return True
+        if repo:
+            found = re.search(r'#([1-9][0-9]*)', alert.get('commit') or '')
+            if found and (repo, int(found.group(1))) in non_blocking_prs:
+                return True
+        return False
+
+    # Only the session that pushed is held: another agent on this machine has nothing to fix.
+    alerts = [a for a in open_alerts()
+              if a.get('session') and a['session'] == session_id and not _masked_by_waiting_ship(a)]
+    if not alerts and not blocking_ships:
+        return 0
+    parts = []
+    if blocking_ships:
+        parts.append('Ship needs a decision on a pull request from this session:\n'
+                     + ship_mod.format_status(blocking_ships))
+    if alerts:
+        parts.append('CI is red on a push from this session. Fix it (or tell the '
+                     'user why not) before stopping; a green run of the same workflow closes the alert:\n'
+                     + describe(alerts))
     # A JSON decision with exit 0, so a failing hook command (exit != 0) never blocks anyone by accident.
-    print(json.dumps({'decision': 'block', 'reason': 'CI is red on a push from this session. Fix it (or tell the '
-                      'user why not) before stopping; a green run of the same workflow closes the alert:\n'
-                      + describe(alerts)}))  # ASCII escapes: Windows writes stdout in the local code page
+    print(json.dumps({'decision': 'block', 'reason': '\n\n'.join(parts)}))  # ASCII escapes: Windows writes stdout in the local code page
     return 0
 
 
@@ -438,6 +477,23 @@ def _ship_config():
     import importlib.util
     spec = importlib.util.spec_from_file_location('ship_config', Path(__file__).with_name('ship_config.py'))
     module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _ship_state():
+    """Load sibling ship_state whether ci_watch is imported as a package or run as a detached script."""
+    if __package__:
+        from . import ship_state
+        return ship_state
+    if 'relay.ship_state' in sys.modules:
+        return sys.modules['relay.ship_state']
+    if 'ship_state' in sys.modules:
+        return sys.modules['ship_state']
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('ship_state', Path(__file__).with_name('ship_state.py'))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules['ship_state'] = module
     spec.loader.exec_module(module)
     return module
 
@@ -667,7 +723,8 @@ def live_shepherd(beats, repo_dir, number, repo=None, now=None):
     return None
 
 
-def shepherd(repo_dir, number, *, session=None, every=60, limit=None, sleep=time.sleep, repo=None):
+def shepherd(repo_dir, number, *, session=None, every=60, limit=None, sleep=time.sleep, repo=None,
+             stop_without_auto_merge=True):
     """Keep pull request `number` up to date with its base branch until it merges, closes or loses auto-merge.
     A conflict outside CHANGELOG.md, or the first CI failure, is an alert of the pushing `session`
     for as long as it lasts (once per head). It beats in shepherds.json until the pull request is done, so revive()
@@ -682,11 +739,43 @@ def shepherd(repo_dir, number, *, session=None, every=60, limit=None, sleep=time
     the checkout. A pull request or repository that was removed or archived ends it with 'GONE' in that round, without
     an alert of its own: its beat and that pull request's alerts go with it."""
     started, state, alerted, settled, recorded_receipts = time.monotonic(), None, None, set(), set()
-    name, view, failing = f'{repo_dir}#{number}', None, 0
+    name, view, failing = f'{repo_dir or repo}#{number}', None, 0
     stored = read('shepherds.json').get(name, {})
+    explicit_repo = bool(repo)
     repo = repo_name(repo) or stored.get('repo')
     branch, base = stored.get('branch'), stored.get('base')  # a revive keeps the head and base branches it read
     private = stored.get('private')
+    ship_mod = _ship_state()
+    existing_ship_key, existing_ship = ship_mod.find_ship(repo=repo, number=number, repo_dir=repo_dir)
+    if existing_ship:
+        prior_attempts = ship_mod.recorded_receipt_attempts(existing_ship)
+        recorded_receipts.update(prior_attempts)
+        settled.update(prior_attempts)
+        if existing_ship.get('owned') is False:
+            stop_without_auto_merge = False
+
+    def _sync_ship(new_state, *, substate=None, triage_class=None, receipts=None, reason='', url='', title=''):
+        skey = ship_mod.ship_key(repo, number, repo_dir=repo_dir)
+        updates = {
+            'repo': repo,
+            'number': number,
+            'branch': branch,
+            'base': base,
+            'state': new_state,
+            'substate': substate,
+            'repo_dir': str(repo_dir),
+            'session': session,
+            'reason': reason,
+        }
+        if triage_class is not None or new_state != 'RED':
+            updates['class'] = triage_class
+        if receipts:
+            updates['receipts'] = receipts
+        if url:
+            updates['url'] = url
+        if title:
+            updates['title'] = title
+        ship_mod.record_ship(skey, updates)
 
     def beat():  # written before it waits, so a restart answered not-found still knows the branch it read
         update(lambda beats: beats.__setitem__(name, {'repo_dir': str(repo_dir), 'number': number, 'repo': repo,
@@ -712,6 +801,7 @@ def shepherd(repo_dir, number, *, session=None, every=60, limit=None, sleep=time
                         pass  # nothing left to read: its beat and the stand-in alert still go
                     retire(name, str(repo_dir), number, repo,
                            read_branch or branch or recorded_branch(repo, number))
+                    _sync_ship('GONE', reason='Repository is archived')
                     return 'GONE'
                 view = json.loads(gh(['pr', 'view', str(number), '-R', repo, '--json',
                                       'state,mergeStateStatus,autoMergeRequest,headRefName,headRefOid,baseRefName,url,title'],
@@ -723,25 +813,42 @@ def shepherd(repo_dir, number, *, session=None, every=60, limit=None, sleep=time
                 # and the stand-in alert of a pull request it never read goes too (SPEC-OS-SHIP-001 AC-05).
                 retire(name, str(repo_dir), number, repo,
                        (view or {}).get('headRefName') or branch or recorded_branch(repo, number))
+                _sync_ship('GONE', reason='Pull request or repository not found')
                 return 'GONE'
             branch = view['headRefName']  # the beat keeps it, so a later restart's not-found still finds its pushes
             target_base = view.get('baseRefName') or base or 'main'
             base = target_base
             beat()  # persisted now, before the wait: a restart answered not-found still finds its pushes
             key, head, state = f"{repo}|pull request|{branch}", view['headRefOid'], view['state']
-            for run in runs_for(repo_dir, head, repo) or []:  # the pushes it made had no watcher
+            head_runs = runs_for(repo_dir, head, repo) or []
+            for run in head_runs:  # the pushes it made had no watcher
                 if run['status'] == 'completed' and attempt(run) not in settled:
                     settled.add(attempt(run))
                     settle(repo, repo_dir, run, session)
-            if state != 'OPEN' or not view.get('autoMergeRequest'):
-                update(lambda alerts: alerts.pop(key, None))
-                update(lambda beats: beats.pop(name, None), 'shepherds.json')
+            if state != 'OPEN' or (stop_without_auto_merge and not view.get('autoMergeRequest')):
+                if state == 'MERGED':
+                    retire(name, str(repo_dir), number, repo, branch)
+                    _sync_ship('MERGED', url=view.get('url', ''), title=view.get('title', ''))
+                elif state != 'OPEN':
+                    retire(name, str(repo_dir), number, repo, branch)
+                    _sync_ship('GONE', reason=f'Pull request ended with state {state}',
+                               url=view.get('url', ''), title=view.get('title', ''))
+                else:
+                    update(lambda alerts: alerts.pop(key, None))
+                    update(lambda beats: beats.pop(name, None), 'shepherds.json')
+                    _sync_ship('WAITING', substate='approval', reason='Auto-merge is disabled',
+                               url=view.get('url', ''), title=view.get('title', ''))
                 return state
-            problem, failures = None, []
+            problem, failures, problem_class = None, [], None
             conflict_label = f'conflicts with {target_base}'
-            if view['mergeStateStatus'] in ('BEHIND', 'DIRTY'):
+            origin_repo = remote_repo(repo_dir) if (explicit_repo and repo_dir and Path(repo_dir).is_dir()) else None
+            origin_matches = bool(repo_dir) and (
+                origin_repo.casefold() == repo.casefold() if (origin_repo and repo) else True
+            )
+            if view.get('autoMergeRequest') and view['mergeStateStatus'] in ('BEHIND', 'DIRTY') and origin_matches:
                 if alerted and alerted[:2] == (conflict_label, head):
                     problem = (conflict_label, alerted[2])  # base not merged in yet: no new attempt on this head
+                    problem_class = 'conflict'
                 elif not queue_ahead(repo_dir, number, repo, base=target_base):  # the oldest waiting pull request goes first
                     try:
                         # Anything other than an observed private repository counts as public: fail closed (backlog #80).
@@ -754,19 +861,33 @@ def shepherd(repo_dir, number, *, session=None, every=60, limit=None, sleep=time
                     except PushIdentityRefused as refused:
                         errors = [*refused.refusals, *([refused.fix] if refused.fix else [])]
                         problem = ('push identity refused', errors)
+                        problem_class = 'hook_refused'
                     else:
                         problem = (conflict_label, conflicts) if conflicts else None
+                        problem_class = 'conflict' if conflicts else None
             elif view['mergeStateStatus'] in ('BLOCKED', 'UNSTABLE'):
                 failures = failed_runs(repo_dir, head, repo)
                 problem = ('CI failed', [f"{r['workflowName']}: {r['url']}" for r in failures]) if failures else None
             # Record one triage receipt per failing attempt independently of alert deduplication (#291 follow-up).
-            failure_logs = {}
+            failure_logs, new_receipts = {}, []
             for r in failures:
                 run_attempt = attempt(r)
                 if run_attempt not in recorded_receipts:
-                    log, _ = record_failure_receipt(repo, repo_dir, r, pr=number, head_sha=head)
+                    log, target = record_failure_receipt(repo, repo_dir, r, pr=number, head_sha=head)
                     recorded_receipts.add(run_attempt)
                     failure_logs[run_attempt] = log
+                    new_receipts.append(target.name)
+                    if problem_class is None:
+                        try:
+                            problem_class = json.loads(target.read_text(encoding='utf-8')).get('class')
+                        except (OSError, ValueError):
+                            pass
+            if problem:
+                _sync_ship('RED', triage_class=problem_class, receipts=new_receipts, reason=problem[0],
+                           url=view.get('url', ''), title=view.get('title', ''))
+            else:
+                _sync_ship('WAITING', substate=ship_mod.waiting_substate(view, head_runs),
+                           url=view.get('url', ''), title=view.get('title', ''))
             if problem and (not alerted or alerted[:2] != (problem[0], head)):
                 # The failing tests themselves, as a push's alert has them: the only alert this pull request's CI gets.
                 failed_lines = []
@@ -1016,7 +1137,7 @@ def probe_pushed_pull_request(repo_dir, *, session=None, tries=3, every=30, slee
     return 'failed'
 
 
-def pull_request(repo_dir, body=None, *, repo=None):
+def pull_request(repo_dir, body=None, *, repo=None, start_shepherd=True):
     """The default branch takes changes through pull requests that merge themselves once CI is green: refuse what the
     preflight refuses, push the current branch, open its pull request into the repository's default branch (or reuse
     the open one), turn on auto-merge with the merge method the repository allows and, when the default branch moved,
@@ -1127,7 +1248,7 @@ def pull_request(repo_dir, body=None, *, repo=None):
         need_shepherd.append(True)
 
     update(claim_shepherd, 'shepherds.json')
-    if need_shepherd[0]:
+    if need_shepherd[0] and start_shepherd:
         try:
             detached('shepherd', repo_dir, number)
         except BaseException:

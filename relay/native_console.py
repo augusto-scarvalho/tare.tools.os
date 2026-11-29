@@ -562,7 +562,8 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
                 yield Select([('Conversation · assistant', 'assistant'), ('Choose flow · optional', 'conversation'),
                               ('Session · direct task', 'session'), ('PLAN · propose graph work', 'plan'),
                               ('IMPLEMENT · graph Work', 'work'), ('SEQUENCE · selected Works', 'sequence'),
-                              ('EXPLORE · independent questions', 'parallel'), ('RESEARCH · web sources', 'research'), ('SYNTHESIS · reviewed flows', 'synthesis')],
+                              ('EXPLORE · independent questions', 'parallel'), ('RESEARCH · web sources', 'research'),
+                              ('SYNTHESIS · reviewed flows', 'synthesis'), ('SHIP · pull request & CI', 'ship')],
                              value=self.initial_mode, allow_blank=False, id='mode')
                 with Collapsible(title='Saved conversations and flows', collapsed=True, id='demand-library'):
                     yield Button('Find saved demands', id='list-demands')
@@ -670,6 +671,12 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
                     yield Select([], prompt='Choose a collected page', id='research-ref')
                     yield Input('1', id='research-line', placeholder='First line')
                     yield Button('Read 200 lines', id='research-read')
+                with Vertical(id='ship-options'):
+                    yield Label('Ship pull request & CI (SPEC-OS-SHIP-001)')
+                    yield Input(placeholder='Optional GitHub repo: OWNER/REPO', id='ship-repo')
+                    yield Input(placeholder='Optional PR number to adopt (blank: current branch)', id='ship-pr')
+                    yield Checkbox('Wait until terminal state (MERGED / GONE / GIVEN_UP)', False, id='ship-wait')
+                    yield Input(placeholder='Saved ship flow directory (Resume / Inspect)', id='ship')
                 with Vertical(id='findings-options'):
                     yield Input(placeholder='Report IDs, comma-separated; blank selects completed reports', id='finding-items')
                     yield Input(placeholder='Review note / disagreements (optional)', id='finding-note')
@@ -1018,6 +1025,7 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
         yield SystemCommand('Compare delivery cost', 'Compare a study and save a scoped preference without model calls', self.action_delivery)
         yield SystemCommand('Challenger mode', 'Configure automatic experiments and resource limits', self.action_challenger)
         yield SystemCommand('Storage and cleanup', 'Inspect disk usage and preview safe cleanup', self.action_storage)
+        yield SystemCommand('Ship · pull requests & CI', 'Inspect tracked pull requests, triage receipts, and ship this branch', self.action_ship)
         yield SystemCommand('Planning and exploration', 'Choose delegated models and shared task limits', self.action_delegation)
         yield SystemCommand('Skills', 'Inspect project skills, capture inert bundles, and manage active skills', self.action_skills)
         yield SystemCommand('Available tools', 'Inspect effective conversation tools and project instructions', self.action_tools)
@@ -1060,7 +1068,7 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
         self.screen.set_class(mode == 'assistant', 'assistant')
         names = {'assistant': 'Conversation', 'conversation': 'Choose a flow', 'session': 'Direct session', 'plan': 'Plan and review',
                  'work': 'Work execution', 'sequence': 'Work sequence', 'parallel': 'Explore questions',
-                 'research': 'Research sources', 'synthesis': 'Research synthesis'}
+                 'research': 'Research sources', 'synthesis': 'Research synthesis', 'ship': 'Ship · pull request & CI'}
         heading = names.get(mode, 'Work console')
         if mode == 'assistant':
             self.sync_header()
@@ -1102,6 +1110,7 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
         self.query_one('#parallel-options').display = mode == 'parallel'
         self.query_one('#synthesis-options').display = mode == 'synthesis'
         self.query_one('#research-options').display = mode == 'research'
+        self.query_one('#ship-options').display = mode == 'ship'
         self.query_one('#findings-options').display = mode in {'research', 'parallel'}
         self.query_one('#use-findings', Button).disabled = self.busy or self.reviewed_findings is None
         self.query_one('#use-findings-start', Button).disabled = self.busy or self.reviewed_findings is None
@@ -1377,6 +1386,8 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
             finding_items=field('finding-items'), finding_note=field('finding-note'),
             synthesis=field('synthesis'), synthesis_sha256=field('synthesis-sha256'),
             synthesis_inputs=self.query_one('#synthesis-inputs', TextArea).text,
+            ship=field('ship'), ship_repo=field('ship-repo'), ship_pr=field('ship-pr'),
+            ship_wait=self.query_one('#ship-wait', Checkbox).value,
             research=field('research'), urls=self.query_one('#research-urls', TextArea).text, auditor=value('auditor'),
             batch=field('batch'), workers=field('workers'),
             sequence=field('sequence'), sequence_works=field('sequence-works'),
@@ -2161,6 +2172,8 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
                 self.query_one('#research', Input).value = self.active.research
             if self.active.mode == 'synthesis':
                 self.query_one('#synthesis', Input).value = self.active.synthesis
+            if self.active.mode == 'ship':
+                self.query_one('#ship', Input).value = self.active.ship
             recovery = replace(self.active, prompt='', context_paths=[], context_root='', attachments=[],
                                attachment_root='', attachment_project='') if self.active.mode == 'session' else self.active
             if resume_only:
@@ -2458,8 +2471,11 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
                 self.last_result['shell_change_tracking_gap'] = snapshot_gap
             for row in result.get('tool_activity', {}).get('items', []):
                 self.assistant_activity({'channel': 'activity', 'activity': row})
-            succeeded = self.process.returncode == 0 and result.get('status') in {'PROPOSED', 'REVIEWED', 'COMPLETED', 'SETTLED'}
-            if selection.mode == 'research':
+            succeeded = self.process.returncode == 0 and result.get('status') in {'PROPOSED', 'REVIEWED', 'COMPLETED', 'SETTLED', 'OPENED', 'WAITING', 'MERGED'}
+            if selection.mode == 'ship':
+                from .ship_state import render
+                self.say(render(result), literal=True)
+            elif selection.mode == 'research':
                 from .research_flow import render
                 self.say(render(result), literal=True)
                 self.research_source_options(result)
