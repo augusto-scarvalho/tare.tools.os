@@ -55,6 +55,23 @@ def test_disabled_judges_in_yolo_run_no_judge_and_never_ask(jev_composition,monk
         result=h.select('tare',maximum=1).execute(h.host.facts(),h.host.effect)
     assert not h.calls and result['command_protection']['review_status']=='operator_yolo'
     assert h.host.effects==['effect']
+    assert not any('Waiting for operator command approval' in a['detail'] for a in h.host.activities)
+    assert any('Operator YOLO' in a['detail'] for a in h.host.activities)
+
+
+@pytest.mark.parametrize('operator_mode,expected_tare',[('commands','operator_yolo'),('edits','human_approved')])
+def test_disabled_judges_with_both_review_keep_codex_approved_status(jev_composition,monkeypatch,operator_mode,expected_tare):
+    h=jev_composition
+    monkeypatch.setenv('TARE_SESSION_OPERATOR_MODE',operator_mode)
+    monkeypatch.setattr(command_permission,'approve',lambda *a:True)
+    with scope.activated(scope.Scope(disable_judge=True)):
+        result=h.select('both',maximum=2).execute(h.host.facts(),h.host.effect)
+    report=result['command_protection']
+    assert not h.calls and len(h.host.native)==1 and h.host.effects==['effect']
+    assert report['classifier']=='disabled'
+    assert report['review_status']=='approved'
+    assert report['tare_review']==expected_tare
+    assert 'codex' in report['usage']
 
 
 def test_disabled_judges_leave_native_codex_review_in_charge(jev_composition):

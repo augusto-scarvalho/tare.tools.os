@@ -666,8 +666,10 @@ def factory(config,deployment,custody,public_context,invocation_id,activity=None
                         1 if jev else {'codex':1,'tare':2,'both':3}[options['review']])
                 if reserved_count()+needed>options['max_reviews']:
                     return ActionDecision(False,'Command review budget exhausted; no request sent.')
+                unattended_manual=manual and yolo() and not turn_question
                 announce(action,'Classifying command with local judge.' if local_classification and not manual else
                          'Local judge not available; no model can review this command.' if turn_question else
+                         'Operator YOLO: running without Tare command judge.' if unattended_manual else
                          'Waiting for operator command approval.' if manual else 'Classifying command with Jev.' if jev else
                          'Reviewing command with '+options['review']+'.')
                 if turn_question:
@@ -734,13 +736,8 @@ def factory(config,deployment,custody,public_context,invocation_id,activity=None
                 if triage.verdict=='ROUTINE_ELIGIBLE' and options.get('review_policy')=='on_demand':
                     report['review_status']='not_required'
             if disabled:report['classifier']='disabled'
-            if (action.effect_id not in routine_ports
-                    and (disabled and options['review'] in ('tare','both')
-                         or local_classification and not decision.observations)):
-                report.update(classifier='disabled' if disabled else 'local_unavailable',
-                    review_status='not_reviewed_this_turn' if decision.reason==UNREVIEWED else
-                                  'operator_yolo' if 'YOLO' in decision.reason else 'human_approved')
             assessed={action.action_sha256,*(o.action_sha256 for o in decision.observations)}
+            codex_receipt=False
             for record in journal.snapshot().records:
                 event=record.event()
                 if event.get('action_sha256') in assessed and event.get('kind')=='action_assessment_result':
@@ -749,9 +746,21 @@ def factory(config,deployment,custody,public_context,invocation_id,activity=None
                     native=event.get('receipt',{})
                     if native.get('action_sha256')==action.action_sha256:
                         report['usage']['codex']=native.get('usage')
-            if (options['review'] in ('codex','both') and action.effect_id not in routine_ports
-                    and (not jev or decision.execution_review_required)):
+                        codex_receipt=True
+            codex_reviewed=(options['review'] in ('codex','both') and action.effect_id not in routine_ports
+                            and (not jev or decision.execution_review_required))
+            if codex_reviewed:
                 report['usage'].setdefault('codex',None)
+            if (action.effect_id not in routine_ports
+                    and (disabled and options['review'] in ('tare','both')
+                         or local_classification and not decision.observations)):
+                report['classifier']='disabled' if disabled else 'local_unavailable'
+                tare_status=('not_reviewed_this_turn' if decision.reason==UNREVIEWED else
+                             'operator_yolo' if 'YOLO' in decision.reason else 'human_approved')
+                if codex_reviewed or codex_receipt:
+                    report['tare_review']=tare_status
+                else:
+                    report['review_status']=tare_status
             append({'kind':'command_protected_effect','effect_id':action.effect_id,
                     'action_sha256':action.action_sha256,'process':process,'protection':report})
             why=stop_reason(process)  # no activity, or a time limit while it was still active: the model reads which
