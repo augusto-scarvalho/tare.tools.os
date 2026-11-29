@@ -144,3 +144,28 @@ def test_verifier_failures_in_a_row_are_counted(storage, monkeypatch):
     monkeypatch.setenv('TARE_WORK_FORM_SHADOW', 'off')
     work_forms.record_turn({'role': 'implementer'}, None, {'status': 'BLOCKED'})
     assert len((storage/'serve'/'work-form.jsonl').read_text(encoding='utf-8').splitlines()) == 1
+
+
+def test_record_turn_never_writes_to_default_storage_from_unisolated_pytest_or_fixture(tmp_path, monkeypatch):
+    """Regression (#53): unisolated pytest/fixture calls without TARE_STORAGE_ROOT must never pollute work-form.jsonl."""
+    default_storage = tmp_path / 'default-real-storage'
+    monkeypatch.delenv('TARE_WORK_FORM_SHADOW', raising=False)
+    monkeypatch.delenv('TARE_STORAGE_ROOT', raising=False)
+    monkeypatch.setattr('relay.native_installation.storage_root', lambda: default_storage)
+    monkeypatch.setattr('relay.challenger_variants.accounting', lambda _d: 'usd')
+
+    # 1. Under pytest (PYTEST_CURRENT_TEST set) without explicit TARE_STORAGE_ROOT -> skipped.
+    work_forms.record_turn({'role': 'implementer'}, None, {'status': 'PROPOSED'})
+    assert not (default_storage / 'serve' / 'work-form.jsonl').exists()
+
+    # 2. Outside pytest with model='fixture' and no explicit TARE_STORAGE_ROOT -> skipped too.
+    monkeypatch.delenv('PYTEST_CURRENT_TEST', raising=False)
+    work_forms.record_turn({'role': 'implementer'}, {'native_profile': {'model': 'fixture'}}, {'status': 'PROPOSED'})
+    assert not (default_storage / 'serve' / 'work-form.jsonl').exists()
+
+    # 3. With explicit isolated TARE_STORAGE_ROOT -> records normally (including fixture deployments).
+    isolated = tmp_path / 'isolated-storage'
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(isolated))
+    monkeypatch.setattr('relay.native_installation.storage_root', lambda: isolated)
+    work_forms.record_turn({'role': 'implementer'}, {'native_profile': {'model': 'fixture'}}, {'status': 'PROPOSED'})
+    assert (isolated / 'serve' / 'work-form.jsonl').is_file()

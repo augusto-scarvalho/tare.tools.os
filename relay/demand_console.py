@@ -25,7 +25,15 @@ class DemandConsole:
 
     def remember_message(self, value):
         from .native_activity import retained_history
-        self.assistant_history = retained_history([*self.assistant_history, value])
+        before = [*self.assistant_history, value]
+        after = retained_history(before)
+        dropped_tools = (
+            sum(isinstance(r, dict) and r.get('kind') == 'tool-activity' for r in before)
+            - sum(isinstance(r, dict) and r.get('kind') == 'tool-activity' for r in after)
+        )
+        if dropped_tools > 0:
+            self.assistant_history_omitted = getattr(self, 'assistant_history_omitted', 0) + dropped_tools
+        self.assistant_history = after
 
     def assistant_activity(self, event):
         if event.get('channel') == 'narration':
@@ -263,6 +271,7 @@ class DemandConsole:
             request=pending(self.assistant_session) if self.assistant_session else None
             self.folder_request={**request,'session':self.assistant_session} if request else None
             self.assistant_history = snapshot.get('assistant_history', [])
+            self.assistant_history_omitted = 0
             self.query_one('#output').clear()
             if snapshot.get('interface_mode') == 'assistant':
                 self.query_one('#mode', Select).value = 'assistant'
@@ -730,6 +739,7 @@ class DemandConsole:
             execution_policy={'coordinator': self.default_coordinator})))
         self.assistant_session = None
         self.assistant_history = []
+        self.assistant_history_omitted = 0
         self.folder_request = None  # it belonged to the conversation just left
         self.reviewed_demand_sequence = None
         self.entry_root = old.root

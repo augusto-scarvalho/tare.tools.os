@@ -1,6 +1,7 @@
 """A candidate bump is not qualified by testing the previous committed pins."""
 import importlib.util
 from pathlib import Path
+import subprocess
 import sys
 
 import pytest
@@ -65,3 +66,61 @@ def test_failed_committed_candidate_is_retained_for_repair(tmp_path,monkeypatch,
     assert pins==[(name,'b'*7)]
     assert ['git','checkout','a'*40] not in calls
     if failed_step=='commit':assert not any('-m' in call and 'pytest' in call for call in calls)
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.check_output(
+        ['git', '-C', str(cwd), '-c', 'user.name=Test', '-c', 'user.email=test@users.noreply.github.com', *args],
+        text=True,
+    ).strip()
+
+
+def test_uninitialized_worktree_submodule_never_reports_parent_os_main(tmp_path, monkeypatch, capsys):
+    os_origin = tmp_path / 'os-origin.git'
+    subprocess.run(['git', 'init', '--bare', '-b', 'main', str(os_origin)], check=True, capture_output=True)
+    os_repo = tmp_path / 'os-worktree'
+    subprocess.run(['git', 'init', '-b', 'main', str(os_repo)], check=True, capture_output=True)
+    (os_repo / 'README.md').write_text('os\n', encoding='utf-8')
+    _git(os_repo, 'add', 'README.md')
+    _git(os_repo, 'commit', '-m', 'os init')
+    _git(os_repo, 'remote', 'add', 'origin', str(os_origin))
+    _git(os_repo, 'push', '-u', 'origin', 'main')
+    os_main_sha = _git(os_repo, 'rev-parse', 'origin/main')
+
+    sat_dir = os_repo / 'satellites' / 'tare.tools.kernel'
+    sat_dir.mkdir(parents=True)
+
+    sat_origin = tmp_path / 'kernel-origin.git'
+    subprocess.run(['git', 'init', '--bare', '-b', 'main', str(sat_origin)], check=True, capture_output=True)
+    sat_seed = tmp_path / 'kernel-seed'
+    subprocess.run(['git', 'init', '-b', 'main', str(sat_seed)], check=True, capture_output=True)
+    (sat_seed / 'kernel.py').write_text('v = 1\n', encoding='utf-8')
+    _git(sat_seed, 'add', 'kernel.py')
+    _git(sat_seed, 'commit', '-m', 'kernel init')
+    _git(sat_seed, 'remote', 'add', 'origin', str(sat_origin))
+    _git(sat_seed, 'push', '-u', 'origin', 'main')
+    sat_main_sha = _git(sat_seed, 'rev-parse', 'HEAD')
+    assert sat_main_sha != os_main_sha
+
+    monkeypatch.setattr(bump, 'REPO_ROOT', os_repo)
+    monkeypatch.setattr(bump, 'SATELLITES_DIR', os_repo / 'satellites')
+    monkeypatch.setattr(bump, 'CANONICAL_SATELLITES', {'tare.tools.kernel': str(sat_origin)})
+    monkeypatch.setattr(bump, 'get_current_pinned_sha', lambda name: sat_main_sha)
+
+    assert bump.is_initialized_submodule(sat_dir) is False
+    got = bump.get_remote_head_sha('tare.tools.kernel')
+    assert got == sat_main_sha
+    assert got != os_main_sha
+
+    bump.cmd_status()
+    out = capsys.readouterr().out
+    assert sat_main_sha[:7] in out
+    assert os_main_sha[:7] not in out
+    assert '(submodule uninitialized)' in out
+
+    monkeypatch.setattr(bump, 'CANONICAL_SATELLITES', {'tare.tools.kernel': str(tmp_path / 'missing-origin.git')})
+    assert bump.get_remote_head_sha('tare.tools.kernel') is None
+
+    subprocess.run(['git', 'clone', str(sat_origin), str(sat_dir)], check=True, capture_output=True)
+    assert bump.is_initialized_submodule(sat_dir) is True
+    assert bump.get_remote_head_sha('tare.tools.kernel') == sat_main_sha

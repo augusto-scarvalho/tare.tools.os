@@ -56,20 +56,51 @@ def get_current_pinned_sha(sat_name: str) -> Optional[str]:
     return None
 
 
+def is_initialized_submodule(sat_path: Path) -> bool:
+    """True only when `sat_path` is its own initialized Git checkout (not an empty worktree folder)."""
+    if not sat_path.is_dir() or not (sat_path / ".git").exists():
+        return False
+    code, top, _ = run_cmd(["git", "rev-parse", "--show-toplevel"], sat_path)
+    if code != 0 or not top:
+        return False
+    try:
+        return Path(top).resolve() == sat_path.resolve()
+    except OSError:
+        return False
+
+
 def get_remote_head_sha(sat_name: str) -> Optional[str]:
-    """Gets the latest commit SHA from remote origin/main."""
+    """Gets the latest commit SHA from the satellite's own remote main (never the parent OS repo)."""
     sat_path = SATELLITES_DIR / sat_name
-    if not sat_path.exists():
+    if is_initialized_submodule(sat_path):
+        run_cmd(["git", "fetch", "origin"], sat_path)
+        code, out, _ = run_cmd(["git", "rev-parse", "origin/main"], sat_path)
+        if code == 0 and out:
+            return out
         return None
-    run_cmd(["git", "fetch", "origin"], sat_path)
-    code, out, _ = run_cmd(["git", "rev-parse", "origin/main"], sat_path)
-    if code == 0 and out:
-        return out
+    # Uninitialized worktree folder: query the satellite's canonical URL via ls-remote instead of
+    # letting git walk up into REPO_ROOT and report tare.tools.os's own origin/main (#51).
+    url = CANONICAL_SATELLITES.get(sat_name)
+    if not url:
+        return None
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        proc = subprocess.run(
+            ["git", "ls-remote", url, "refs/heads/main"],
+            cwd=REPO_ROOT, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=15, env=env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode == 0 and proc.stdout.strip():
+        sha = proc.stdout.strip().split()[0]
+        if re.fullmatch(r"[0-9a-f]{40}", sha):
+            return sha
     return None
 
 
 def cmd_status():
-    """Prints status of all 6 canonical satellites."""
+    """Prints status of all canonical satellites."""
     print("\n" + "=" * 80)
     print(" 🛰️ TARE.TOOLS SATELLITE FEDERATION STATUS (ADR-049)")
     print("=" * 80)
@@ -82,18 +113,20 @@ def cmd_status():
             print(f"{sat_name:<26} | {'MISSING':<12} | {'-':<12} | ❌ Directory missing")
             continue
 
+        initialized = is_initialized_submodule(sat_path)
         pinned_sha = get_current_pinned_sha(sat_name) or "UNKNOWN"
         pinned_short = pinned_sha[:7] if pinned_sha != "UNKNOWN" else "UNKNOWN"
 
         remote_sha = get_remote_head_sha(sat_name)
         remote_short = remote_sha[:7] if remote_sha else "UNKNOWN"
 
+        suffix = "" if initialized else " (submodule uninitialized)"
         if remote_short == "UNKNOWN":
-            status = "⚠️ Remote unreachable"
+            status = f"⚠️ Remote unreachable{suffix}"
         elif pinned_short == remote_short:
-            status = "✅ Up to date (Pinned)"
+            status = f"✅ Up to date (Pinned){suffix}"
         else:
-            status = f"🔄 Update available ({pinned_short} -> {remote_short})"
+            status = f"🔄 Update available ({pinned_short} -> {remote_short}){suffix}"
 
         print(f"{sat_name:<26} | {pinned_short:<12} | {remote_short:<12} | {status}")
 

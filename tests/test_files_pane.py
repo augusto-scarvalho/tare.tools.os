@@ -501,3 +501,42 @@ def test_escape_closes_compact_files_pane_and_restores_chat_while_wide_keeps_it_
             assert not reopened.query_one(FilesPane).display and reopened.query_one('#detail').display
             assert reopened.focused is reopened.query_one('#prompt', TextArea)
     asyncio.run(scenario())
+
+
+def test_files_pane_down_glides_into_tree_when_empty_and_notes_capped_history_for_f3(tmp_path):
+    """Down from an empty #files-touched glides into FileTree; capped 100-row history points to F3 (#65)."""
+    from textual.widgets import Static
+    from relay.files_pane import FileTree, history_capped, summary_text
+    project = tmp_path / 'project'
+    project.mkdir()
+    (project / 'alpha.py').write_text('x = 1\n', encoding='utf-8')
+    (project / 'beta.py').write_text('y = 2\n', encoding='utf-8')
+
+    # 100 retained tool rows triggers the F3 hint (for reopened conversations without needing a schema change).
+    many = [row('edit', f'f{i}.py', state='succeeded', identity=f'e/{i}') for i in range(100)]
+    assert history_capped(many) is True
+    assert 'earlier edits in F3' in summary_text(touches(many, turn_only=False), turn_only=False, capped=True)
+    assert history_capped(many[:5]) is False
+
+    async def scenario():
+        app = WorkConsole(project, backend=FakeBackend(), initial_mode='assistant', storage_preferred=tmp_path / 'state')
+        async with app.run_test(size=(150, 52)) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.press('f8')
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            pane = app.query_one(FilesPane)
+            tree = app.query_one(FileTree)
+            assert app.focused is app.query_one('#files-touched', OptionList)
+            # Pressing Down when 0 files are touched glides directly onto FileTree's first visible item.
+            await pilot.press('down')
+            await pilot.pause()
+            assert app.focused is tree
+            assert tree.cursor_node is not None
+
+            # Reopened / capped conversation history surfaces "earlier edits in F3" in #files-summary.
+            app.assistant_history = list(many)
+            pane.tick()
+            await pilot.pause()
+            assert 'earlier edits in F3' in str(app.query_one('#files-summary', Static).render())
+    asyncio.run(scenario())
