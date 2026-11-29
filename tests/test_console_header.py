@@ -161,3 +161,51 @@ def test_late_header_observation_cannot_label_a_new_project(tmp_path, monkeypatc
             assert 'new-branch' in str(app.query_one('#flow-heading', Static).render())
             assert not app.backend.launches
     asyncio.run(scenario())
+
+
+def test_stale_reading_saved_model_placeholder_refreshes_on_descriptor_and_turn_end(tmp_path, monkeypatch):
+    """When native-agent.json arrives after the initial 1s header wait, message observation and turn end refresh it."""
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path/'history'))
+    session = tmp_path/'late-session'
+
+    class ObservingBackend(FakeBackend):
+        def message_observations(self, selection):
+            return []
+
+    async def scenario():
+        app = WorkConsole(tmp_path, backend=ObservingBackend(), initial_mode='assistant')
+        async with app.run_test(size=(130, 44)) as pilot:
+            await app.workers.wait_for_complete()
+            app.controls(True)
+            app.assistant_session = str(session)
+            app.update_mode()
+            # Let the initial 1s wait finish without native-agent.json -> placeholder shown.
+            await asyncio.wait_for(app.workers.wait_for_complete(), timeout=5)
+            await pilot.pause()
+            context = app.query_one('#session-context', Static)
+            assert 'Reading saved model' in str(context.render())
+
+            # Descriptor now arrives while still busy; an already-loading header must not be starved by repeat polls.
+            descriptor(session, tmp_path, 'late-arrived-model')
+            app.header_loading = True
+            await app.refresh_messages(force=True)
+            assert app.header_refresh_pending is False
+            app.header_loading = False
+            await app.refresh_messages(force=True)
+            await asyncio.wait_for(app.workers.wait_for_complete(), timeout=5)
+            await pilot.pause()
+            assert 'late-arrived-model' in str(context.render())
+
+            # Also verify controls(False) alone clears a stale placeholder even within the 5s throttle window.
+            session2 = tmp_path/'fast-turn'
+            app.assistant_session = str(session2)
+            app.update_mode()
+            await asyncio.wait_for(app.workers.wait_for_complete(), timeout=5)
+            await pilot.pause()
+            assert 'Reading saved model' in str(context.render())
+            descriptor(session2, tmp_path, 'fast-turn-model')
+            app.controls(False)
+            await asyncio.wait_for(app.workers.wait_for_complete(), timeout=5)
+            await pilot.pause()
+            assert 'fast-turn-model' in str(context.render())
+    asyncio.run(scenario())

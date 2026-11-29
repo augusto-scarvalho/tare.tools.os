@@ -226,7 +226,12 @@ class ConversationHeader:
         self.render_header()
         if force and self.header_loading:
             self.header_refresh_pending = True
-        if (changed or force or time.monotonic()-self.header_observed >= 5) and not self.header_loading:
+        pending_placeholder = bool(
+            self.header_details and self.header_details.identity is None
+            and self.header_details.model == 'Reading saved model…'
+        )
+        if (changed or force or (pending_placeholder and not self.busy)
+                or time.monotonic()-self.header_observed >= 5) and not self.header_loading:
             self.header_loading = True
             self.observe_header(key)
 
