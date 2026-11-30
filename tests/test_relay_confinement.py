@@ -241,4 +241,3 @@ def test_local_implementer_continuation_fails_closed_without_file_confinement(tm
         native_agent.run_session(None, None, custody, resume=True, follow_up='Continue.', message_id='m2',
                                  client=client, local_counter=client)
     assert not client.calls
-
