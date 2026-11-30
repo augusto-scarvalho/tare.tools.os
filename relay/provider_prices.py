@@ -271,21 +271,28 @@ def reference(profile, saved=None):
         entry = _valid(saved['models'].get(key))  # the same check as a fresh reading, whatever it was loaded from
         if not entry or priced_mode(json.loads(profile.get('parameters_json') or '{}')):
             return None
-        # ponytail: a tariff has one rate per category, so a route whose window reaches a context tier is priced at
-        # the highest such tier on every call, smaller calls too (an upper bound: over, never under). Exact per-call
-        # tiers need a tier-aware price_usage in the Kernel; below every tier (most routes) the base price is exact.
+        # Fold always-on bounds (above == 0, e.g. unknown tier kinds) into the base and every reachable context tier;
+        # keep reachable context tiers (above > 0) in tiers_json so Kernel price_usage() and SpendModel apply each
+        # call's actual context tier instead of charging every small call at the highest tier.
         window = profile.get('context_window')
-        applied = [entry['rates'], *(t['rates'] for t in entry['tiers']
-                                     if type(window) is not int or window >= t['above'])]
-        merged = {k: None if any(r[k] is None for r in applied) else str(max(Decimal(r[k]) for r in applied))
-                  for k in BILLABLE}
+        always = [t['rates'] for t in entry['tiers'] if t['above'] == 0]
+        def _merge_max(rate_list):
+            return {k: None if any(r[k] is None for r in rate_list) else str(max(Decimal(r[k]) for r in rate_list))
+                    for k in BILLABLE}
+        base = _merge_max([entry['rates'], *always])
+        reachable = [{'above': t['above'], 'rates': _merge_max([t['rates'], *always]) if always else t['rates']}
+                     for t in entry['tiers']
+                     if t['above'] > 0 and (type(window) is not int or window > t['above'])]
         since = entry.get('since')
         if not isinstance(since, str) or not since.strip():
             return None
     except (ValueError, TypeError):  # a damaged profile (endpoint, parameters): unknown
         return None
-    return {'currency': 'USD', 'source': f'{REFERENCE} (not a confirmed tariff) for {key}, {MODELS_DEV}',
-            'effective_at': since, 'rates_json': json.dumps(merged, sort_keys=True)}
+    result = {'currency': 'USD', 'source': f'{REFERENCE} (not a confirmed tariff) for {key}, {MODELS_DEV}',
+              'effective_at': since, 'rates_json': json.dumps(base, sort_keys=True)}
+    if reachable:
+        result['tiers_json'] = json.dumps(reachable, sort_keys=True)
+    return result
 
 
 def is_reference(tariff):
@@ -342,7 +349,8 @@ def quote(deployment, *, live=False, cache=None):
     tariff = deployment.get('native_usage_tariff')
     if tariff:
         return {**row, 'mode': 'tokens', 'currency': tariff['currency'], 'source': tariff['source'],
-                'observed_at': tariff['effective_at'], 'rates': json.loads(tariff['rates_json'])}
+                'observed_at': tariff['effective_at'], 'rates': json.loads(tariff['rates_json']),
+                **({'tiers': json.loads(tariff['tiers_json'])} if tariff.get('tiers_json') else {})}
 
     def fetch(url, size=4*1024*1024):
         if url not in cache:
@@ -430,6 +438,7 @@ def quote(deployment, *, live=False, cache=None):
             row.update(mode='tokens', basis='reference', rates=json.loads(price['rates_json']), source=price['source'],
                        observed_at=datetime.fromtimestamp(reading()['read_at'], timezone.utc).isoformat(),
                        effective_at=price['effective_at'],
+                       **({'tiers': json.loads(price['tiers_json'])} if price.get('tiers_json') else {}),
                        scope=reference_note(price) + ': an open community list that can be wrong; a spending cap '
                              'and a declared balance are only as exact as it.')
     return row

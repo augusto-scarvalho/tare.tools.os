@@ -93,7 +93,9 @@ def apply(entry, deployment, snapshot):
                     continue
                 if tokens > quote['long_context_above']:
                     selected = quote['long_rates']
-            tariff = UsageTariff('USD', quote.get('price_source', quote['source']), quote['observed_at'], json.dumps(selected))
+            tiers_json = json.dumps(quote['tiers'], sort_keys=True) if quote.get('tiers') else None
+            tariff = UsageTariff('USD', quote.get('price_source', quote['source']), quote['observed_at'],
+                                 json.dumps(selected), tiers_json=tiers_json)
             call['cost'] = {**price_usage(call['normalized'], tariff), 'basis': 'catalog_estimate', 'source': tariff.source}
     return result
 

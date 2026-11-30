@@ -2091,8 +2091,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded experiment scheduling, evidence comparison and operator controls; execution ports remain in Kernel and Runtime.",
-      "size_bytes": 9377,
-      "sha256": "6b952752b56e7a4dc17dfe97f70c4c28a2c2921a155fec17bb824cd5708a0ef7"
+      "size_bytes": 9731,
+      "sha256": "5f8fdf96fb68be238e29ab902bf3310ead28b68fcdbccc2a989a43feccb3ca0a"
     },
     {
       "name": "challenger_worker.py",
@@ -2701,8 +2701,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator interaction, workflow composition and evidence inspection; execution ports remain in Kernel and Runtime.",
-      "size_bytes": 5457,
-      "sha256": "009f85165d4a38b41099c59c48db61551e0cb3a7bfa6f2faa8d87b6b26711a15"
+      "size_bytes": 5613,
+      "sha256": "3a55574a6f8e6f537ad2d19a1b35fa87511138636760a089ed2b0029641794a6"
     },
     {
       "name": "delivery_evidence.py",
@@ -3181,8 +3181,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 12344,
-      "sha256": "25390a29f15b448e891f7db39844d8cbacd745f92be830a8de834b2a2e6a41cc"
+      "size_bytes": 12355,
+      "sha256": "77d62ad0eb6cc964913b5099e86c4f85c70d7466b8ca56c2f313b220c18daa0b"
     },
     {
       "name": "native_display.py",
@@ -3391,8 +3391,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 12429,
-      "sha256": "0043975e1de3808ed4d52473ce49cb9f3152d0aea9fcc83bbde5544d2efc52c9"
+      "size_bytes": 12586,
+      "sha256": "99828f302bbc2a96ee9b219e314512d94f504bf20488f18b8a0c580d56334abc"
     },
     {
       "name": "native_turn_review.py",
@@ -3631,8 +3631,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator interaction, workflow composition and evidence inspection; execution ports remain in Kernel and Runtime.",
-      "size_bytes": 26457,
-      "sha256": "11c140e2834cdb6f8a8d4f923fd7cd36cc01083d73df56a134b274fae65bd9e7"
+      "size_bytes": 27007,
+      "sha256": "985fba1f815863a2ee004203b04a29a0dac512f734d32df548cba3a762020d2a"
     },
     {
       "name": "provider_quota.py",
@@ -3831,8 +3831,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator interaction, workflow composition and evidence inspection; execution ports remain in Kernel and Runtime.",
-      "size_bytes": 10103,
-      "sha256": "269069056c7a09b55a12f71ac6c2037d4d63f14101e29c5bc528c79ed66940f4"
+      "size_bytes": 10082,
+      "sha256": "45b17a0e80a2cd379c6a3433cdf0918bef39d43fd9d798129e2bdca8d20852c3"
     },
     {
       "name": "route_plan.py",

@@ -111,10 +111,9 @@ def collect(deployment, *, live=False, cache=None, evidence=None):
     from .provider_prices import is_reference, reference as reference_price, reference_note
     tariff = deployment.get('native_usage_tariff') or reference_price(profile)
     if tariff:
-        from compute_plane.native_usage import UsageTariff
-        from dataclasses import asdict
+        from compute_plane.native_usage import UsageTariff, tariff_dict
         result['price'] = {'status': 'REFERENCE_PRICE' if is_reference(tariff) else 'CONFIGURED_TARIFF',
-                           **asdict(UsageTariff(**tariff)), **({'scope': reference_note(tariff)} if is_reference(tariff) else {})}
+                           **tariff_dict(UsageTariff(**tariff)), **({'scope': reference_note(tariff)} if is_reference(tariff) else {})}
 
     def fetch(url, *, ttl=5, max_bytes=65536):
         if url not in cache:
