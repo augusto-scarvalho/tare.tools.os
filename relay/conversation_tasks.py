@@ -1097,6 +1097,14 @@ class ConversationTools:
         return total_amounts([unit_spend(self.root), *(r.get('amount_committed', '0') for r in records(self.root)),
                               inner() if callable(inner) else Decimal(0)])
 
+    def spend_references(self):
+        from .conversation_review import records
+        from .native_spend import merge_reference_labels
+        from .work_units import unit_spend_references
+        inner = getattr(self.tools, 'spend_references', None)
+        return merge_reference_labels([unit_spend_references(self.root), *records(self.root),
+                                       inner() if callable(inner) else {}])
+
     def input_id(self):
         if self.__dict__.get('_host_input_id'):
             return self.__dict__['_host_input_id']

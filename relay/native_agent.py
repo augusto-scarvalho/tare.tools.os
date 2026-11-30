@@ -1115,7 +1115,10 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
             model = compose(adapter, deployment, NativeJournal(root/'spend.jsonl') if spend_policy else None,
                 external_committed=conversation_tools.spend_committed if conversation_tools else
                     planning_tools.spend_committed if planning_tools else
-                    exploration_tools.spend_committed if exploration_tools else None)
+                    exploration_tools.spend_committed if exploration_tools else None,
+                external_references=conversation_tools.spend_references if conversation_tools else
+                    planning_tools.spend_references if planning_tools else
+                    exploration_tools.spend_references if exploration_tools else None)
             if conversation_tools:
                 conversation_tools.parent_model = model
             if exploration_tools:

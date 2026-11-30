@@ -36,6 +36,7 @@ REFERENCE_KEYS = ('ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'AWS_
 # providers today: the cheapest first-party route, gpt-6-luna, costs 0.1 / 0.5, and the smallest real cache price is
 # 0.005 (gpt-5-nano's cache read); only true zeros (embeddings, free previews) fall under it.
 PRICE_FLOOR = Decimal('0.001')
+_DAY_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 
 
 def rates(inp, cache, write, out):
@@ -70,8 +71,16 @@ def reading():
         # file left without a priced model for each provider is no reading at all (so it is read again).
         models = {k: e for k, v in value['models'].items() if (e := _valid(v))
                   and isinstance(e.get('since'), str) and e['since'].strip()} if valid else {}
-        value = {**value, 'models': models} if all(any(k.startswith(p+'/') for k in models) for p in PROVIDERS) \
-            else None
+        raw_history = value.get('history') if valid and isinstance(value.get('history'), dict) else {}
+        history = {}
+        for k, v in raw_history.items():
+            if (e := _valid(v)) and isinstance(e.get('since'), str) and e['since'].strip():
+                e.pop('pending_drops', None)
+                history[k] = e
+        value = {**value, 'models': models, **({'history': history} if history else {})} \
+            if all(any(k.startswith(p+'/') for k in models) for p in PROVIDERS) else None
+        if value is not None and not history:
+            value.pop('history', None)
         _reading = (stamp, value)
     return value
 
@@ -106,6 +115,40 @@ def _rate(value):
     return str(price) if price is not None and price.is_finite() and price >= PRICE_FLOOR else None
 
 
+def _clean_day(value):
+    return value if isinstance(value, str) and _DAY_RE.fullmatch(value) else None
+
+
+def _clean_pending_rate(value):
+    if not isinstance(value, dict):
+        return None
+    val = _rate(value.get('value'))
+    day = _clean_day(value.get('first_seen'))
+    return {'value': val, 'first_seen': day} if val and day else None
+
+
+def _clean_pending_drops(value):
+    if not isinstance(value, dict):
+        return {}
+    out = {}
+    raw_base = value.get('base')
+    if isinstance(raw_base, dict):
+        base = {k: c for k, v in raw_base.items() if k in BILLABLE and (c := _clean_pending_rate(v))}
+        if base:
+            out['base'] = base
+    raw_tiers = value.get('tiers')
+    if isinstance(raw_tiers, dict):
+        tiers = {}
+        for above_key, block in raw_tiers.items():
+            if isinstance(above_key, str) and above_key.isdigit() and isinstance(block, dict):
+                cleaned = {k: c for k, v in block.items() if k in BILLABLE and (c := _clean_pending_rate(v))}
+                if cleaned:
+                    tiers[above_key] = cleaned
+        if tiers:
+            out['tiers'] = tiers
+    return out
+
+
 def _valid(entry):
     """The one check of a price entry, read from models.dev or loaded from tare's file: {'rates', 'tiers': [{'above':
     context size, 'rates'}], ...} with input and output at or above PRICE_FLOOR (a cache rate under it is unknown,
@@ -121,7 +164,142 @@ def _valid(entry):
     if base is None or any(t is None or type(t['above']) is not int or t['above'] < 0 or t['rates'] is None
                            for t in tiers):
         return None
-    return {**entry, 'rates': base, 'tiers': tiers}
+    cleaned = {**entry, 'rates': base, 'tiers': tiers}
+    pending = _clean_pending_drops(entry.get('pending_drops'))
+    if pending:
+        cleaned['pending_drops'] = pending
+    else:
+        cleaned.pop('pending_drops', None)
+    return cleaned
+
+
+def _apply_rate_guard(old_val, new_val, pending, day):
+    """Per-rate price transition: increases apply immediately; drops wait for confirmation on a later UTC day.
+
+    Returns (effective_val, next_pending_or_None). Unknown (None) new cache prices apply immediately so a missing
+    price never under-reserves. When two distinct UTC days observe lower prices (e.g. 40 -> 20 -> 10), the higher
+    confirmed ceiling (20) takes effect immediately while the deeper drop (10) starts a fresh confirmation window.
+    """
+    if new_val is None or old_val is None:
+        return new_val, None
+    old_d, new_d = Decimal(old_val), Decimal(new_val)
+    if new_d >= old_d:
+        return new_val, None
+    prev = _clean_pending_rate(pending)
+    if prev is not None and prev['first_seen'] < day:
+        pend_d = Decimal(prev['value'])
+        if pend_d >= old_d:
+            return old_val, {'value': new_val, 'first_seen': day}
+        if new_d < pend_d:
+            # Confirm the conservative ceiling seen on the earlier day; hold the deeper drop for another day.
+            return prev['value'], {'value': new_val, 'first_seen': day}
+        # Both distinct UTC days were <= new_d < old_d: confirm drop to new_val.
+        return new_val, None
+    # First day seeing a drop (or same UTC day / clock moved back): keep old_val and track conservative ceiling.
+    if prev is not None and prev['first_seen'] == day:
+        held = str(max(Decimal(prev['value']), new_d))
+        return old_val, {'value': held, 'first_seen': day}
+    return old_val, {'value': new_val, 'first_seen': day}
+
+
+def _collapse_tiers_by_above(tiers):
+    """Group tiers by `above`, merging duplicate thresholds with conservative max (unknown propagates)."""
+    grouped = {}
+    for tier in tiers:
+        above = tier['above']
+        if above not in grouped:
+            grouped[above] = dict(tier['rates'])
+        else:
+            prev = grouped[above]
+            grouped[above] = {
+                k: None if (prev[k] is None or tier['rates'][k] is None)
+                else str(max(Decimal(prev[k]), Decimal(tier['rates'][k])))
+                for k in BILLABLE
+            }
+    return grouped
+
+
+def _schedule_rates_at(base_rates, pos_tiers_map, above):
+    """Effective rates for calls strictly above `above` under a piecewise-constant context-tier schedule."""
+    best = None
+    for threshold in sorted(pos_tiers_map):
+        if threshold <= above:
+            best = pos_tiers_map[threshold]
+        else:
+            break
+    return best if best is not None else base_rates
+
+
+def _apply_model_guard(old_entry, new_entry, day, *, allow_pending=True):
+    """Apply per-rate and piecewise-constant tier drop confirmation against `old_entry`.
+
+    Guarantees at every context size x >= 0 that effective(x) >= new(x) immediately on increases,
+    and effective(x) drops below old(x) only after confirmation across two distinct UTC days —
+    including when surcharge tiers disappear or new lower tiers are inserted at higher thresholds.
+    """
+    if not isinstance(old_entry, dict):
+        return {'rates': dict(new_entry['rates']), 'tiers': list(new_entry['tiers'])}
+    old_pending = _clean_pending_drops(old_entry.get('pending_drops')) if allow_pending else {}
+    old_base_pending = old_pending.get('base', {})
+    old_tiers_pending = old_pending.get('tiers', {})
+
+    eff_rates = {}
+    next_base_pending = {}
+    for key in BILLABLE:
+        eff, pend = _apply_rate_guard(old_entry['rates'].get(key), new_entry['rates'].get(key),
+                                      old_base_pending.get(key), day)
+        eff_rates[key] = eff
+        if pend:
+            next_base_pending[key] = pend
+
+    old_tiers_map = _collapse_tiers_by_above(old_entry.get('tiers') or ())
+    new_tiers_map = _collapse_tiers_by_above(new_entry.get('tiers') or ())
+    eff_tiers = []
+    next_tiers_pending = {}
+
+    # Always-on (above == 0) unknown-kind tiers: compare against prior above==0 or base.
+    if 0 in old_tiers_map or 0 in new_tiers_map:
+        old_zero = old_tiers_map.get(0, old_entry['rates'])
+        new_zero = new_tiers_map.get(0, new_entry['rates'])
+        t_rates, t_pend = {}, {}
+        prev_tp = old_tiers_pending.get('0', {})
+        for key in BILLABLE:
+            eff, pend = _apply_rate_guard(old_zero.get(key), new_zero.get(key), prev_tp.get(key), day)
+            t_rates[key] = eff
+            if pend:
+                t_pend[key] = pend
+        if 0 in new_tiers_map or t_rates != eff_rates:
+            eff_tiers.append({'above': 0, 'rates': t_rates})
+        if t_pend:
+            next_tiers_pending['0'] = t_pend
+
+    # Context tiers (above > 0): evaluate at every breakpoint of old ∪ new schedules.
+    old_pos = {a: r for a, r in old_tiers_map.items() if a > 0}
+    new_pos = {a: r for a, r in new_tiers_map.items() if a > 0}
+    prev_eff = eff_rates
+    for above in sorted(set(old_pos) | set(new_pos)):
+        akey = str(above)
+        old_at = _schedule_rates_at(old_entry['rates'], old_pos, above)
+        new_at = _schedule_rates_at(new_entry['rates'], new_pos, above)
+        t_rates, t_pend = {}, {}
+        prev_tp = old_tiers_pending.get(akey, {})
+        for key in BILLABLE:
+            eff, pend = _apply_rate_guard(old_at.get(key), new_at.get(key), prev_tp.get(key), day)
+            t_rates[key] = eff
+            if pend:
+                t_pend[key] = pend
+        if t_rates != prev_eff:
+            eff_tiers.append({'above': above, 'rates': t_rates})
+            prev_eff = t_rates
+        if t_pend:
+            next_tiers_pending[akey] = t_pend
+
+    next_pending = {}
+    if next_base_pending:
+        next_pending['base'] = next_base_pending
+    if next_tiers_pending:
+        next_pending['tiers'] = next_tiers_pending
+    return {'rates': eff_rates, 'tiers': eff_tiers, **({'pending_drops': next_pending} if next_pending else {})}
 
 
 def _numbers(cost):
@@ -194,12 +372,35 @@ def _subscription_here():
                for endpoint in ACK_PROFILE)
 
 
+def attempt_path():
+    return reading_path().with_name('reference-prices-attempt.json')
+
+
+def last_attempt():
+    """The last models.dev refresh attempt record ({'at', 'status', ...}), or None when absent/unusable."""
+    record = _local_json(attempt_path())
+    if not isinstance(record, dict) or _when(record.get('at'), 32503680000) is None:
+        return None
+    return record
+
+
+def record_attempt_failure(reason, now=None):
+    """Persist a diagnostic record when a startup or refresh attempt fails unexpectedly."""
+    from .relay_io import write_json_atomic
+    now = time.time() if now is None else now
+    path = attempt_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = (type(reason).__name__ + ': ' + str(reason)) if isinstance(reason, BaseException) else str(reason)
+    write_json_atomic(path, {'at': now, 'status': 'failed', 'reason': text[:240]})
+
+
 def refresh_reading(now=None, fetch=None, setup=None, failed=None):
     """Read models.dev at most once a day (after an attempt that failed, at most once an hour) and keep it with the
-    day it was read. A failed, empty or reshaped reading keeps the last good one; one that parses replaces it whole
-    (a model it does not list is unknown until a later reading lists it). `setup`: the machine's choices as tare
-    setup is about to save them; else the saved ones. `failed`: called with a few words when an attempt was made and
-    read nothing usable (tare setup says so; start-up stays quiet)."""
+    day it was read. A failed, empty or reshaped reading keeps the last good one and records the failure reason in
+    reference-prices-attempt.json. Increases take effect immediately; per-rate downward drops and tier removals wait
+    for confirmation on a later UTC day, and removed models keep their price history so remove+re-add cannot bypass
+    the guard. `setup`: the machine's choices as tare setup is about to save them; else the saved ones. `failed`:
+    called with a few words when an attempt was made and read nothing usable (tare setup says so; start-up stays quiet)."""
     global _reading
     now = time.time() if now is None else now
     saved = reading()
@@ -215,14 +416,14 @@ def refresh_reading(now=None, fetch=None, setup=None, failed=None):
     if not (keyed or _subscription_here()):
         return saved  # no route that would use it is set up here
     # Each attempt's time, so an outage costs one GET an hour, not one per start; the first reading never waits.
-    attempt = reading_path().with_name('reference-prices-attempt.json')
+    attempt = attempt_path()
     record = _local_json(attempt)  # an unusable record (damaged, not a number, negative, after now) is no record
     last = _when(record.get('at'), now) if isinstance(record, dict) else None
     if last is not None and now - last < 3600:
         return saved
     from .relay_io import write_json_atomic
     attempt.parent.mkdir(parents=True, exist_ok=True)
-    write_json_atomic(attempt, {'at': now})
+    write_json_atomic(attempt, {'at': now, 'status': 'started'})
     try:  # reading and parsing a third party's file is one step: whatever fails in it, the last good reading stays
         models, why = parse_reading((fetch or fetch_models_dev)()), 'the file was not shaped as expected'
     except AssertionError:
@@ -230,18 +431,45 @@ def refresh_reading(now=None, fetch=None, setup=None, failed=None):
     except Exception as exc:  # the network (DNS, TLS, HTTP, a cut), or an answer shaped as nobody foresaw: no reading now
         models, why = None, (type(exc).__name__ + ': ' + str(exc))[:160]
     if not models:
+        write_json_atomic(attempt, {'at': now, 'status': 'failed', 'reason': why})
         if failed:
             failed(why)
         return saved
-    day, before = datetime.fromtimestamp(now, timezone.utc).date().isoformat(), (saved or {}).get('models', {})
-    # A price keeps the day it was first read while it stays the same, so a session spending against it can resume.
+    day = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
+    before = (saved or {}).get('models', {})
+    prior_history = (saved or {}).get('history', {})
+    guarded_models = {}
     for key, entry in models.items():
-        old = before.get(key) if isinstance(before.get(key), dict) else {}
-        same = (old.get('rates'), old.get('tiers')) == (entry['rates'], entry['tiers'])
-        entry['since'] = old['since'] if same and isinstance(old.get('since'), str) else day
-    value = {'schema': READING, 'source': MODELS_DEV, 'read_at': now, 'models': models}
+        if key in before and isinstance(before.get(key), dict):
+            old = before[key]
+            guarded = _apply_model_guard(old, entry, day, allow_pending=True)
+            same = (old.get('rates'), old.get('tiers')) == (guarded['rates'], guarded['tiers'])
+            guarded['since'] = old['since'] if same and isinstance(old.get('since'), str) else day
+        elif key in prior_history and isinstance(prior_history.get(key), dict):
+            # A previously removed model keeps its last active price history so remove+re-add cannot bypass drop checks.
+            old = prior_history[key]
+            guarded = _apply_model_guard(old, entry, day, allow_pending=False)
+            guarded['since'] = day
+        else:
+            guarded = {'rates': dict(entry['rates']), 'tiers': list(entry['tiers']), 'since': day}
+        guarded_models[key] = guarded
+
+    # Retain history for models absent from the new reading (they stay unlisted/unknown until models.dev lists them).
+    next_history = {k: v for k, v in prior_history.items() if k not in guarded_models and isinstance(v, dict)}
+    for key, old in before.items():
+        if key not in guarded_models and isinstance(old, dict):
+            next_history[key] = {
+                'rates': dict(old['rates']),
+                'tiers': list(old['tiers']),
+                'since': old['since'],
+                'removed_at': day,
+            }
+
+    value = {'schema': READING, 'source': MODELS_DEV, 'read_at': now, 'models': guarded_models,
+             **({'history': next_history} if next_history else {})}
     reading_path().parent.mkdir(parents=True, exist_ok=True)
     write_json_atomic(reading_path(), value)
+    write_json_atomic(attempt, {'at': now, 'status': 'ok', 'read_at': now})
     _reading = (None, None)
     return value
 

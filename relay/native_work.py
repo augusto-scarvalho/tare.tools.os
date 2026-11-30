@@ -148,7 +148,8 @@ def implement_native(*, worktree, descriptor, node, session_id, control, journal
         k: getattr(profile, k, None) for k in ('protocol', 'model', 'endpoint', 'context_window', 'parameters_json')}}
     spend_policy, tariff = settings(spend_configuration)
     model = compose(adapter, spend_configuration, NativeJournal(scratch/'spend.jsonl') if spend_policy else None,
-                    external_committed=exploration_tools.spend_committed if exploration_tools else None)
+                    external_committed=exploration_tools.spend_committed if exploration_tools else None,
+                    external_references=exploration_tools.spend_references if exploration_tools else None)
     if exploration_tools:
         from .delegation_tools import SharedModel
         exploration_tools.parent_model = model

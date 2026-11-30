@@ -2551,8 +2551,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator views and draft composition; Runtime retains execution authority.",
-      "size_bytes": 48529,
-      "sha256": "dd30f3ee57f7f9e3d8d22dc950405edf848917565b305eb0394900e3f3eb9a6e"
+      "size_bytes": 48699,
+      "sha256": "fd5520fc1063fb9f110d0ec6573ea9218cc475404c99b27f547b816a863e6cc6"
     },
     {
       "name": "context_recall.py",
@@ -2621,8 +2621,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 80952,
-      "sha256": "6cf54d35d02aedbbca913fe667eb2e1cc297a98eb7ae7d7e4d4ec0fd60f92ee8"
+      "size_bytes": 81337,
+      "sha256": "65a7a63b7736b670c50953cd22af0876e240409b031ea1054694bd3c3964a98c"
     },
     {
       "name": "conversation_tasks.py",
@@ -2631,8 +2631,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 155316,
-      "sha256": "2114bd8bf99847e9c3d7fb53bec649170f2eef3ac2ddd157025d4472ee7e07be"
+      "size_bytes": 155741,
+      "sha256": "988db360fda5b4bf50ec75d3c15d9633cd8a7dc9f9e78b53e15820205fa587a8"
     },
     {
       "name": "conversation_workspace.py",
@@ -2701,8 +2701,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 87538,
-      "sha256": "52f2d1176aa72820b39e49728083b83d2c3de70f2ccd9cd16bfdb252c211863a"
+      "size_bytes": 88309,
+      "sha256": "065ae23c4045c66380a29f83dc8815faa84624af6aa3ee139e3f4bf7b1a2cef0"
     },
     {
       "name": "delivery_comparison.py",
@@ -3101,8 +3101,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 145866,
-      "sha256": "700c5b5d4b4d2dd16c8857bcf8cb785ee2d213a02903b65d49ec92679ac83cc2"
+      "size_bytes": 146127,
+      "sha256": "2474ecae0856bb870944293d81eb2579a6df34bb6003651e21c8b90936286ac8"
     },
     {
       "name": "native_artifacts.py",
@@ -3371,8 +3371,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator-facing entry points; Runtime retains session execution.",
-      "size_bytes": 29350,
-      "sha256": "4d9e3f1da7a8aa583d6a1b58bf0da1824adf54a7f263c94a1e7e60cbfff50fe6"
+      "size_bytes": 29504,
+      "sha256": "200a134ca05250e45952208960823b1d9565019a3b844ec8ba1428e85b3876f8"
     },
     {
       "name": "native_sessions.py",
@@ -3411,8 +3411,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 12586,
-      "sha256": "99828f302bbc2a96ee9b219e314512d94f504bf20488f18b8a0c580d56334abc"
+      "size_bytes": 14700,
+      "sha256": "d1d4d3a3f4f4c37afd99ec5f318ea6f9ebaeb6f0d7ea2ca92c8277fb0022814e"
     },
     {
       "name": "native_turn_review.py",
@@ -3431,8 +3431,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 15612,
-      "sha256": "bde0f853e3cfbc2c3610a668cde052c646f6974b6c981158e776760b65c7a511"
+      "size_bytes": 15719,
+      "sha256": "00744c5cb8100b4fde2a28ac785a20363960b18b843e6673173d4aa89ce87002"
     },
     {
       "name": "native_work_context.py",
@@ -3591,8 +3591,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 84941,
-      "sha256": "53fb89b75ac6bb97fb24d35803d707642a3d9bed8d77d4cb2d5c83223c29860a"
+      "size_bytes": 86072,
+      "sha256": "dfab031cf5f608079fa332a9d260b2b2c3047ef9cfb5c2ad883752c40b5dfb7a"
     },
     {
       "name": "project_admission.py",
@@ -3651,8 +3651,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator interaction, workflow composition and evidence inspection; execution ports remain in Kernel and Runtime.",
-      "size_bytes": 27007,
-      "sha256": "985fba1f815863a2ee004203b04a29a0dac512f734d32df548cba3a762020d2a"
+      "size_bytes": 37126,
+      "sha256": "8d642bc55f905f536f84c292df45eab852ff87bf923fe717998003c797480247"
     },
     {
       "name": "provider_quota.py",
@@ -3661,8 +3661,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 49293,
-      "sha256": "add8f9058cdd8096e8961c0435f6be3b8d4c92daa08376a11c15fe53bc732a02"
+      "size_bytes": 49454,
+      "sha256": "6e3cb9e1eacafdd1bbc46ae3f74db600a9ebc74b845952661bfe22de7bcb1985"
     },
     {
       "name": "provider_spend.py",
@@ -3671,8 +3671,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 25603,
-      "sha256": "182af4595846363a5a05a2603089c9a1ef12f89b14f04ad45d13390e4aa70514"
+      "size_bytes": 26809,
+      "sha256": "b2cf53927e2fc70bb3a47d4e3f5dbbfd9e6eabfa8b1082dbc213fb128d09cb28"
     },
     {
       "name": "push_preflight.py",
@@ -4421,8 +4421,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 183593,
-      "sha256": "1fd4f469c989ba46ad485ea7ba29a079919b1b9c50b73fc3a812ccad47407f79"
+      "size_bytes": 184387,
+      "sha256": "5343993b249758dd8dd88ea812a9049ac0e659463b6ee00b1ba43e3e54c5f407"
     },
     {
       "name": "worker_wait.py",

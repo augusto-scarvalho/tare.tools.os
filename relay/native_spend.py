@@ -29,6 +29,53 @@ def outcome_commitment(outcome, currency='USD'):
     return None
 
 
+def merge_reference_labels(rows):
+    """Merge models.dev reference price labels across child receipts or spend/cost blocks."""
+    sources, dates = set(), set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        for val in row.get('reference_sources') or ():
+            if isinstance(val, str) and val:
+                sources.add(val)
+        for val in row.get('reference_prices_read') or ():
+            if isinstance(val, str) and val:
+                dates.add(val)
+    result = {}
+    if sources:
+        result['reference_sources'] = sorted(sources)
+    if dates:
+        result['reference_prices_read'] = sorted(dates)
+    return result
+
+
+def record_reference_labels(row, outcome):
+    """Carry any models.dev reference price labels from a child `outcome` onto its receipt `row`."""
+    if not isinstance(row, dict) or not isinstance(outcome, dict):
+        return row
+    merged = merge_reference_labels((row, outcome.get('spend'), outcome.get('cost')))
+    row.update(merged)
+    return row
+
+
+def record_deployment_reference(row, deployment):
+    """Mark a child receipt before dispatch when its route is valued at a models.dev reference price."""
+    if not isinstance(row, dict) or not isinstance(deployment, dict):
+        return row
+    from .provider_prices import is_reference
+    try:
+        _, tariff = settings(deployment)
+    except ValueError:
+        return row
+    if tariff is not None and is_reference(tariff_dict(tariff)):
+        merged = merge_reference_labels((row, {
+            'reference_sources': [tariff.source],
+            'reference_prices_read': [tariff.effective_at],
+        }))
+        row.update(merged)
+    return row
+
+
 @dataclass(frozen=True)
 class SpendPolicy:
     max_amount: str
@@ -70,10 +117,12 @@ def settings(deployment, *, configured=False):
 
 class SpendModel:
     """Shared by text, tool turns and summaries. No retry or model selection."""
-    def __init__(self, adapter, *, policy, tariff, contract, journal, external_committed=None):
+    def __init__(self, adapter, *, policy, tariff, contract, journal, external_committed=None,
+                 external_references=None):
         self.adapter, self.policy, self.tariff, self.contract = adapter, policy, tariff, contract
         self.journal, self.last_count = journal, None
         self.external_committed = external_committed or (lambda: Decimal(0))
+        self.external_references = external_references or (lambda: {})
         header = {'kind': 'spend_policy', 'schema': 'tare.tools/native-spend/1',
                   'model_profile': asdict(adapter.profile), 'counter_protocol': adapter.counter_protocol,
                   'policy': asdict(policy),
@@ -120,10 +169,14 @@ class SpendModel:
         if external is not None:
             committed += external
         from .provider_prices import is_reference
+        own_ref = ({'reference_sources': [self.tariff.source], 'reference_prices_read': [self.tariff.effective_at]}
+                   if is_reference(tariff_dict(self.tariff)) else {})
+        aux_ref = self.external_references() or {}
+        refs = merge_reference_labels((own_ref, aux_ref))
         return {'schema': 'tare.tools/native-spend-report/1', 'currency': self.policy.currency,
-            # Amounts valued at a models.dev reference price say so, wherever this report is kept or returned.
-            **({'reference_sources': [self.tariff.source], 'reference_prices_read': [self.tariff.effective_at]}
-               if is_reference(tariff_dict(self.tariff)) else {}),
+            # Amounts valued at a models.dev reference price (own or delegated child) say so everywhere.
+            **refs,
+            **({'auxiliary_reference_priced': True} if merge_reference_labels((aux_ref,)) else {}),
             'auxiliary_committed_amount': str(external) if external is not None else None,
             'max_amount': self.policy.max_amount if capped else None, 'known_amount': str(known),
             'committed_amount': str(committed) if external is not None and not unbounded_unknown else None,
@@ -203,9 +256,9 @@ class SpendModel:
         return reply
 
 
-def compose(adapter, deployment, journal, *, external_committed=None):
+def compose(adapter, deployment, journal, *, external_committed=None, external_references=None):
     policy, tariff = settings(deployment, configured=True)
     return (SpendModel(adapter, policy=policy, tariff=tariff,
                        contract=UsageContract(**deployment['native_usage_contract']), journal=journal,
-                       external_committed=external_committed)
+                       external_committed=external_committed, external_references=external_references)
             if policy else adapter)
