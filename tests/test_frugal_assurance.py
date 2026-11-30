@@ -1,0 +1,276 @@
+"""Offline regression tests for #3 (AQA-03 Frugal Assurance) and #4 (audit-stop-considers-progress)."""
+import json
+from pathlib import Path
+
+import pytest
+
+from relay import frugal_assurance, work_units
+
+
+def _revise(claims, *, route='cheap-model', repeated_flags=None):
+    findings = []
+    for i, c in enumerate(claims):
+        item = {'claim': c}
+        if repeated_flags and i < len(repeated_flags) and repeated_flags[i]:
+            item['repeated'] = True
+        findings.append(item)
+    return {
+        'verdict': 'NOT_REVIEWED',
+        'reason': work_units.AUDIT_REFUSED,
+        'route': route,
+        'audit': {'verdict': 'REVISE', 'findings': findings},
+    }
+
+
+def test_audit_stop_allows_partial_fix_that_strictly_reduces_findings_and_halts_on_stall(tmp_path):
+    unit = {'key': 'u-prog', 'target_paths': ['a.py']}
+    # Round 1: 3 findings.
+    work_units.record(tmp_path, unit, _revise(['bug 1', 'bug 2', 'bug 3']))
+    work_units.check_failures(tmp_path, unit, conversation=True)
+
+    # Round 2: 2 of 3 fixed -> only 'bug 1' remains (repeated=True, but finding_count shrank 3 -> 1).
+    work_units.record(tmp_path, unit, _revise(['bug 1'], repeated_flags=[True]))
+    latest = work_units.read_ledger(tmp_path)['units']['u-prog']['history'][-1]
+    assert latest['repeated'] is True
+    assert latest['progressed'] is True
+    assert latest['finding_count'] == 1
+    assert latest['previous_finding_count'] == 3
+    assert latest['stalled_revisions'] == 0
+    # Must NOT halt prematurely since finding count strictly shrank.
+    work_units.check_failures(tmp_path, unit, conversation=True)
+
+    # Round 3: 'bug 1' still remains (finding_count 1 -> 1, NOT reduced) -> must halt!
+    work_units.record(tmp_path, unit, _revise(['bug 1'], repeated_flags=[True]))
+    latest3 = work_units.read_ledger(tmp_path)['units']['u-prog']['history'][-1]
+    assert latest3['repeated'] is True
+    assert not latest3.get('progressed')
+    assert latest3['stalled_revisions'] == 1
+    with pytest.raises(ValueError, match='same defect again'):
+        work_units.check_failures(tmp_path, unit, conversation=True)
+
+
+def test_audit_escalation_hint_triggers_after_two_stalled_revisions_and_resets_on_progress(tmp_path):
+    unit = {'key': 'u-esc', 'target_paths': ['b.py']}
+    # Round 1 on cheap-route: 2 findings -> stalled_revisions = 1 (no escalation yet).
+    work_units.record(tmp_path, unit, _revise(['issue A', 'issue B'], route='cheap-route'))
+    assert work_units.audit_escalation_hint(tmp_path, unit) is None
+
+    # Round 2 on cheap-route: 2 different findings (non-decreasing count 2 -> 2) -> stalled_revisions = 2!
+    work_units.record(tmp_path, unit, _revise(['issue C', 'issue D'], route='cheap-route'))
+    hint = work_units.audit_escalation_hint(tmp_path, unit)
+    assert hint is not None
+    assert hint['stalled_revisions'] == 2
+    assert hint['skipped_routes'] == ['cheap-route']
+
+    # Round 3 reduces findings 2 -> 1 -> stalled_revisions resets to 0, escalation hint clears.
+    work_units.record(tmp_path, unit, _revise(['issue E'], route='mid-route'))
+    assert work_units.audit_escalation_hint(tmp_path, unit) is None
+
+
+def test_next_model_class_and_frugal_assurance_custody_and_storage_summary(tmp_path):
+    assert work_units._next_model_class(None) == 'middling'
+    assert work_units._next_model_class('cheap') == 'middling'
+    assert work_units._next_model_class('middling') == 'frontier'
+    assert work_units._next_model_class('frontier') == 'frontier'
+
+    # Build a synthetic custody directory with 2 unit receipts, 1 audit usage.json, and work.json.
+    custody = tmp_path / 'agent-sessions' / 'sess-1'
+    audit_sess = custody / 'audits' / 'a1'
+    audit_sess.mkdir(parents=True)
+    (audit_sess / 'usage.json').write_text(json.dumps({
+        'calls': [
+            {'execution': 'possibly_executed'},
+            {'execution': 'not_started'},
+        ],
+        'timing': {'observed_operation_ms': 4200.5},
+        'known_cost_by_currency': {'USD': '0.12'},
+        'unpriced_or_partial_calls': 0,
+    }), encoding='utf-8')
+
+    u1 = custody / 'units' / 'u1-aaa111'
+    u1.mkdir(parents=True)
+    (u1 / 'receipt.json').write_text(json.dumps({
+        'unit': {'key': 'u1'},
+        'rungs': [
+            {'route': 'cheap-1', 'audit': {'verdict': 'REVISE', 'findings': [{'claim': 'x'}, {'claim': 'y'}], 'session': str(audit_sess)}},
+            {'route': 'cheap-1', 'audit': {'verdict': 'INCONCLUSIVE', 'findings': []}},
+        ],
+        'result': {'applied': False, 'verdict': 'NOT_REVIEWED'},
+    }), encoding='utf-8')
+
+    u2 = custody / 'units' / 'u2-bbb222'
+    u2.mkdir(parents=True)
+    (u2 / 'receipt.json').write_text(json.dumps({
+        'unit': {'key': 'u2'},
+        'audit_escalated': {'from_needs': 'cheap', 'to_needs': 'middling', 'stalled_revisions': 2, 'skipped_routes': ['cheap-1']},
+        'rungs': [
+            {'route': 'mid-1', 'audit': {'verdict': 'ACCEPT', 'findings': []}},
+        ],
+        'result': {'applied': True, 'verdict': 'VERIFIED'},
+    }), encoding='utf-8')
+
+    work_units.record(custody, {'key': 'u-ledger-only', 'target_paths': ['x.py']}, _revise(['a', 'b'], route='cheap-1'))
+    work_units.record(custody, {'key': 'u-ledger-only', 'target_paths': ['x.py']}, _revise(['a'], route='cheap-1', repeated_flags=[True]))
+
+    summary = frugal_assurance.summarize_custody(custody)
+    assert summary['schema'] == frugal_assurance.SCHEMA
+    assert summary['units_executed'] == 2
+    assert summary['units_applied'] == 1
+    assert summary['yield_rate'] == 0.5
+    assert summary['audits_total'] == 3
+    assert summary['accepted'] == 1
+    assert summary['revised'] == 1
+    assert summary['inconclusive'] == 1
+    assert summary['inconclusive_zero_findings'] == 1
+    assert summary['confirmed_defects_total'] == 2
+    assert summary['escalations_triggered'] == 1
+    assert summary['progressed_revisions'] == 1
+    assert summary['finite_closure_ok'] is True
+    assert summary['audit_calls'] == 1
+    assert summary['audit_operation_ms'] == 4200.5
+    assert summary['audit_usd'] == '0.12'
+    assert summary['gates_skipped'] == 0
+
+    agg = frugal_assurance.summarize_storage(tmp_path)
+    assert agg['sessions_examined'] == 1
+    assert agg['units_applied'] == 1
+    assert agg['escalations_triggered'] == 1
+    assert agg['finite_closure_ok'] is True
+
+
+def test_run_unit_escalates_needs_and_defers_stalled_route_with_single_route_fallback(tmp_path, monkeypatch):
+    # Initialize a minimal git repo for run_unit snapshot.
+    import subprocess
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    subprocess.run(['git', 'init', '-b', 'main', str(repo)], check=True, capture_output=True)
+    (repo / 'a.py').write_text('x = 1\n', encoding='utf-8')
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.name=T', '-c', 'user.email=t@users.noreply.github.com',
+                    'add', 'a.py'], check=True, capture_output=True)
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.name=T', '-c', 'user.email=t@users.noreply.github.com',
+                    'commit', '-m', 'init'], check=True, capture_output=True)
+
+    custody = tmp_path / 'custody'
+    custody.mkdir()
+    unit = {'key': 'u-live', 'title': 'fix a', 'target_paths': ['a.py'], 'needs': 'cheap',
+            'criteria': ['x == 2'], 'verifiers': []}
+    # Seed 2 stalled REVISE runs on cheap-route (2 -> 2 findings).
+    work_units.record(custody, unit, _revise(['f1', 'f2'], route='cheap-route'))
+    work_units.record(custody, unit, _revise(['f3', 'f4'], route='cheap-route'))
+
+    seen_needs = []
+    seen_order = []
+
+    def fake_routes(*a, needs=None, **kw):
+        seen_needs.append(needs)
+        yield 'cheap-route', {'id': 'cheap-route', 'native_profile': {'model': 'cheap-m', 'endpoint': 'http://x'}}
+        yield 'mid-route', {'id': 'mid-route', 'native_profile': {'model': 'mid-m', 'endpoint': 'http://x'}}
+
+    class FakeReview:
+        def preflight(self, deployment):
+            seen_order.append(deployment['id'])
+            return False  # stop cleanly right after route selection order is observed
+
+    monkeypatch.setattr(work_units, 'routes', fake_routes)
+    monkeypatch.setattr(work_units, 'resolve_unit', lambda *a, **kw: unit)
+    monkeypatch.setattr(work_units, 'check_failures', lambda *a, **kw: None)
+    state = {'config': {'repositories': {'r': str(repo)}, 'writable': {'r': ['a.py']}}, 'deployment': {}}
+    res = work_units.run_unit(custody, state, {'unit': 'u-live'}, stop=lambda: False, review=FakeReview())
+    assert seen_needs == ['middling']
+    # mid-route must be tried BEFORE stalled cheap-route!
+    assert seen_order[0] == 'mid-route'
+    assert res['verdict'] == 'NOT_REVIEWED'
+    receipt_files = list((custody / 'units').glob('*/receipt.json'))
+    assert len(receipt_files) == 1
+    receipt = json.loads(receipt_files[0].read_text(encoding='utf-8'))
+    assert receipt['audit_escalated'] == {
+        'from_needs': 'cheap', 'to_needs': 'middling',
+        'stalled_revisions': 2, 'skipped_routes': ['cheap-route'],
+    }
+
+    # Single-route fallback: if cheap-route is the ONLY route, it still runs rather than failing empty.
+    seen_order.clear()
+    monkeypatch.setattr(work_units, 'routes', lambda *a, **kw: iter([
+        ('cheap-route', {'id': 'cheap-route', 'native_profile': {'model': 'cheap-m', 'endpoint': 'http://x'}})
+    ]))
+    work_units.run_unit(custody, state, {'unit': 'u-live'}, stop=lambda: False, review=FakeReview())
+    assert seen_order == ['cheap-route']
+
+
+def test_repeated_stall_auto_escalates_cheap_to_middling_to_frontier_then_halts(tmp_path, monkeypatch):
+    import subprocess
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    subprocess.run(['git', 'init', '-b', 'main', str(repo)], check=True, capture_output=True)
+    (repo / 'a.py').write_text('x = 1\n', encoding='utf-8')
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.name=T', '-c', 'user.email=t@users.noreply.github.com',
+                    'add', 'a.py'], check=True, capture_output=True)
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.name=T', '-c', 'user.email=t@users.noreply.github.com',
+                    'commit', '-m', 'init'], check=True, capture_output=True)
+
+    custody = tmp_path / 'custody'
+    custody.mkdir()
+    unit = {'key': 'u-chain', 'title': 'fix a', 'target_paths': ['a.py'], 'needs': 'cheap',
+            'criteria': ['x == 2'], 'verifiers': []}
+    state = {'config': {'repositories': {'r': str(repo)}, 'writable': {'r': ['a.py']}, 'conversation_flow': True},
+             'deployment': {}}
+
+    # Two repeated stalls on cheap -> run_unit MUST NOT be blocked by check_failures; it escalates to middling!
+    work_units.record(custody, unit, {**_revise(['same bug'], route='cheap-r'), 'effective_needs': 'cheap'})
+    work_units.record(custody, unit, {**_revise(['same bug'], route='cheap-r', repeated_flags=[True]), 'effective_needs': 'cheap'})
+
+    seen_needs = []
+    class FakeReview:
+        def preflight(self, deployment):
+            return False
+
+    monkeypatch.setattr(work_units, 'resolve_unit', lambda *a, **kw: unit)
+    monkeypatch.setattr(work_units, 'routes', lambda *a, needs=None, **kw: (
+        seen_needs.append(needs) or iter([('mid-r', {'id': 'mid-r', 'native_profile': {'model': 'm', 'endpoint': 'http://x'}})])
+    ))
+    work_units.run_unit(custody, state, {'unit': 'u-chain'}, stop=lambda: False, review=FakeReview())
+    assert seen_needs == ['middling']
+
+    # Now two stalled REVISE runs at middling -> escalates further to frontier!
+    work_units.record(custody, unit, {**_revise(['mid bug 1'], route='mid-r'), 'effective_needs': 'middling'})
+    work_units.record(custody, unit, {**_revise(['mid bug 1'], route='mid-r', repeated_flags=[True]), 'effective_needs': 'middling'})
+    seen_needs.clear()
+    work_units.run_unit(custody, state, {'unit': 'u-chain'}, stop=lambda: False, review=FakeReview())
+    assert seen_needs == ['frontier']
+
+    # Once at frontier, a repeated stall cannot upgrade further -> check_failures halts cleanly!
+    work_units.record(custody, unit, {**_revise(['hard bug'], route='front-r'), 'effective_needs': 'frontier'})
+    work_units.record(custody, unit, {**_revise(['hard bug'], route='front-r', repeated_flags=[True]), 'effective_needs': 'frontier'})
+    with pytest.raises(work_units.GuardRefusal, match='same defect again'):
+        work_units.run_unit(custody, state, {'unit': 'u-chain'}, stop=lambda: False, review=FakeReview())
+
+
+def test_frugal_assurance_counts_untruncated_multi_run_receipt_progress(tmp_path):
+    custody = tmp_path / 'sess-long'
+    counts = [5, 4, 3, 2]
+    for idx, n in enumerate(counts):
+        d = custody / 'units' / f'u-long-{idx:02d}'
+        d.mkdir(parents=True)
+        findings = [{'claim': f'bug-{k}'} for k in range(n)]
+        (d / 'receipt.json').write_text(json.dumps({
+            'unit': {'key': 'u-long'},
+            'started': 1000 + idx * 10,
+            'rungs': [{'route': 'r1', 'audit': {'verdict': 'REVISE', 'findings': findings}}],
+            'result': {'applied': False, 'verdict': 'NOT_REVIEWED', 'reason': work_units.AUDIT_REFUSED},
+        }), encoding='utf-8')
+    final = custody / 'units' / 'u-long-04'
+    final.mkdir(parents=True)
+    (final / 'receipt.json').write_text(json.dumps({
+        'unit': {'key': 'u-long'},
+        'started': 1050,
+        'rungs': [{'route': 'r1', 'audit': {'verdict': 'ACCEPT', 'findings': []}}],
+        'result': {'applied': True, 'verdict': 'VERIFIED'},
+    }), encoding='utf-8')
+
+    summary = frugal_assurance.summarize_custody(custody)
+    # 5 -> 4 -> 3 -> 2 -> ACCEPT = 3 strictly progressing revisions and max streak 4 (not truncated to 3!).
+    assert summary['progressed_revisions'] == 3
+    assert summary['max_consecutive_refusals'] == 4
+    assert summary['units_executed'] == 5
+    assert summary['units_applied'] == 1
+    assert summary['finite_closure_ok'] is True
