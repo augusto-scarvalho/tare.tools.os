@@ -151,6 +151,10 @@ class ExplorationTools:
         from .native_spend import total_amounts
         return total_amounts(r.get('usd_committed', r.get('usd_reserved', '0')) for r in delegation.records(self.root))
 
+    def spend_references(self):
+        from .native_spend import merge_reference_labels
+        return merge_reference_labels(delegation.records(self.root))
+
     def observations(self):
         return {**self.tools.observations(), 'delegation': delegation.summary(self.root)}
 
@@ -302,6 +306,12 @@ class ExplorationTools:
             elif execution_resources.selected('money'):
                 from .native_spend import outcome_commitment
                 row['usd_committed'] = outcome_commitment(outcome)
+            from .native_spend import record_reference_labels
+            record_reference_labels(row, outcome)
+            if row.get('calls_used') == 0 and row.get('usd_committed') == '0' and not (
+                    (outcome.get('spend') or {}).get('reference_sources') or (outcome.get('cost') or {}).get('reference_sources')):
+                row.pop('reference_sources', None)
+                row.pop('reference_prices_read', None)
             if outcome['status'] == 'PROPOSED' and (report is not None or (child/'artifact.json').exists()):
                 report = report or read_input(child/'artifact.json')['artifact']['payload']
                 # Lines tare showed the explorer count as read: their files become sources at the hash tare read
@@ -553,6 +563,9 @@ class ExplorationTools:
                    repository_root=self.state['config']['repositories'][args['repository']])
         if resources.selected('money'):
             row['usd_committed'] = None
+        if usd > 0 or resources.selected('money'):
+            from .native_spend import record_deployment_reference
+            record_deployment_reference(row, deployment)
         from .execution_scope import current
         scope = current()
         # Selection mode only; the durable intent itself declares no execution.

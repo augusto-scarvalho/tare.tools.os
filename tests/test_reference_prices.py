@@ -255,9 +255,9 @@ def test_a_failed_empty_reshaped_or_partial_reading_keeps_the_last_good_one(read
         assert prices.refresh_reading(later + i*7200, fetch=lambda f=fetch: calls.append(1) or f()) == reading
         assert prices.reading()['read_at'] == NOW
     assert len(calls) == 5
-    # A new reading keeps the day a price was first read while it holds, and moves it when the price changes.
+    # A new reading keeps the day a price was first read while it holds, and moves it when an increase takes effect.
     changed = models_dev()
-    changed['anthropic']['models']['claude-fable-5-2']['cost']['input'] = 7
+    changed['anthropic']['models']['claude-fable-5-2']['cost']['input'] = 9
     fresh = prices.refresh_reading(later + 5*7200, fetch=lambda: changed)
     assert fresh['read_at'] == later + 5*7200 and fresh['models']['anthropic/claude-haiku-5-5']['since'] == '2026-11-14'
     assert fresh['models'][FABLE]['since'] == '2026-11-16'
@@ -640,3 +640,207 @@ def test_setup_refresh_says_when_the_network_read_failed(keys, monkeypatch, caps
     assert environment.main(['--refresh']) == 0
     assert ('tare setup: reference prices tried, not read (OSError: network is unreachable); there is none yet.'
             in capsys.readouterr().err)
+
+
+def test_mixed_price_change_applies_increase_immediately_and_holds_drop_until_next_utc_day(reading):
+    """Increases apply on the spot (never under-reserving); drops require confirmation on a later UTC day."""
+    day2 = NOW + 86400        # 2026-11-15
+    day3 = NOW + 2 * 86400    # 2026-11-16
+    mixed = models_dev()
+    fable_cost(mixed).update(input=12, output=10)  # input UP (8->12), output DOWN (40->10)
+
+    r2 = prices.refresh_reading(day2, fetch=lambda: mixed)
+    assert r2['read_at'] == day2  # reading never freezes
+    assert rates(route('claude-fable-5-2'))['uncached_input_tokens'] == '12'
+    assert rates(route('claude-fable-5-2'))['output_tokens'] == '40'
+    assert r2['models'][FABLE]['pending_drops']['base']['output_tokens'] == {'value': '10', 'first_seen': '2026-11-15'}
+
+    # Re-reading on the same UTC day (e.g., clock moved back) cannot confirm the drop.
+    r2_same = prices.refresh_reading(day2 - 3600, fetch=lambda: mixed)
+    assert r2_same['read_at'] == day2 - 3600
+    assert rates(route('claude-fable-5-2'))['output_tokens'] == '40'
+
+    # A second distinct UTC day observing 10 confirms the drop and clears pending_drops.
+    r3 = prices.refresh_reading(day3, fetch=lambda: mixed)
+    assert rates(route('claude-fable-5-2'))['output_tokens'] == '10'
+    assert 'pending_drops' not in r3['models'][FABLE]
+    assert r3['models'][FABLE]['since'] == '2026-11-16'
+
+
+def test_transient_drop_recovers_and_stair_stepped_drop_confirms_conservative_ceiling(reading):
+    day2, day3, day4 = NOW + 86400, NOW + 2 * 86400, NOW + 3 * 86400
+    # Transient drop on Day 2 recovered on Day 3 never lowers active price.
+    d2 = models_dev()
+    fable_cost(d2)['input'] = 1
+    fable_cost(d2)['output'] = 20  # stair-step part 1 (40 -> 20)
+    prices.refresh_reading(day2, fetch=lambda: d2)
+    assert rates(route('claude-fable-5-2'))['uncached_input_tokens'] == '8'
+    assert rates(route('claude-fable-5-2'))['output_tokens'] == '40'
+
+    # Day 3: input recovers to 8; output drops further to 10 -> confirms 20 (conservative ceiling), holds 10 for Day 4.
+    d3 = models_dev()
+    fable_cost(d3)['output'] = 10
+    r3 = prices.refresh_reading(day3, fetch=lambda: d3)
+    assert rates(route('claude-fable-5-2'))['uncached_input_tokens'] == '8'
+    assert rates(route('claude-fable-5-2'))['output_tokens'] == '20'
+    assert r3['models'][FABLE]['pending_drops']['base']['output_tokens'] == {'value': '10', 'first_seen': '2026-11-16'}
+
+    # Day 4: output still 10 -> confirmed at 10.
+    prices.refresh_reading(day4, fetch=lambda: d3)
+    assert rates(route('claude-fable-5-2'))['output_tokens'] == '10'
+
+
+def test_removed_model_retains_history_so_remove_and_readd_cannot_bypass_drop_guard(reading):
+    day2, day3, day4 = NOW + 86400, NOW + 2 * 86400, NOW + 3 * 86400
+    glm = route('zai.glm-5', 'https://bedrock-runtime.us-east-1.amazonaws.com', 'bedrock-converse')
+    without_glm = models_dev()
+    del without_glm['amazon-bedrock']['models']['zai.glm-5']
+    r2 = prices.refresh_reading(day2, fetch=lambda: without_glm)
+    assert rates(glm) is None
+    assert 'amazon-bedrock/zai.glm-5' in r2['history']
+
+    # Re-added on Day 3 at a poisoned low price (3.2 -> 0.2): held at 3.2 on Day 3 using retained history.
+    cheap_glm = models_dev()
+    cheap_glm['amazon-bedrock']['models']['zai.glm-5']['cost']['output'] = 0.2
+    prices.refresh_reading(day3, fetch=lambda: cheap_glm)
+    assert rates(glm)['output_tokens'] == '3.2'
+
+    # Confirmed on Day 4 -> drops to 0.2.
+    prices.refresh_reading(day4, fetch=lambda: cheap_glm)
+    assert rates(glm)['output_tokens'] == '0.2'
+
+
+def test_removed_context_surcharge_tier_waits_for_next_utc_day(reading):
+    from compute_plane.native_usage import tariff_rates
+    day2, day3 = NOW + 86400, NOW + 2 * 86400
+    haiku = route('claude-haiku-5-5')
+    no_tier = models_dev()
+    no_tier['anthropic']['models']['claude-haiku-5-5']['cost']['tiers'] = []
+
+    # Day 2: tier disappears from models.dev -> still retained to prevent under-reserving long-context calls.
+    prices.refresh_reading(day2, fetch=lambda: no_tier)
+    _, t2 = settings(haiku)
+    assert t2.tiers_json is not None
+    assert tariff_rates(t2, None)['output_tokens'] == '2.5'
+
+    # Day 3: tier still absent -> removal confirmed.
+    prices.refresh_reading(day3, fetch=lambda: no_tier)
+    _, t3 = settings(haiku)
+    assert t3.tiers_json is None
+    assert tariff_rates(t3, None)['output_tokens'] == '0.5'
+
+
+def test_tier_removal_never_masks_base_increase_and_new_lower_tier_waits_for_confirmation(reading):
+    from compute_plane.native_usage import tariff_rates
+    day2, day3, day4 = NOW + 86400, NOW + 2 * 86400, NOW + 3 * 86400
+    haiku_wide = route('claude-haiku-5-5', window=250000)
+
+    # Case 1: New 150k tier priced BELOW the existing 100k tier (output 2.5 -> 1.0) must wait for Day 3!
+    lower_tier = models_dev()
+    haiku_cost = lower_tier['anthropic']['models']['claude-haiku-5-5']['cost']
+    haiku_cost['tiers'].append({
+        'input': 0.2, 'output': 1.0, 'cache_read': 0.02, 'cache_write': 0.25,
+        'tier': {'type': 'context', 'size': 150000},
+    })
+    prices.refresh_reading(day2, fetch=lambda: lower_tier)
+    _, t2 = settings(haiku_wide)
+    assert tariff_rates(t2, 200000)['output_tokens'] == '2.5'  # held at prior 100k rate on Day 2
+
+    prices.refresh_reading(day3, fetch=lambda: lower_tier)
+    _, t3 = settings(haiku_wide)
+    assert tariff_rates(t3, 200000)['output_tokens'] == '1.0'  # confirmed on Day 3
+
+    # Case 2: Base rates jump ABOVE the old 100k tier (output 0.5 -> 10) while the tiers disappear:
+    # the old 100k tier (output 2.5) must NOT mask the new base (10) above 100k!
+    base_jump = models_dev()
+    base_jump['anthropic']['models']['claude-haiku-5-5']['cost'].update(
+        input=2, output=10, cache_read=0.2, cache_write=2.5, tiers=[],
+    )
+    prices.refresh_reading(day4, fetch=lambda: base_jump)
+    _, t4 = settings(haiku_wide)
+    assert tariff_rates(t4, 120000)['output_tokens'] == '10'
+    assert tariff_rates(t4, 200000)['output_tokens'] == '10'
+
+
+def test_parent_own_tariff_spend_report_propagates_child_reference_labels(reading, tmp_path):
+    from compute_plane.native_usage import UsageContract, UsageTariff
+    from relay import native_spend
+    from tare_tools_agent_runtime import ConversationLog
+    from test_native_spend import Adapter
+
+    own = UsageTariff('USD', 'operator contract', '2026-11-01', json.dumps(
+        {'uncached_input_tokens': '1', 'cache_read_tokens': '0.1', 'cache_write_tokens': '1', 'output_tokens': '2'}))
+    ref = prices.reference(route('claude-fable-5-2')['native_profile'])
+    child_receipt = {'amount_committed': '0.05'}
+    native_spend.record_reference_labels(child_receipt, {
+        'spend': {'reference_sources': [ref['source']], 'reference_prices_read': [ref['effective_at']]},
+    })
+    assert child_receipt['reference_sources'] == [ref['source']]
+    assert child_receipt['reference_prices_read'] == ['2026-11-14']
+
+    # Also verify pre-dispatch marking on a reference-priced deployment.
+    pre_row = {}
+    native_spend.record_deployment_reference(pre_row, route('claude-fable-5-2'))
+    assert pre_row['reference_sources'] == [ref['source']]
+    assert pre_row['reference_prices_read'] == ['2026-11-14']
+
+    # Parent with its OWN confirmed tariff carries child reference labels into its spend report.
+    model = native_spend.SpendModel(
+        Adapter(),
+        policy=native_spend.SpendPolicy('5', 'USD'),
+        tariff=own,
+        contract=UsageContract('anthropic-exclusive', 'fixture'),
+        journal=ConversationLog(),
+        external_committed=lambda: Decimal('0.05'),
+        external_references=lambda: native_spend.merge_reference_labels([child_receipt]),
+    )
+    report = model.report()
+    assert report['auxiliary_committed_amount'] == '0.05'
+    assert report['auxiliary_reference_priced'] is True
+    assert report['reference_sources'] == [ref['source']]
+    assert report['reference_prices_read'] == ['2026-11-14']
+
+
+def test_provider_spend_remaining_and_quota_keep_reference_dates_and_sources(reading):
+    from relay import provider_quota, provider_spend
+    dep = select('claude-api-fable-5-2')
+    ref = prices.reference(dep['native_profile'])
+    provider_spend.declare('anthropic-api', 10.0, now=NOW)
+    provider_spend.record(dep, [{
+        'call_id': 'c1',
+        'cost': {'currency': 'USD', 'known_amount': '0.25', 'tariff': ref},
+        'normalized': {'tokens': {'input_tokens': 1000, 'output_tokens': 500}},
+    }], now=NOW + 10)
+    rem = provider_spend.remaining('anthropic-api', now=NOW + 20)
+    assert rem['at_reference_prices'] == 0.25
+    assert rem['reference_prices_read'] == ['2026-11-14']
+    assert rem['reference_sources'] == [ref['source']]
+
+    text = provider_quota.render({
+        'observed_at': NOW + 20,
+        'accounts': [{
+            'account': 'anthropic-api', 'name': 'Anthropic API', 'kind': 'credit', 'status': 'DECLARED', 'credit': rem, 'notes': [],
+        }],
+    }, now=NOW + 20)
+    assert 'read 2026-11-14' in text
+
+
+def test_refresh_and_startup_failures_leave_durable_attempt_record(keys, monkeypatch):
+    from relay import native_serve, provider_quota
+    # Failed refresh writes status=failed and reason to reference-prices-attempt.json.
+    assert prices.refresh_reading(NOW, fetch=lambda: (_ for _ in ()).throw(OSError('offline'))) is None
+    att = prices.last_attempt()
+    assert att is not None and att['status'] == 'failed' and 'OSError: offline' in att['reason']
+
+    # Successful refresh overwrites with status=ok.
+    assert prices.refresh_reading(NOW + 4000, fetch=models_dev) is not None
+    att_ok = prices.last_attempt()
+    assert att_ok is not None and att_ok['status'] == 'ok' and att_ok['read_at'] == NOW + 4000
+
+    # Startup unexpected exception in refresh_reading() leaves a failed attempt record instead of failing silently.
+    monkeypatch.setattr('relay.cli_discovery.discover', lambda: [])
+    monkeypatch.setattr(prices, 'refresh_reading', broken_refresh)
+    monkeypatch.setattr(provider_quota, 'refresh', lambda: None)
+    native_serve.discover_clis()
+    att_crash = prices.last_attempt()
+    assert att_crash is not None and att_crash['status'] == 'failed' and 'a bug in the refresh' in att_crash['reason']

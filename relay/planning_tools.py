@@ -562,6 +562,11 @@ class PlanningTools:
         return total_amounts([*(r.get('amount_committed', '0') for r in records(self.root)),
                               inner() if callable(inner) else Decimal(0)])
 
+    def spend_references(self):
+        inner = getattr(self.tools, 'spend_references', None)
+        from .native_spend import merge_reference_labels
+        return merge_reference_labels([*records(self.root), inner() if callable(inner) else {}])
+
     @for_role('planner')
     def choose(self, args, kinds=None, *, min_trigger_limit=None, exclude=()):
         """`kinds`: the recorded demand's types of work, which order only an automatic choice (no pin, no route the
@@ -723,6 +728,9 @@ class PlanningTools:
         allowance, parent_spend = self.allowance(deployment)
         row = {'status': 'RUNNING', 'request_sha256': identity, 'route': name,
                'calls_reserved': calls, 'amount_committed': allowance}
+        if allowance not in (None, '0') or resources.selected('money'):
+            from .native_spend import record_deployment_reference
+            record_deployment_reference(row, deployment)
         if demand_id is not None:
             row['demand_id'] = demand_id
             row['planning_revision']=revision
@@ -913,6 +921,8 @@ class PlanningTools:
         planner_calls = attempt_calls
         row['calls_used'] = planner_calls
         row['amount_committed'] = attempt_spend
+        from .native_spend import record_reference_labels
+        record_reference_labels(row, outcome)
 
         # Bounded 1-shot automatic escalation when an unpinned planner hits a compaction loop on a smaller window.
         from .execution_scope import current as current_scope
@@ -960,6 +970,9 @@ class PlanningTools:
                         row.pop('calls_used', None)
                         row['calls_reserved'] = (attempt_calls + esc_calls) if esc_calls is not None else None
                         row['amount_committed'] = _combine_amounts(attempt_spend, esc_allowance)
+                        if esc_allowance not in (None, '0') or resources.selected('money'):
+                            from .native_spend import record_deployment_reference
+                            record_deployment_reference(row, esc_deployment)
                         row['executed_decision'] = executed_decision(
                             esc_trace.get('mode'), esc_name, esc_trace.get('visited', [esc_name]),
                             esc_trace.get('skipped', []))
@@ -980,6 +993,7 @@ class PlanningTools:
                         planner_calls = attempt_calls + esc_used
                         row['calls_used'] = planner_calls
                         row['amount_committed'] = _combine_amounts(attempt_spend, esc_spent)
+                        record_reference_labels(row, esc_outcome)
                         attempts.append(executed_attempt(esc_deployment, {
                             'status': esc_outcome['status'], 'reason': esc_outcome.get('reason'),
                             'failure_code': esc_outcome.get('failure_code')}))
@@ -1164,17 +1178,21 @@ class PlanningTools:
         if calls is not None:
             row['calls_used'] = before+calls
         row['amount_committed'] = money if allowance is None else None if money is None else str(Decimal(money)+Decimal(allowance))
+        if allowance not in (None, '0') or resources.selected('money'):
+            from .native_spend import record_deployment_reference
+            record_deployment_reference(row, deployment)
         save_json(receipt_path, row)
         return calls, seconds, allowance, parent_spend, before, money
 
     def settle(self, row, session, calls, before, money, outcome, parent_spend, allowance):
         """Replace the reservation of `fund` by what the child used; returns its model calls."""
         from .delegation_tools import count_calls
-        from .native_spend import total_amounts
+        from .native_spend import record_reference_labels, total_amounts
         used = count_calls(session) if (session/'journal.jsonl').is_file() else (calls or 0)
         row['calls_used'] = before+used
         cost = total_amounts([money, self.spent(outcome, parent_spend, allowance)])
         row['amount_committed'] = None if cost is None else str(cost)
+        record_reference_labels(row, outcome)
         return used
 
     def revise(self, row, receipt_path, job, deployment, config, compose, mission, artifact, review, control):

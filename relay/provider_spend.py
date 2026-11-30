@@ -411,6 +411,27 @@ def declare(name, usd, now=None, renews=None, window=None, expires=None, dry=Fal
     return entry
 
 
+def reference_details(name, since):
+    """(usd, sorted reference_sources, sorted reference_prices_read) for reference-priced spend rows since `since`."""
+    total, sources, dates = 0.0, set(), set()
+    try:
+        with open(folder()/'provider-spend.jsonl', encoding='utf-8') as ledger:
+            for line in ledger:
+                try:
+                    row = json.loads(line)
+                    if row['account'] == name and row['at'] >= since and row.get('reference'):
+                        total += float(row['usd'])
+                        if isinstance(row.get('price_source'), str) and row['price_source']:
+                            sources.add(row['price_source'])
+                        if isinstance(row.get('price_read'), str) and row['price_read']:
+                            dates.add(row['price_read'])
+                except (ValueError, KeyError, TypeError):
+                    continue
+    except OSError:
+        pass
+    return round(total, 6), sorted(sources), sorted(dates)
+
+
 def remaining(name, now=None):
     """The declared balance less what tare recorded since, or None when none was declared. A renewing credit is the
     stated balance until its first renewal and the grant again from each renewal on, never what was left before."""
@@ -431,7 +452,10 @@ def remaining(name, now=None):
         if since < start:  # renewed since it was stated
             balance = {**balance, 'usd': total}
             since = start
-    reference = spent(name, since, reference=True)
+    reference, ref_sources, ref_dates = reference_details(name, since)
     return {'currency': 'USD', 'total': total, 'declared_at': balance['at'],
             'remaining': round(balance['usd'] - spent(name, since), 6), **extra,
-            **({'at_reference_prices': reference} if reference else {})}
+            **({'at_reference_prices': reference,
+                **({'reference_prices_read': ref_dates} if ref_dates else {}),
+                **({'reference_sources': ref_sources} if ref_sources else {})}
+               if reference else {})}

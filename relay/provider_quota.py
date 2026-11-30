@@ -788,8 +788,10 @@ def render(report, now=None):
                              + (used_first(*pace, 'time to its lapse' if credit.get('stated') else 'cycle') if pace else '')
                              + (' · its routes are left out while nothing is left' if credit['remaining'] <= 0 else ''))
                 if credit.get('at_reference_prices'):
+                    dates = credit.get('reference_prices_read') or []
+                    read_note = f" (read {', '.join(dates)})" if dates else ''
                     lines.append(f"    US$ {credit['at_reference_prices']:.2f} of that use is valued at models.dev "
-                                 'reference prices, not confirmed tariffs: the balance is only as exact as they are.')
+                                 f"reference prices, not confirmed tariffs{read_note}: the balance is only as exact as they are.")
                 lines += ['    ' + note for note in account.get('notes', [])]
                 continue
             lines.append(head)
