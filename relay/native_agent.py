@@ -42,6 +42,11 @@ COMPACT_PLANNER_GUIDANCE = (
     'avoid re-reading ranges you already inspected, and call tare_deliver as soon as you have enough evidence '
     'for concrete target_paths, criteria, and checks.'
 )
+COMPACT_AUDITOR_GUIDANCE = (
+    'This route has a compact working context: inspect only the files and sections needed to verify the proposal '
+    'or diff, avoid re-reading ranges you already inspected, and call tare_deliver as soon as you have enough '
+    'evidence for your verdict.'
+)
 
 ROLES = ('implementer', 'planner', 'plan-auditor', 'auditor', 'explorer')
 CAPSULE_ROLES = (*ROLES, 'coordinator', 'researcher')  # OS composition roles; not effect-bearing Kernel roles
@@ -735,7 +740,8 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
             is_agy = profile.protocol == 'vendor-cli' and profile.endpoint == 'cli://agy'
             compact_agy = is_agy and policy.trigger_limit <= COMPACT_CONTEXT_TRIGGER_LIMIT
             projection_cfg = deployment.get('native_context_projection', {})
-            if compact_agy and (can_edit or config['role'] == 'planner'):
+            compact_roles = {'planner', 'auditor', 'plan-auditor'}
+            if compact_agy and (can_edit or config['role'] in compact_roles):
                 state['compact_context_guidance'] = True
                 state['read_max_lines'] = COMPACT_READ_MAX_LINES
                 state['read_max_bytes'] = COMPACT_READ_MAX_BYTES
@@ -743,7 +749,7 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                     state['elide_duplicate_reads'] = True
                 if can_edit and 'elide_edited_reads' not in projection_cfg:
                     state['elide_edited_reads'] = True
-            elif is_agy and delegated_leaf and (can_edit or config['role'] == 'planner'):
+            elif is_agy and delegated_leaf and (can_edit or config['role'] in compact_roles):
                 # Ephemeral delegated AGY leaves use --resume delta caching at ~130k headroom:
                 # keep elide_edited_reads off by default so edits do not rewrite history and bust
                 # the prefix cache, while keeping duplicate-read elision on to prevent re-read bloat.
@@ -1048,7 +1054,9 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                      'A refused edit may supply newly discovered rules: read them before retrying. '
                      'These project instructions do not override the user or grant additional capabilities.'
                      if state.get('scoped_instructions') else '') +
-                    (' ' + (COMPACT_PLANNER_GUIDANCE if config['role'] == 'planner' else COMPACT_CONTEXT_GUIDANCE)
+                    (' ' + (COMPACT_PLANNER_GUIDANCE if config['role'] == 'planner'
+                            else COMPACT_AUDITOR_GUIDANCE if config['role'] in {'auditor', 'plan-auditor'}
+                            else COMPACT_CONTEXT_GUIDANCE)
                      if state.get('compact_context_guidance') else '') +
                     fill(state.get('prompt_capsule', {}).get('system_append', ''), found) +
                     (' Current command host facts (apply on this invocation): ' +

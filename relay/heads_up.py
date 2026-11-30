@@ -697,8 +697,28 @@ def score(turn, found):
     return 1 / (1 + math.exp(-max(min(z, 30), -30)))
 
 
+def _normalized_text(text):
+    return ' '.join((text or '').casefold().split()).strip(' .!?;:')
+
+
+def _reply_sentences(reply):
+    parts = re.split(r'[\n]+|(?<=[.!?])\s+', reply or '')
+    out = set()
+    for part in parts:
+        cleaned = re.sub(r'^\s*(?:[-*•]|\d+[.)])\s+', '', part)
+        norm = _normalized_text(cleaned)
+        if norm:
+            out.add(norm)
+    return out
+
+
 def said_already(turn, note):
-    """Hosted Jev's probability that the reply already says what the note says, or None without an answer."""
+    """Hosted Jev's probability that the reply already says what the note says, or None without an answer.
+    Short-circuits deterministically (1.0, no model call) only when the normalized note matches a standalone
+    sentence/line of the assistant reply (never an embedded clause that might be negated)."""
+    norm_note = _normalized_text(note)
+    if len(norm_note) >= 16 and norm_note in _reply_sentences(turn.get('reply')):
+        return 1.0
     from .turn_engine import judge_many
     state = json.dumps({'assistant_final_reply': _clip(turn['reply'], 6000), 'note': note}, ensure_ascii=False)
     return (judge_many(state, {'already_said': ALREADY_SAID}, timeout=10).get('yes') or {}).get('already_said')
@@ -737,8 +757,10 @@ def notes(turn, *, seen=(), observed=None, pace=None):
         p = score(turn, found)
         since, held = pace.get('since', 0) + 1, list(pace.get('held') or [])
         kinds = events(turn, found)
-        why = 'event' if kinds else 'score' if p >= FORWARD_AT else 'cadence' if since >= EVERY else None
-        pace.update(since=0 if why else since, held=[] if why else hold(held, turn))
+        has_evidence = bool(kinds or turn.get('steps') or held or found)
+        why = ('event' if kinds else 'score' if p >= FORWARD_AT else 'cadence' if since >= EVERY else None) if has_evidence else None
+        pace.update(since=0 if why else (since if has_evidence else pace.get('since', 0)),
+                    held=[] if why else (hold(held, turn) if has_evidence else held))
         new, attempts = write(writer_record(window(turn, held)), list(seen), certain(turn)) if why else ([], [])
         redundant = said_already(turn, new[0]) if new else None
         if redundant is not None and redundant >= REDUNDANT_AT:

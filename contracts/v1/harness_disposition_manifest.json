@@ -2961,8 +2961,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 54575,
-      "sha256": "0827d56d94cc5eac91e5abc4067970a7f431d1223a37efa053817c60b21b8fe5"
+      "size_bytes": 55500,
+      "sha256": "8c6d5ef38b05bd82b0fd8d730e3b20c0fc3e03366ace1bf6e6eb04d03420cc0a"
     },
     {
       "name": "human_wait.py",
@@ -3081,8 +3081,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 142642,
-      "sha256": "5fb028d8fe969aafa5163af044b4f08ce6dd636c344c923a7edd4ecc033f2173"
+      "size_bytes": 143143,
+      "sha256": "9796828a23b5ac16c82e2aa7c7055443bc31f6dad00ef1aaa6cd60942afaafab"
     },
     {
       "name": "native_artifacts.py",
@@ -3571,8 +3571,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 84792,
-      "sha256": "0c60ba2600a9091f7cf53b10474827aafdaebf01318d940256cf912c8be8e76a"
+      "size_bytes": 84941,
+      "sha256": "53fb89b75ac6bb97fb24d35803d707642a3d9bed8d77d4cb2d5c83223c29860a"
     },
     {
       "name": "project_admission.py",

@@ -67,7 +67,8 @@ CRITIC_REVISION = ('A frugal critic reviewed the previous plan against the reque
                    'critic_findings: advice, not orders. For each one, decide: apply it, or keep the plan as it is and say '
                    'why in `remaining`. Apply a BLIND SPOT only if the request or the code supports it. Apply an EXCESS by '
                    'deleting the item, not by replacing it with something else. Change nothing the findings do not touch. '
-                   'Deliver the complete revised plan.')
+                   'Keep the revised plan compact (well under 32 KiB): edit only items touched by the findings and omit '
+                   'long code or prose quotes. Deliver the complete revised plan.')
 PREVIOUS_PLAN = ('The attached prior plan is advisory. Reuse valid work; inspect only changed scope and missing evidence. '
                  'Preserve all current criteria and retain the previous candidate where its paths remain authorized.')
 # Creative/asset work types (task_types.json) whose verification is the produced artifact itself, not a code plan audit.
