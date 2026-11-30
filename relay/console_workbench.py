@@ -758,6 +758,11 @@ class ConversationWorkbench:
                         own += context_recall.usage_rows(self.assistant_session)
                     except Exception:
                         pass  # Read-only context recall explanation must never hide ANY other Usage row.
+                    try:
+                        from . import trajectory_scanner
+                        own += trajectory_scanner.usage_rows(self.assistant_session, project_root=root)
+                    except Exception:
+                        pass  # Read-only trajectory scan must never hide ANY other Usage row.
                 rows = own + flow_rows or rows
                 baseline = None
                 try:
