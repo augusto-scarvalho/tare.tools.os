@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 447,
+  "total_modules": 448,
   "modules": [
     {
       "name": "acceptances.py",
@@ -2551,8 +2551,18 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator views and draft composition; Runtime retains execution authority.",
-      "size_bytes": 47907,
-      "sha256": "818688579a1c451f51a5cdf2d09257f0bb68740fe3a69d5e6b12f39af9ec4312"
+      "size_bytes": 48210,
+      "sha256": "79477b90c6f521c1ab6666f3885de81347ae9c0ba38d076fbd8041ffe8e9341b"
+    },
+    {
+      "name": "context_recall.py",
+      "path": "tare.tools.os/relay/context_recall.py",
+      "size_bytes": 32938,
+      "sha256": "5232adaf5886a73b1f80a886ef30a8222907d209edfe8cb268a339b4b30de4cf",
+      "summary": "Read-only exact historical recall qualification and context-selection explanation (MEM-01/MEM-02/AQA-10).",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "Qualifies exact historical recall and explains context selection/delivery over existing custody journals without adding a new database."
     },
     {
       "name": "continuity_panel.py",
