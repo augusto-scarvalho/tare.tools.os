@@ -822,7 +822,8 @@ def save(root, value):
 
 
 def source_state(config, paths):
-    """Only the plan's literal targets, including absence; never scan the whole project."""
+    """Only the plan's literal targets, including absence and tracked gitlink pins; never scan the whole project."""
+    from .challenger_workspace import current_gitlink_pin, gitlink_commit
     result = {}
     for repository, names in paths.items():
         base = Path(config['repositories'][repository]).resolve()
@@ -831,6 +832,10 @@ def source_state(config, paths):
             if not path.resolve().is_relative_to(base):
                 raise ValueError('Planned source redirects outside the project.')
             if path.is_dir():
+                if gitlink_commit(base, name) is not None:
+                    clean, pin = current_gitlink_pin(base, name)
+                    result[repository+':'+name] = ('gitlink:' + pin) if (clean and pin) else 'gitlink:dirty'
+                    continue
                 raise ValueError('Plan literal files, not entire directories.')
             result[repository+':'+name] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
     return result
@@ -986,8 +991,9 @@ def task_plan(root, config, task, result):
     executable = {**config, 'conversation_flow': True,
                   'verifiers': {**config['verifiers'], **detected_checks(config), **host_checks(config, unit)}}
     problems = lint(executable, proposal)
+    from .challenger_workspace import gitlink_commit
     for path in unit['target_paths']:
-        if (Path(config['repositories'][repository])/path).is_dir():
+        if (Path(config['repositories'][repository])/path).is_dir() and gitlink_commit(config['repositories'][repository], path) is None:
             problems.append('Name literal target files, not entire directories: '+path)
     if not problems:
         from .conversation_workspace import ignored_targets

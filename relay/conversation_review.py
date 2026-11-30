@@ -73,9 +73,9 @@ def paired_satellite_references():
     return records
 
 
-def satellite_context(config, unit, tree):
+def satellite_context(config, unit, tree, changed=None):
     """Derive source selection from host repositories, never a candidate-authored report."""
-    from .challenger_workspace import cached_inventory, _offline_git
+    from .challenger_workspace import GitlinkPin, cached_inventory, _offline_git
     repositories = config.get('repositories') or {}
     project = repositories.get(unit.get('repository')) or next(iter(repositories.values()), None)
     rows = []
@@ -89,17 +89,23 @@ def satellite_context(config, unit, tree):
         remaining, sources = [], []
         paired = {r['satellite']: r for r in paired_satellite_references() if 'root' in r}
         fallback = False
+        changed_map = changed if isinstance(changed, dict) else {}
         for row in rows:
             available = row.pop('available', False)
+            pin_change = changed_map.get(row['path'])
+            expected_commit = pin_change.commit if isinstance(pin_change, GitlinkPin) else row['commit']
             try:
                 if not available:
                     raise ValueError('local pin unavailable')
                 candidate = Path(tree)/row['path']
                 observed = _offline_git(candidate, 'rev-parse', 'HEAD', deadline=time.monotonic()+30).decode().strip()
                 top = _offline_git(candidate, 'rev-parse', '--show-toplevel', deadline=time.monotonic()+30).decode().strip()
-                if observed != row['commit'] or Path(top).resolve() != candidate.resolve():
+                if observed != expected_commit or Path(top).resolve() != candidate.resolve():
                     raise ValueError('candidate pin absent')
-                sources.append(row)
+                if isinstance(pin_change, GitlinkPin):
+                    sources.append({**row, 'commit': expected_commit, 'previous_commit': row['commit']})
+                else:
+                    sources.append(row)
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 reference = paired.get(row['path'])
                 if reference:
@@ -107,7 +113,7 @@ def satellite_context(config, unit, tree):
                     fallback = True
                 else:
                     sources.append(row)
-                    remaining.append('Missing local pinned source '+row['path']+' at '+row['commit'])
+                    remaining.append('Missing local pinned source '+row['path']+' at '+expected_commit)
         return {'branch': 'paired-runtime' if fallback else 'candidate-pins',
                 'sources': sources, 'remaining': remaining}
     sources = paired_satellite_references()
@@ -783,7 +789,7 @@ def _review(owner, task, tree, producer, unit, changed, checks, control, *, _una
     diff,projections,json_views,raw_diff_sha256,failure=prepare(tree,changed)
     if failure:return failure
     planner, planner_proof = planner_source(owner.root, task.get('plan') or {})
-    satellites = satellite_context(owner.state['config'], unit, tree)
+    satellites = satellite_context(owner.state['config'], unit, tree, changed=changed)
     identity_input={'task': task['id'], 'objective': task['objective'],
         'satellite_sources': satellites,
         'criteria': task['criteria'], 'plan': task['plan']['sha256'],
