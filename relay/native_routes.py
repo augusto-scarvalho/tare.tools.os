@@ -429,8 +429,10 @@ def _ranked(role, producer=None, *, check_resources=False, work_type=None):
     table = configured(); decisions = []; eligible = []; credentials = {}; seen = set()
     from . import route_facts
     from .execution_scope import current
-    from .provider_quota import lapse_order, surplus
+    from .plan_consumption import subscription_task_cost
+    from .provider_quota import cached as cached_quota_reading, lapse_order, surplus
     lapsing = {}  # one ranking reads the quota file and each account's spend once
+    quota_snapshot = cached_quota_reading() if role in CHEAPEST else None
     fact_cache = {}; evidence = route_facts.supplied_evidence(); observed_facts = {}
     from .turn_engine import cross_vendor_first
     first = bool(author) and cross_vendor_first()  # off: --any_vendor_auditor or /routes
@@ -528,8 +530,14 @@ def _ranked(role, producer=None, *, check_resources=False, work_type=None):
         else:
             shown = ()
         # Among pay-per-token routes tied up to here, a route with a figure goes first, the best value first; a metered
-        # route without one, and every other kind of allowance, keep their order (the term is the same for them).
-        value = (task(deployment) or {}).get('value') if role in CHEAPEST and row['cost_tier'] == 'metered' else None
+        # route without one keeps its order. For flat-rate subscriptions, firm measured consumption + versioned monthly
+        # fees rerank only the firm-measured slots below without starving weak/unmeasured plans.
+        board_task = task(deployment) if role in CHEAPEST and row['cost_tier'] in ('metered', 'flat') else None
+        value = (board_task or {}).get('value') if row['cost_tier'] == 'metered' else None
+        sub_cost = (subscription_task_cost(deployment, quota_reading=quota_snapshot, task_info=board_task)
+                    if row['cost_tier'] == 'flat' and board_task is not None else None)
+        if sub_cost is not None:
+            decision['subscription_cost'] = sub_cost
         # A pin-only row admitted as a mirror (proven() names the row it mirrors) is that row's reserve: tied up to
         # here it goes after every route admitted otherwise; the terms before order it as any route (a cheaper
         # allowance still goes first).
@@ -546,6 +554,20 @@ def _ranked(role, producer=None, *, check_resources=False, work_type=None):
                 kept.append(item)
         eligible = kept
     eligible.sort(key=lambda item: item[0])
+    sub_reranked = False
+    if role in CHEAPEST:
+        sub_tier = COST['flat']
+        groups = {}
+        for idx, (rank_key, _, decision) in enumerate(eligible):
+            if rank_key[6] == sub_tier and decision.get('subscription_cost') is not None:
+                groups.setdefault(rank_key[:7], []).append(idx)
+        for indices in groups.values():
+            if len(indices) >= 2:
+                sub_reranked = True
+                reordered = sorted(indices, key=lambda i: (-eligible[i][2]['subscription_cost']['value'], i))
+                items = [eligible[i] for i in reordered]
+                for slot, item in zip(indices, items):
+                    eligible[slot] = item
     for position, (_, _, decision) in enumerate(eligible):
         decision['position'] = position + 1
     from .scheduling_diagnostics import diagnostic
@@ -559,8 +581,9 @@ def _ranked(role, producer=None, *, check_resources=False, work_type=None):
         'roster_sha256': author.payload['roster_sha256'] if author else None,
         'candidates': decisions, 'generation_calls': 0,
         **({'expiring_first': True} if any(d.get('expiring') for _, _, d in eligible) else {}),
+        **({'subscription_cost_ordered': True} if sub_reranked else {}),
         'cost_scope': ('Wanted class of the role, then configured cost tiers' if need else 'Configured cost tiers')
-                      + '; then, among pay-per-token routes, the score per dollar of a task on the LMArena agent board when listed'
+                      + '; then, among pay-per-token routes (and firm-measured subscriptions), the score per dollar of a task on the LMArena agent board when listed'
                       + '; no price estimate.'}
 
 

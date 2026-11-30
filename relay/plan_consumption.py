@@ -7,11 +7,17 @@ resolution) / U`. The estimate is the smallest bound of the last 7 days; the cle
 outside use on other spans cannot move it. The vendor changes quotas without notice, so older spans are never used.
 """
 import json
+import math
 import time
 from bisect import bisect_right
 from datetime import datetime
+from pathlib import Path
 
 WEEK = 7 * 86400
+# Number of budget windows in a 30-day month for converting a firm window measure into monthly API-equivalent capacity.
+# Short rolling windows ('5 h') are intentionally excluded: no user sustains 100% utilization 24/7.
+WINDOWS_PER_MONTH = {'week': 30.0 / 7.0, 'month': 1.0}
+_PLANS_CACHE = None
 # The meter's step per source (Claude and Codex report whole percents, AGY four decimals): the default resolution
 # until the series shows a smaller non-zero step of its own.
 STEP = {'claude': 0.01, 'codex': 0.01, 'agy': 0.0001}
@@ -117,11 +123,127 @@ def annotate(accounts, now):
             bucket['consumption'] = estimate(points, uses, STEP.get(name, 0.01), now)
 
 
-def line(consumption):
+def _plans_table():
+    global _PLANS_CACHE
+    if _PLANS_CACHE is None:
+        raw = json.loads(Path(__file__).with_name('subscription_plans.json').read_text(encoding='utf-8'))
+        accounts = {}
+        for acct, entries in (raw.get('accounts') or {}).items():
+            lookup = {}
+            for plan_id, row in (entries or {}).items():
+                info = {'plan_id': plan_id, 'monthly_usd': float(row['monthly_usd']),
+                        'label': row['label'], 'source': row['source'], 'as_of': raw.get('as_of')}
+                for key in (plan_id, *(row.get('aliases') or ())):
+                    lookup[' '.join(str(key).strip().lower().split())] = info
+            accounts[acct] = lookup
+        _PLANS_CACHE = accounts
+    return _PLANS_CACHE
+
+
+def plan_fee(account, plan):
+    """Look up the versioned public monthly fee for `(account, plan)` in relay/subscription_plans.json, or None."""
+    if not isinstance(account, str) or not isinstance(plan, str) or not plan.strip():
+        return None
+    norm = ' '.join(plan.strip().lower().split())
+    return (_plans_table().get(account) or {}).get(norm)
+
+
+def effective_multiplier(consumption, *, account=None, plan=None, window=None, now=None):
+    """Subscription dollars spent per US$ 1 of API-equivalent usage when `consumption` is 'firm' and still inside the
+    rolling 7-day validity window on a weekly/monthly bucket, and `(account, plan)` has an unambiguous public monthly
+    fee; else None."""
+    if not isinstance(consumption, dict) or consumption.get('state') != 'firm':
+        return None
+    measured_to = consumption.get('measured_to')
+    ref_now = time.time() if now is None else now
+    if type(measured_to) not in (int, float) or not math.isfinite(measured_to) or not (ref_now - WEEK <= measured_to <= ref_now + 300):
+        return None
+    windows = WINDOWS_PER_MONTH.get(window)
+    upp = consumption.get('usd_per_percent')
+    fee = plan_fee(account, plan)
+    if not windows or not fee or type(upp) not in (int, float) or not math.isfinite(upp) or upp <= 0:
+        return None
+    monthly_api_usd = float(upp) * 100.0 * windows
+    if not math.isfinite(monthly_api_usd) or monthly_api_usd <= 0:
+        return None
+    return fee['monthly_usd'] / monthly_api_usd, fee, float(upp)
+
+
+def subscription_task_cost(deployment, *, quota_reading=None, task_info=None, now=None):
+    """Effective subscription task cost and value for a subscription route when its covering weekly/monthly bucket is
+    'firm' (and within the 7-day validity window) and its detected plan is listed in relay/subscription_plans.json;
+    otherwise None (caller keeps class order). Never triggers network or CLI probes: uses cached quota only unless
+    `quota_reading` is explicitly passed."""
+    from . import provider_quota
+    from .model_signals import task as board_task
+    from .turn_engine import usage_account
+    account = usage_account(deployment)
+    if not account:
+        return None
+    reading = provider_quota.cached() if quota_reading is None else quota_reading
+    if not isinstance(reading, dict):
+        return None
+    entry = next((a for a in (reading.get('accounts') or ())
+                  if isinstance(a, dict) and a.get('kind') == 'subscription'
+                  and a.get('status') == 'OBSERVED' and a.get('account') == account), None)
+    if not entry:
+        return None
+    plan = entry.get('plan')
+    model = str((deployment.get('native_profile') or {}).get('model') or '').lower()
+    ref_now = time.time() if now is None else now
+    bottleneck = None
+    for bucket in entry.get('buckets') or ():
+        if not isinstance(bucket, dict) or not provider_quota.covers(account, bucket, model):
+            continue
+        found = effective_multiplier(bucket.get('consumption'), account=account, plan=plan,
+                                     window=bucket.get('window'), now=ref_now)
+        if found is None:
+            continue
+        mult, fee, upp = found
+        # Conservative bottleneck: if multiple weekly/monthly buckets cover this model, the tightest one (largest
+        # subscription dollars per API dollar) governs real cost.
+        if bottleneck is None or mult > bottleneck[0]:
+            bottleneck = (mult, fee, upp, bucket.get('window'))
+    if bottleneck is None:
+        return None
+    info = board_task(deployment) if task_info is None else task_info
+    if not isinstance(info, dict):
+        return None
+    api_cost = info.get('cost_per_task_usd')
+    base_value = info.get('value')
+    if (type(api_cost) not in (int, float) or type(base_value) not in (int, float)
+            or not math.isfinite(api_cost) or not math.isfinite(base_value) or api_cost <= 0):
+        return None
+    mult, fee, upp, window = bottleneck
+    eff_cost = float(api_cost) * mult
+    if not math.isfinite(eff_cost) or eff_cost <= 0:
+        return None
+    return {
+        'state': 'firm',
+        'account': account,
+        'plan': plan,
+        'plan_label': fee['label'],
+        'monthly_usd': fee['monthly_usd'],
+        'window': window,
+        'usd_per_percent': upp,
+        'discount_factor': round(mult, 6),
+        'api_cost_per_task_usd': float(api_cost),
+        'effective_cost_per_task_usd': round(eff_cost, 4),
+        'value': float(base_value) / mult,
+        'plans_as_of': fee['as_of'],
+    }
+
+
+def line(consumption, *, account=None, plan=None, window=None, now=None):
     """The line `tare quota` prints under a bucket."""
     if not consumption or consumption['state'] == 'none':
         return 'no measure yet'
     a, b = (datetime.fromtimestamp(consumption[k]) for k in ('measured_from', 'measured_to'))
     when = f'{a.day} to {b.day} {b:%b}' if (a.year, a.month) == (b.year, b.month) else f'{a.day} {a:%b} to {b.day} {b:%b}'
-    return (f"{'about' if consumption['state'] == 'firm' else 'at least'} US$ {consumption['usd_per_percent']:g} of "
+    text = (f"{'about' if consumption['state'] == 'firm' else 'at least'} US$ {consumption['usd_per_percent']:g} of "
             f"API-equivalent use per 1% ({consumption['state']}, measured {when})")
+    found = effective_multiplier(consumption, account=account, plan=plan, window=window, now=now)
+    if found is not None:
+        mult, fee, _ = found
+        text += f" · ~US$ {mult:.3f} per API-$1 on {fee['label']} (US$ {fee['monthly_usd']:g}/mo)"
+    return text

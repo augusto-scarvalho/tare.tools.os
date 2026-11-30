@@ -1212,14 +1212,22 @@ def class_row(unit, deployment, *, original_needs=None, retry=False):
             **({'kind': unit['kind'], 'class_source': used['source']} if unit.get('kind') else {}),
             **({'kinds': named} if parts else {})} if unit.get('needs') else
            {'kinds': named or [unit['kind']]} if named or unit.get('kind') else {})
-    # The effort it ran at, said only when `routes` asked for it: the plan's, else unit_needs cap, else the board's
-    # (`judged_effort`), each clamped to the route's supported levels.
+    # The effort it ran at, said only when `routes` asked for it: the plan's, else cost-value choice, else unit_needs
+    # cap, else the board's (`judged_effort`), each clamped to the route's supported levels.
     from .execution_team import reasoning
     from .model_choices import supported_level
+    from .model_signals import effort_value_choice
     try:
         ran = reasoning(deployment)
         wanted = stated or capped(effort_used.get('effort'), unit.get('critical'), needs=eff_needs)
-        if not stated and not unit.get('critical') and not retry and eff_needs in ('cheap', 'middling') and ran == 'medium':
+        specialized = (effort_used.get('source') not in (None, 'general', 'LMArena agent')
+                       and bool(capped(effort_used.get('effort'), unit.get('critical'), needs=eff_needs)))
+        ev_needs = original_needs or unit.get('needs')
+        ev = (effort_value_choice(deployment, needs=ev_needs, critical=bool(unit.get('critical')))
+              if not stated and not specialized else None)
+        if not stated and ev and ran == ev['effort']:
+            row.update(effort=ran, effort_from='cost_value')
+        elif not stated and not unit.get('critical') and not retry and eff_needs in ('cheap', 'middling') and ran == 'medium':
             row.update(effort=ran, effort_from='unit_needs')
         elif ran and ran == supported_level(deployment, wanted):
             row.update(effort=ran, effort_from='plan' if stated else effort_used['source'])
@@ -1331,12 +1339,14 @@ def routes(parent, chosen=None, effort=None, *, allow_parent=False, refused=None
         raise ValueError("Choose one of tare's implementer routes: " + ', '.join(allowed))
     from .model_choices import supported_level
     from .model_choices import EFFORTS
-    from .model_signals import ORDER, best_first, boards, judged, judged_effort, short
+    from .model_signals import ORDER, best_first, boards, capped, effort_value_choice, judged, judged_effort, short
     kept = boards() if (work_type or parts) and not chosen else None  # once for the whole ranking and the efforts
     def at_effort(deployment):
         """The route at the effort the coordinator fixed; else, for an automatic route, the one the plan states, else
-        the one a board judged its model at (capped at medium for first-pass non-critical cheap/middling units unless
-        the owner raised the ordinary ceiling). A hint never fails a unit: a route with no such level runs at its own."""
+        the cost-effective effort from multi-effort agent board rows (when no specialized type board requires another),
+        else the one a board judged its model at (capped at medium for first-pass non-critical cheap/middling units
+        unless the owner raised the ordinary ceiling). A hint never fails a unit: a route with no such level runs at
+        its own."""
         if effort:
             return with_effort(deployment, effort)
         if chosen:
@@ -1346,10 +1356,20 @@ def routes(parent, chosen=None, effort=None, *, allow_parent=False, refused=None
                 want = supported_level(deployment, unit_effort)
             else:
                 eff_needs = original_needs or needs
+                eff_arg = None if retry else eff_needs
                 kinds = [p['kind'] for p in parts if p.get('kind')] if parts else [work_type]
-                want = max(filter(None, (kind and judged_effort(deployment, judged(deployment, kind, kept), critical,
-                                                                needs=None if retry else eff_needs)
-                                         for kind in kinds)), key=EFFORTS.index, default=None)
+                kind_judgements = [(kind, judged(deployment, kind, kept)) for kind in kinds if kind]
+                specialized = any(
+                    u.get('source') not in ('general', 'LMArena agent')
+                    and bool(capped(u.get('effort'), critical, needs=eff_arg))
+                    for _, u in kind_judgements
+                )
+                ev = effort_value_choice(deployment, needs=eff_needs, critical=critical) if not specialized else None
+                if ev:
+                    want = ev['effort']
+                else:
+                    want = max(filter(None, (judged_effort(deployment, u, critical, needs=eff_arg)
+                                             for _, u in kind_judgements)), key=EFFORTS.index, default=None)
                 if want is None and not critical and not retry and eff_needs in ('cheap', 'middling'):
                     from .execution_team import reasoning
                     from .model_signals import CEILING, ceiling as effort_ceiling
