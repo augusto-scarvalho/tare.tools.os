@@ -1003,6 +1003,9 @@ def _review(owner, task, tree, producer, unit, changed, checks, control, *, _una
            **({'audit_label': label} if label else {})}
     if coverage_previous:
         row.update(coverage_continuation_of=identity,**({'coverage_read_before':coverage_reads} if coverage_reads is not None else {}))
+    if allowance not in (None, '0') or resources.selected('money'):
+        from .native_spend import record_deployment_reference
+        record_deployment_reference(row, deployment)
     save_json(path, row, max_bytes=MAX_RECEIPT_BYTES)  # durable intent, not evidence of dispatch
     try:
         inputs = job/'input'; inputs.mkdir()
@@ -1223,6 +1226,8 @@ def _review(owner, task, tree, producer, unit, changed, checks, control, *, _una
             spend = outcome.get('spend') or {}
             if spend.get('currency') == parent_spend.currency and spend.get('committed_amount') is not None:
                 row['amount_committed'] = spend['committed_amount']
+        from .native_spend import record_reference_labels
+        record_reference_labels(row, outcome)
         result=audit_result(outcome,owner.state['config'],unit,changed,references,reference_roots,satellites)
         result=apply_satellite_obligations(result,satellites)
         result.update(route=name, session=str(job/'session'),
@@ -1239,6 +1244,8 @@ def _review(owner, task, tree, producer, unit, changed, checks, control, *, _una
         result = {'verdict': 'INCONCLUSIVE', 'reason': str(exc)[:500], 'session': str(job/'session')}
         if not (job/'session/native-agent.json').exists() and not (job/'session/journal.jsonl').exists():
             row.update(calls_used=0, amount_committed='0')
+            row.pop('reference_sources', None)
+            row.pop('reference_prices_read', None)
             result['failure_code'] = 'PREPARATION_FAILED'
         row.update(status='FINISHED', result=result)
         save_json(path, row, max_bytes=MAX_RECEIPT_BYTES)

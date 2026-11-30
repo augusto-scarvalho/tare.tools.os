@@ -519,8 +519,12 @@ def discover_clis():
     try:  # the models.dev reference prices, at most once a day; no model call, no key sent
         from .provider_prices import refresh_reading
         refresh_reading()
-    except Exception:  # optional: the last good reading stays, or none (no reference price, as before)
-        pass
+    except Exception as exc:  # optional: the last good reading stays, or none (no reference price, as before)
+        try:
+            from .provider_prices import record_attempt_failure
+            record_attempt_failure(exc)
+        except Exception:
+            pass
     try:  # the benchmark signals behind each route's class, at most once a day; no model call
         from .model_signals import refresh_reading as refresh_signals
         refresh_signals()

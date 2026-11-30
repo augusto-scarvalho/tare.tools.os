@@ -1668,6 +1668,15 @@ def unit_spend(custody):
     return total_amounts(amounts)
 
 
+def unit_spend_references(custody):
+    from .native_spend import merge_reference_labels
+    rows = []
+    for path in Path(custody).glob('units/*/receipt.json'):
+        row = json.loads(path.read_bytes())
+        rows.extend(r for r in row.get('rungs') or () if isinstance(r, dict))
+    return merge_reference_labels(rows)
+
+
 class Batch:
     """What units handed at once share (D8): one git operation on the session's repository at a time, changes
     applied one after another, and the bytes applied so far."""
@@ -2330,6 +2339,9 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                     deployment['native_spend_policy'] = {'max_amount': allowance, 'currency': parent_spend.currency,
                         'allow_estimated_counts': parent_spend.allow_estimated_counts}
                     row['amount_committed'] = allowance
+                    if allowance not in (None, '0'):
+                        from .native_spend import record_deployment_reference
+                        record_deployment_reference(row, deployment)
                 if stop():
                     raise ValueError('Execution stopped before implementer dispatch; no model call started (R5).')
                 selected_limits = child_limits(custody,state,batch.share,deployment=deployment)
@@ -2341,6 +2353,8 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                     from .execution_resources import selected
                     if selected('money'):
                         row['amount_committed'] = None
+                        from .native_spend import record_deployment_reference
+                        record_deployment_reference(row, deployment)
                         (job/'receipt.json').write_text(json.dumps({**receipt, 'rungs': receipt['rungs'] + [row]}), encoding='utf-8')
                     session_path=waiting[1] if waiting else job/f'session-{rung+1}'
                     from .native_routes import executed_attempt, executed_decision
@@ -2386,6 +2400,8 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                     spend = outcome.get('spend') or {}
                     if spend.get('currency') == parent_spend.currency and spend.get('committed_amount') is not None:
                         row['amount_committed'] = spend['committed_amount']
+                from .native_spend import record_reference_labels
+                record_reference_labels(row, outcome)
             row.update(child_status=outcome['status'],child_reason=outcome.get('reason'),
                 model_calls=outcome.get('model_calls',0)-(worker['model_calls'] if waiting else 0))
             if row.get('attempts'):

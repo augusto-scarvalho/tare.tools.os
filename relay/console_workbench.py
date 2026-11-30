@@ -536,8 +536,12 @@ class ConversationWorkbench:
         try:  # the models.dev reference prices, at most once a day; no model call, no key sent
             from .provider_prices import refresh_reading
             refresh_reading()
-        except Exception:  # optional: the last good reading stays, or none (no reference price, as before)
-            pass
+        except Exception as exc:  # optional: the last good reading stays, or none (no reference price, as before)
+            try:
+                from .provider_prices import record_attempt_failure
+                record_attempt_failure(exc)
+            except Exception:
+                pass
         try:  # after the prices a pay-per-token cost line names; delays the readings below only when a version arrived
             self.prove_arrivals()
         except Exception as exc:  # optional: the proof waits for the next start, or for p in /routes
