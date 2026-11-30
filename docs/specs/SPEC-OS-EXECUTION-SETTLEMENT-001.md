@@ -30,16 +30,23 @@ candidate (CANDIDATE_CHANGE.json, existing)
    → Backlog reconciliation (backlog land / complete-node; retryable)
 ```
 
-Terminal run states: `SETTLED`, `REJECTED`, `CANCELLED`,
-`EFFECT_UNKNOWN`, `EXECUTION_FAILED`, `INCONCLUSIVE_WITH_REVISIT_TRIGGER`.
-None is implicit; `EFFECT_UNKNOWN` requires a diagnosis before repeating
-any effect.
+Terminal run states (`tare.tools/work-run/1` in `run.json`): `SETTLED`, `LANDING_REFUSED`,
+`ADMISSION_<verdict>`, `AUDIT_<verdict>`, `IMPLEMENTATION_<status>`, `PLAN_REJECTED`,
+`CANCELLED`, `FAILED` (see [WORK_RUN.md](../guides/WORK_RUN.md); the earlier draft names
+`REJECTED`, `EFFECT_UNKNOWN`, `EXECUTION_FAILED`, `INCONCLUSIVE_WITH_REVISIT_TRIGGER` map to
+those concrete run/admission/recovery statuses). None is implicit; unknown effects require
+diagnosis before repeating any effect.
 
-Settlement receipt, `tare.tools/work-settlement/1`: `run_id`, `work_id`,
-`candidate_commit`, `audit_case_id`, `audit_verdict`, `admission`
-(`by`, `authority`, `at`), `landing` (`target_ref`, `base_commit`,
-`landed_commit` or `CAS_CONFLICT`), `backlog_update` (`applied` | `pending` |
-`reconciled_after_crash`), `cost` per attempt, including failed ones.
+Settlement receipts (implemented across existing owners rather than a separate
+`tare.tools/work-settlement/1` / `relay/work_settlement.py` wrapper):
+- `run.json` (`tare.tools/work-run/1`): `run_id`, `work_id`, `train_id`, `execution`,
+  `candidate_commit`, `admission` (`verdict`, `reason_codes`, `audit`), `landing` (`landed`,
+  `target_ref`, `base_commit`, `landed_commit`, `reason` on refusal, `checkout` / `already_landed`),
+  `recovery` (`backlog_reconciled`, `git_already_landed`), and `inference_calls`.
+- `CANDIDATE_CHANGE.json` (`tare.tools/candidate-change/1`), `ADMISSION_VERDICT.json`,
+  `AUDIT_REPORT.md`, and Backlog `relay-signoff:` binding.
+- `relay.delivery_evidence.qualify_closure()` (`tare.tools/closure-qualification/1`,
+  `authority_granted=False`, `evidence_only=True`) validates the complete receipt chain read-only.
 
 ---
 
@@ -63,5 +70,5 @@ Settlement receipt, `tare.tools/work-settlement/1`: `run_id`, `work_id`,
 * **Parent ADR:** pending; ADR-061 (retired) for advisory audit; [ADR-062](../adr/ADR-062_UNIVERSAL_FRUGAL_ENGINEERING_DOCTRINE_AND_SOVEREIGN_BYOC.md).
 * **Graph nodes:** `flow-03-*`, `flow-04-*`, `flow-05-*`, `flow-21-*`.
 * **Pytest test markers:** `@pytest.mark.verifies("SPEC-OS-EXECUTION-SETTLEMENT-001", "AC-0n")`.
-* **Target files:** `relay/candidate_change.py` (reuse), `relay/audit_cases.py` and `relay/audit_execution.py` (reuse), `relay/work_settlement.py` (new, thin), `scripts/round_table/report_round_table_telemetry.py` (`work-run` source), `tests/test_work_settlement.py`, `tests/test_work_run_faults.py`.
-* **Implementation note (FLOW-03):** `AC-01` to `AC-04` and `AC-08` are implemented in the existing modules (`relay/candidate_change.py`, `relay/relay_mesh.py`, `relay/work_run.py`, `relay/work_resume.py`, `relay/landing_policy.py`) without `relay/work_settlement.py` or a `tare.tools/work-settlement/1` receipt. [FLOW03_SETTLEMENT](../guides/FLOW03_SETTLEMENT.md) maps each criterion to its guard and its tests, and lists what stands in place of the named files and fields.
+* **Target files (implemented):** `relay/candidate_change.py`, `relay/relay_mesh.py`, `relay/work_run.py`, `relay/work_resume.py`, `relay/landing_policy.py`, `relay/delivery_evidence.py`, `relay/audit_cases.py`, `relay/audit_execution.py`, `scripts/round_table/report_round_table_telemetry.py`, `tests/test_work_run.py`, `tests/test_work_resume.py`, `tests/test_prepared_settlement.py`, `tests/test_residual_closure_qualification.py`, `tests/test_flow03_settlement_limits.py`.
+* **Implementation note (FLOW-03):** `AC-01` to `AC-04` and `AC-08` are implemented directly in the existing modules above without creating a parallel `relay/work_settlement.py` or `tare.tools/work-settlement/1` receipt. [FLOW03_SETTLEMENT](../guides/FLOW03_SETTLEMENT.md) maps each criterion to its guard and its tests, including isolated redundant-layer proofs, deterministic CAS-race testing, and `--prepared` qualification.

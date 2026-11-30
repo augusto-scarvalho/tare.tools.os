@@ -1485,11 +1485,36 @@ def suite_allows(config, unit, repository, tree, changed, before=None, aside=(),
     return True, 'the unit\'s tests cover every changed file'
 
 
+def _record_review_edits(custody, root, repository, review_effect, changed):
+    """Capture pre/post review snapshots for every changed file or gitlink pin before apply()."""
+    from compute_plane.native_review import capture, digest, save_edit
+    from .challenger_workspace import GitlinkPin, current_gitlink_pin
+    edits = []
+    for file, raw in changed.items():
+        edit_id = review_effect+':'+hashlib.sha256(file.encode()).hexdigest()[:16]
+        if isinstance(raw, GitlinkPin):
+            clean_pin, cur_pin = current_gitlink_pin(Path(root), file)
+            before_raw = bytes(GitlinkPin(cur_pin)) if (clean_pin and cur_pin) else None
+            after_raw = bytes(raw)
+            args_ = {'repository': repository, 'path': file, 'sha256': digest(before_raw),
+                     'gitlink_commit': raw.commit}
+        else:
+            before_raw = capture(Path(root)/file)
+            after_raw = raw
+            args_ = {'repository': repository, 'path': file, 'sha256': digest(before_raw)}
+            if raw is None:
+                args_.update(delete=True, changes=[])
+        result_ = {'sha256': digest(after_raw)}
+        save_edit(Path(custody)/'review', edit_id, args_, before_raw, after_raw, result_)
+        edits.append({'effect_id': edit_id, **args_, 'after': digest(after_raw), 'deleted': raw is None})
+    return edits
+
+
 def apply(root, tree, base, changed, writable):
-    """Write each changed file into the session's tree, but only if every one still holds the bytes the child
-    started from (else nothing is written: CONFLICT). The session already holds its workspace lock."""
+    """Write each changed file or submodule gitlink pin into the session's tree, but only if every one still holds
+    the bytes/pin the child started from (else nothing is written: CONFLICT). The session already holds its workspace lock."""
     from pathlib import PurePosixPath
-    from .challenger_workspace import safe
+    from .challenger_workspace import GitlinkPin, apply_gitlink_pin, current_gitlink_pin, gitlink_commit, safe
     outside = [n for n in changed if not any(p in ('.', '') or n == p or PurePosixPath(n).is_relative_to(p)
                                              for p in writable)]
     if outside:
@@ -1499,11 +1524,23 @@ def apply(root, tree, base, changed, writable):
         # without eol=lf). Equal text with different line endings is the same file, not a conflict.
         return here == base_raw or (here is not None and base_raw is not None
                                     and here.replace(b'\r\n', b'\n') == base_raw.replace(b'\r\n', b'\n'))
-    conflicts = [n for n in changed if not same(safe(root, n).read_bytes() if safe(root, n).exists() else None,
-                                                base_bytes(tree, base, n))]
+    conflicts = []
+    for n, raw in changed.items():
+        if isinstance(raw, GitlinkPin):
+            base_pin = gitlink_commit(tree, n, rev=base)
+            clean, cur_pin = current_gitlink_pin(root, n)
+            if base_pin is None or not clean or cur_pin != base_pin:
+                conflicts.append(n)
+        else:
+            p = safe(root, n)
+            if not same(p.read_bytes() if p.exists() else None, base_bytes(tree, base, n)):
+                conflicts.append(n)
     if conflicts:
         return 'CONFLICT', conflicts
     for name, raw in changed.items():
+        if isinstance(raw, GitlinkPin):
+            apply_gitlink_pin(root, name, raw.commit)
+            continue
         path = safe(root, name)
         if raw is None:
             path.unlink(missing_ok=True)
@@ -1700,10 +1737,17 @@ def local_slot(deployment):
 
 
 def stale(tree, applied):
-    """Write into a child's tree what other units applied after it started; the names whose bytes moved."""
-    from .challenger_workspace import safe
+    """Write into a child's tree what other units applied after it started; the names whose bytes/pins moved."""
+    from .challenger_workspace import GitlinkPin, apply_gitlink_pin, current_gitlink_pin, safe
     moved = []
     for name, raw in applied.items():
+        if isinstance(raw, GitlinkPin):
+            clean, cur_pin = current_gitlink_pin(tree, name)
+            if clean and cur_pin == raw.commit:
+                continue
+            moved.append(name)
+            apply_gitlink_pin(tree, name, raw.commit)
+            continue
         path = safe(tree, name)
         if (path.read_bytes() if path.is_file() else None) == raw:
             continue
@@ -2427,10 +2471,16 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
             )
             if state.get('conversation_flow') and changed and not stop() and not unchanged_candidate and not has_goal_drift:
                 # Make new paths visible to diff --check before paying for an
-                # independent audit. Intent-to-add keeps their content unstaged.
-                added_or_modified = [name for name, raw in changed.items() if raw is not None]
+                # independent audit. Intent-to-add keeps their content unstaged;
+                # gitlink pins are staged cleanly via update-index --cacheinfo.
+                from .challenger_workspace import GitlinkPin, apply_gitlink_pin
+                added_or_modified = [rel_path for rel_path, raw_val in changed.items()
+                                     if raw_val is not None and not isinstance(raw_val, GitlinkPin)]
                 if added_or_modified:
                     git(tree, 'add', '--intent-to-add', '--', *added_or_modified)
+                for rel_path, raw_val in changed.items():
+                    if isinstance(raw_val, GitlinkPin):
+                        apply_gitlink_pin(tree, rel_path, raw_val.commit)
             after_commands = dict(commands)
             extra_commands = {}
             if (state.get('conversation_flow') and changed and not stop() and not unchanged_candidate
@@ -2553,7 +2603,14 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                 if row.get('host_baseline_metadata'):
                     patch = git(tree, 'diff', '--binary', base, '--')
                 else:
-                    git(tree, 'add', '--all', '--', *changed)
+                    from .challenger_workspace import GitlinkPin
+                    regular_changed = [rel_path for rel_path, raw_val in changed.items()
+                                       if not isinstance(raw_val, GitlinkPin)]
+                    for rel_path, raw_val in changed.items():
+                        if isinstance(raw_val, GitlinkPin):
+                            git(tree, 'update-index', '--cacheinfo', f'160000,{raw_val.commit},{rel_path}')
+                    if regular_changed:
+                        git(tree, 'add', '--all', '--', *regular_changed)
                     patch = git(tree, 'diff', '--cached', '--binary', base, '--')
                 (job/f'patch-{rung+1}.diff').write_bytes(patch)
                 row['patch'] = str(job/f'patch-{rung+1}.diff')
@@ -2723,18 +2780,8 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                             from .candidate_checks import source_digest
                             if source_digest(root)!=baseline_metadata['source_sha256']:
                                 allowed,why=False,'A generated-manifest source changed during verification; recheck the retained candidate.'
-                        edits = []
-                        if allowed and review_effect is not None:
-                            from compute_plane.native_review import capture, digest, save_edit
-                            for file, raw in changed.items():
-                                edit_id = review_effect+':'+hashlib.sha256(file.encode()).hexdigest()[:16]
-                                before_raw = capture(Path(root)/file)
-                                args_ = {'repository': repository, 'path': file, 'sha256': digest(before_raw)}
-                                if raw is None:
-                                    args_.update(delete=True, changes=[])
-                                result_ = {'sha256': digest(raw)}
-                                save_edit(Path(custody)/'review', edit_id, args_, before_raw, raw, result_)
-                                edits.append({'effect_id': edit_id, **args_, 'after': digest(raw), 'deleted': raw is None})
+                        edits = _record_review_edits(custody, root, repository, review_effect, changed) \
+                            if allowed and review_effect is not None else []
                         application_base=(row.get('host_baseline_metadata') or {}).get('base_before',base)
                         applied, files = apply(Path(root), tree, application_base, changed, config['writable'].get(repository) or []) \
                             if allowed else ('CONFLICT' if moved else 'HELD', sorted(changed))
