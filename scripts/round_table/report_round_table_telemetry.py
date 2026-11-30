@@ -183,18 +183,23 @@ def extract(data, path):
             cost = mapping(call.get("cost"))
             amount = money(cost.get("known_amount"))
             complete_usd = cost.get("currency") == "USD" and cost.get("complete") is True
+            is_reported = complete_usd and cost.get("basis") == "provider_reported"
             observed = scalar(observation, "observed_model")
             requested = scalar(observation, "requested_model")
             status = scalar(observation, "status")
+            started_at = declared_metadata(observation.get("started_at") or call.get("started_at"))
             projected_status = ("ERROR" if observation.get("error") else
                                 "OK" if status == "complete" else
                                 "NOT_DISPATCHED" if status == "not_started" else "UNKNOWN")
             yield row("native-usage:" + session_id + ":" + call_id, work_id or session_id,
                 "native_usage", observed or requested, status=projected_status,
+                started_at=started_at,
                 duration_ms=observation.get("duration_ms"), input_tokens=tokens.get("input_tokens"),
                 output_tokens=tokens.get("output_tokens"), cache_read_tokens=tokens.get("cache_read_tokens"),
                 cache_write_tokens=tokens.get("cache_write_tokens"),
-                estimated_cost_usd=amount if complete_usd else None, usage_source=scalar(call, "usage_source"),
+                reported_cost_usd=amount if is_reported else None,
+                estimated_cost_usd=amount if (complete_usd and not is_reported) else None,
+                usage_source=scalar(call, "usage_source"),
                 requested_model=requested, observed_model=observed, observation_status=status,
                 session_id=session_id, call_id=call_id, work_id=work_id,
                 purpose=scalar(call, "purpose"), protocol=scalar(observation, "protocol"))
@@ -314,7 +319,10 @@ def link_work_calls(records, runs, warnings):
             continue
         item.update(work_link="recorded", work_run_id=run["run_id"],
                     work_id=run["work_id"], work_stage=claim["stage"],
-                    execution_origin_run_id=run["execution_origin_run_id"])
+                    execution_origin_run_id=run["execution_origin_run_id"],
+                    attempt_id=run["run_id"], attempt_outcome=run["status"],
+                    work_admitted=run["admitted"], work_landed=run["landed"],
+                    work_settlement_confirmed=run["settlement_confirmed"])
 
     def usage(rows):
         summary = summarize(rows)
@@ -362,9 +370,229 @@ def summarize(rows):
         "latency_calls": len(latencies)}
 
 
+def _bounded_json_file(path, max_bytes=4 * 1024 * 1024):
+    """Read a regular non-symlink JSON object within `max_bytes`, or raise ValueError/OSError."""
+    if path.is_symlink() or not path.is_file():
+        return None
+    if path.stat().st_size > max_bytes:
+        raise ValueError("receipt_exceeds_limit")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("invalid_receipt_mapping")
+    return data
+
+
+def _read_unit_result(usage_path):
+    """If `usage_path` is under `units/<job>/session-<N>/usage.json`, project scalar unit verdict metadata."""
+    session_dir = usage_path.parent
+    job_dir = session_dir.parent
+    units_dir = job_dir.parent
+    if units_dir.name != "units" or not session_dir.name.startswith("session-"):
+        return None
+    suffix = session_dir.name[len("session-"):]
+    if not suffix.isdigit() or int(suffix) < 1:
+        return None
+    rung_index = int(suffix) - 1
+    receipt_path = job_dir / "receipt.json"
+    if receipt_path.is_symlink() or not receipt_path.is_file():
+        return None
+    data = _bounded_json_file(receipt_path)
+    if data is None:
+        return None
+    rungs = data.get("rungs")
+    if not isinstance(rungs, list) or rung_index >= len(rungs) or not isinstance(rungs[rung_index], dict):
+        return None
+    rung = rungs[rung_index]
+    result = data.get("result") if isinstance(data.get("result"), dict) else {}
+    is_final = rung_index == len(rungs) - 1
+    audit = rung.get("audit") if isinstance(rung.get("audit"), dict) else (result.get("audit") if is_final and isinstance(result.get("audit"), dict) else {})
+    unit_meta = data.get("unit") if isinstance(data.get("unit"), dict) else {}
+    unit_id = declared_metadata(unit_meta.get("id") or data.get("id") or job_dir.name)
+    applied_val = result.get("applied") if is_final and type(result.get("applied")) is bool else None
+    return {
+        "unit_id": unit_id,
+        "unit_rung": rung_index + 1,
+        "unit_route": declared_metadata(rung.get("route") or (result.get("route") if is_final else None)),
+        "unit_verdict": declared_metadata((result.get("verdict") if is_final else None) or rung.get("verdict")),
+        "unit_applied": applied_val,
+        "unit_audit_verdict": declared_metadata(audit.get("verdict")),
+        "unit_finished_at": declared_metadata(data.get("finished")),
+    }
+
+
+def _invocation_call_ids(session_dir, session_id, invocation_id, warnings):
+    """For multi-invocation sessions, bound attribution strictly to `invocation_id`'s journal slice.
+
+    Returns `None` when the session has at most one recorded invocation (unambiguous single attempt),
+    a sorted list of exact `call_id`s when bounded by `native-agent.json` + `journal.jsonl`, or `[]`
+    (fail-closed, with a warning) if a resumed multi-invocation session lacks valid journal bounds.
+    """
+    state_path = session_dir / "native-agent.json"
+    if state_path.is_symlink() or not state_path.is_file():
+        return None
+    state = _bounded_json_file(state_path)
+    if state is None:
+        return None
+    invocations = state.get("invocations")
+    if not isinstance(invocations, list) or len(invocations) <= 1:
+        return None
+    matched = [inv for inv in invocations if isinstance(inv, dict) and inv.get("id") == invocation_id]
+    if len(matched) != 1:
+        warnings.append({"source": "native-agent.json", "reason": "invocation_bounds_missing"})
+        return []
+    start, end = matched[0].get("journal_start"), matched[0].get("journal_end")
+    journal_path = session_dir / "journal.jsonl"
+    if (type(start) is not int or type(end) is not int or start < 0 or end < start
+            or journal_path.is_symlink() or not journal_path.is_file()
+            or journal_path.stat().st_size > 32 * 1024 * 1024):
+        warnings.append({"source": "journal.jsonl", "reason": "invocation_bounds_unreadable"})
+        return []
+    lines = journal_path.read_text(encoding="utf-8").splitlines()
+    if end > len(lines):
+        warnings.append({"source": "journal.jsonl", "reason": "invocation_bounds_out_of_range"})
+        return []
+    ids = set()
+    for raw in lines[start:end]:
+        entry = json.loads(raw)
+        event = entry.get("event") if isinstance(entry.get("event"), dict) else entry
+        if (isinstance(event, dict)
+                and event.get("kind") in {"model_requested", "context_summary_requested"}
+                and isinstance(event.get("call_id"), str) and event["call_id"]):
+            ids.add(event["call_id"])
+    return sorted(ids)
+
+
+def _read_sibling_session_attempt(usage_path, session_id, warnings):
+    """Project bounded scalar outcome metadata from a sibling `outcome.json` matching `session_id`.
+
+    Never exports prompts, outputs, credentials, or endpoints; optional errors only append a warning.
+    """
+    outcome_path = usage_path.parent / "outcome.json"
+    if outcome_path.is_symlink() or not outcome_path.is_file():
+        return None
+    try:
+        data = _bounded_json_file(outcome_path)
+        if data is None:
+            return None
+        if data.get("session_id") != session_id:
+            warnings.append({"source": outcome_path.name, "reason": "session_id_mismatch"})
+            return None
+        invocation_id = scalar(data, "invocation_id", required=True)
+        runtime_obs = data.get("runtime_observation") if isinstance(data.get("runtime_observation"), dict) else {}
+        runtime_id = {k: declared_metadata(runtime_obs.get(k)) for k in ("deployment", "model", "protocol")}
+        runtime_id = runtime_id if any(runtime_id.values()) else None
+        cov = data.get("usage_coverage") if isinstance(data.get("usage_coverage"), dict) else {}
+        coverage = {
+            k: cov.get(k) if type(cov.get(k)) is int and cov.get(k) >= 0 else None
+            for k in ("generation_intents", "missing_generation_observations", "observation_failures")
+        }
+        elapsed = data.get("elapsed_from_preparation_ms")
+        if number(elapsed) is None:
+            elapsed = data.get("duration_ms")
+        model_calls = data.get("model_calls")
+        attempt = {
+            "attempt_id": f"{session_id}:{invocation_id}",
+            "session_id": session_id,
+            "invocation_id": invocation_id,
+            "role": declared_metadata(data.get("role")),
+            "status": declared_metadata(data.get("status")) or "UNKNOWN",
+            "failure_code": declared_metadata(data.get("failure_code")),
+            "model_calls": model_calls if type(model_calls) is int and model_calls >= 0 else None,
+            "elapsed_ms": number(elapsed),
+            "runtime_identity": runtime_id,
+            "usage_coverage": coverage if any(v is not None for v in coverage.values()) else None,
+            "unit_result": None,
+            "invocation_call_ids": None,
+        }
+        try:
+            attempt["invocation_call_ids"] = _invocation_call_ids(usage_path.parent, session_id, invocation_id, warnings)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
+            warnings.append({"source": "journal.jsonl", "reason": type(err).__name__})
+            attempt["invocation_call_ids"] = []
+        try:
+            attempt["unit_result"] = _read_unit_result(usage_path)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
+            warnings.append({"source": "receipt.json", "reason": type(err).__name__})
+        return attempt
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
+        warnings.append({"source": outcome_path.name, "reason": type(err).__name__})
+        return None
+
+
+def link_session_attempts(records, session_attempts, warnings):
+    """Link native session usage calls to sibling `outcome.json` / unit `receipt.json` attempt outcomes."""
+    by_session = {}
+    for attempt in session_attempts:
+        by_session.setdefault(attempt["session_id"], []).append(attempt)
+
+    def _usage(rows):
+        s = summarize(rows)
+        return {
+            "calls": len(rows),
+            "input_tokens": s["input_tokens"] if s["input_records"] else None,
+            "output_tokens": s["output_tokens"] if s["output_records"] else None,
+            "reported_cost_usd": s["reported_cost_usd"],
+            "estimated_cost_usd": s["estimated_cost_usd"],
+            "unknown_cost_calls": len(rows) - s["cost_records"],
+        }
+
+    linked_calls = 0
+    for record in records:
+        if record.get("origin") != "native_usage":
+            continue
+        sid = record.get("session_id")
+        candidates = by_session.get(sid) or []
+        if not candidates:
+            continue
+        if len(candidates) != 1 or candidates[0]["status"] == "CONTRADICTORY":
+            record["session_attempt_link"] = "contradictory"
+            continue
+        attempt = candidates[0]
+        bounded_ids = attempt.get("invocation_call_ids")
+        if bounded_ids is not None and record.get("call_id") not in bounded_ids:
+            continue
+        record["session_attempt_link"] = "recorded"
+        record["session_attempt_id"] = attempt["attempt_id"]
+        if "attempt_id" not in record:
+            record["attempt_id"] = attempt["attempt_id"]
+            record["attempt_outcome"] = attempt["status"]
+        unit = attempt.get("unit_result")
+        if unit:
+            record["unit_id"] = unit["unit_id"]
+            record["unit_verdict"] = unit["unit_verdict"]
+            record["unit_applied"] = unit["unit_applied"]
+            record["unit_audit_verdict"] = unit["unit_audit_verdict"]
+        linked_calls += 1
+
+    for attempt in session_attempts:
+        selected = [r for r in records if r.get("session_attempt_id") == attempt["attempt_id"]]
+        attempt["inference_usage"] = _usage(selected)
+
+    by_status = {}
+    unit_verified = 0
+    unit_applied = 0
+    for attempt in session_attempts:
+        st = attempt["status"]
+        by_status[st] = by_status.get(st, 0) + 1
+        unit = attempt.get("unit_result")
+        if unit:
+            if unit.get("unit_verdict") == "VERIFIED":
+                unit_verified += 1
+            if unit.get("unit_applied") is True:
+                unit_applied += 1
+    return {
+        "attempts": len(session_attempts),
+        "by_status": by_status,
+        "linked_calls": linked_calls,
+        "unit_verified": unit_verified,
+        "unit_applied": unit_applied,
+    }
+
+
 def collect(sources, *, include_work_metadata=False):
     rows, warnings, seen, work_runs = {}, [], set(), {}
     native_conflicts, work_conflicts = set(), set()
+    session_attempts_map, session_attempt_conflicts = {}, set()
     # A parent session supplies the delegation relationship; prefer it over
     # the same explorer's standalone result without counting that call twice.
     parents = []
@@ -416,6 +644,26 @@ def collect(sources, *, include_work_metadata=False):
                         rows[item["id"]] = (path.stat().st_mtime, item)
                     elif previous is None or path.stat().st_mtime > previous[0]:
                         rows[item["id"]] = (path.stat().st_mtime, item)
+                if data.get("schema") == "tare-native-usage/1":
+                    sid = scalar(data, "session_id", required=True)
+                    attempt = _read_sibling_session_attempt(path, sid, warnings)
+                    if attempt is not None:
+                        aid = attempt["attempt_id"]
+                        if aid in session_attempt_conflicts:
+                            pass
+                        else:
+                            prior_attempt = session_attempts_map.get(aid)
+                            if prior_attempt is not None and prior_attempt != attempt:
+                                warnings.append({"source": "outcome.json", "reason": "contradictory_session_attempt"})
+                                session_attempt_conflicts.add(aid)
+                                session_attempts_map[aid] = {
+                                    "attempt_id": aid, "session_id": sid, "invocation_id": attempt["invocation_id"],
+                                    "role": None, "status": "CONTRADICTORY", "failure_code": None,
+                                    "model_calls": None, "elapsed_ms": None, "runtime_identity": None,
+                                    "usage_coverage": None, "unit_result": None, "invocation_call_ids": None,
+                                }
+                            else:
+                                session_attempts_map[aid] = attempt
                 if data.get("schema") == "tare.tools/aider-session/1":
                     parents.extend(("explorer:" + d["request_id"], data["id"])
                                    for d in data.get("delegation_observations", []))
@@ -435,11 +683,14 @@ def collect(sources, *, include_work_metadata=False):
     records.sort(key=lambda r: (r["started_at"] or "", r["id"]), reverse=True)
     runs = relate_work_runs(work_runs)
     link_work_calls(records, runs, warnings)
+    session_attempts = sorted(session_attempts_map.values(), key=lambda a: a["attempt_id"])
+    attempt_summary = link_session_attempts(records, session_attempts, warnings)
     run_summary = {"attempts": len(runs), "settled_and_landed": sum(r["settlement_confirmed"] for r in runs),
                    "unresolved_lineage": sum(r.get("lineage") == "unresolved" for r in runs),
                    "inference_linked_attempts": sum(r["inference_usage"]["calls"] > 0 for r in runs)}
     return {"schema": SCHEMA, "generated_at": datetime.now(timezone.utc).isoformat(),
-            "summary": summarize(records), "rows": records, "work_runs": runs, "work_run_summary": run_summary, "warnings": warnings,
+            "summary": summarize(records), "rows": records, "work_runs": runs, "work_run_summary": run_summary,
+            "session_attempts": session_attempts, "attempt_summary": attempt_summary, "warnings": warnings,
             "notes": ["Only numeric fields and receipt identities; prompts and conversations are not exported.",
                       "A missing counter is unknown, never zero. CLI aggregates are not counted as individual calls.",
                       "Reported and estimated costs are kept apart. Subscription and local compute costs are not assumed.",
@@ -641,6 +892,11 @@ def terminal(report):
                      f" | attributed calls={run['inference_usage']['calls']} | unknown cost calls={run['inference_usage']['unknown_cost_calls']}"
                      f" | reported USD={usd(run['inference_usage']['reported_cost_usd'])}"
                      f" | estimated USD={usd(run['inference_usage']['estimated_cost_usd'])}")
+    att_summary = report.get("attempt_summary") or {}
+    if att_summary.get("attempts"):
+        lines.append(f"Session attempts: {att_summary['attempts']} | linked calls: {att_summary['linked_calls']}"
+                     f" | unit verified: {att_summary['unit_verified']} | unit applied: {att_summary['unit_applied']}"
+                     f" | statuses: {att_summary['by_status']}")
     for model in sorted({r["model"] for r in report["rows"]}):
         subset = summarize([r for r in report["rows"] if r["model"] == model])
         cached = f"{subset['cache_read_tokens']:,}" if subset['cache_records'] else "unknown"
