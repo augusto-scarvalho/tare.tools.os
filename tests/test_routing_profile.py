@@ -979,3 +979,323 @@ def test_mirror_routes_of_known_lines_match_origin_line_rules_only_when_author_v
 
     monkeypatch.setattr(work_audit, 'identity', spoofed)
     assert environment.route_label(or_base) == '@openrouter'
+
+
+def test_work_plan_audit_falls_back_when_implementer_route_is_switched_off(tmp_path, monkeypatch):
+    from relay import native_work_host, relay_mesh
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'fixture')
+    monkeypatch.setenv('OPENAI_API_KEY', 'fixture')
+    impl = native_catalog.select('claude-api-opus-5-5')
+    # When implementer route is allowed for plan-auditor, keep it.
+    environment.save({})
+    assert native_work_host.resolve_plan_auditor(impl)['id'] == 'claude-api-opus-5-5'
+    # When implementer route is switched off for plan-auditor, substitute an eligible plan-auditor.
+    saved(off={'plan-auditor': ['claude/*@*']})
+    picked = native_work_host.resolve_plan_auditor(impl)
+    assert picked['id'] != 'claude-api-opus-5-5'
+    assert execution_scope.refusal('plan-auditor', picked) is None
+    # Paused/resumed fallback plan audit reuses the saved substituted deployment when caller passes `impl`.
+    train = tmp_path / 'train'
+    repo = tmp_path / 'repo'
+    custody = tmp_path / 'plan-audit'
+    train.mkdir(); repo.mkdir()
+    monkeypatch.setattr(relay_mesh, 'RELAY_ROOT', repo)
+    monkeypatch.setattr(native_work_host, 'plan_context', lambda *a, **kw: 'WORK_CONTEXT.json')
+    monkeypatch.setattr(native_work_host, 'prepared_plan_context', lambda *a, **kw: None)
+    seen = []
+    def fake_run(config, dep, cdir, *a, resume=False, **kw):
+        seen.append((resume, dep['id']))
+        (Path(cdir) / 'native-agent.json').write_text(json.dumps({'config': config, 'deployment': dep}), encoding='utf-8')
+        return {'status': 'PAUSED', 'session': str(cdir)}
+    monkeypatch.setattr(native_agent, 'run_session', fake_run)
+    native_work_host.plan_audit(impl, train, 'repo', repo, custody, resume=False)
+    native_work_host.plan_audit(impl, train, 'repo', repo, custody, resume=True)
+    assert seen == [(False, picked['id']), (True, picked['id'])]
+    # When every plan-auditor is switched off, leave the route unchanged so admit() raises SWITCHED_OFF_FOR_ROLE.
+    saved(off={'plan-auditor': ['*@*']})
+    assert native_work_host.resolve_plan_auditor(impl)['id'] == 'claude-api-opus-5-5'
+    with pytest.raises(ValueError, match='^SWITCHED_OFF_FOR_ROLE:'):
+        execution_scope.admit(native_work_host.resolve_plan_auditor(impl), 'plan-auditor')
+
+
+def test_challenger_skips_switched_off_variants_and_falls_back_for_reviewer(tmp_path, monkeypatch):
+    import subprocess
+    from relay import challenger, native_profiles
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'fixture')
+    monkeypatch.setenv('OPENAI_API_KEY', 'fixture')
+    monkeypatch.setenv('TARE_PROFILE_DIR', str(tmp_path / 'profiles'))
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    (repo / 'a.py').write_text('x = 1\n', encoding='utf-8')
+    for argv in (['git', 'init', '-q'], ['git', 'config', 'user.email', 't@e.invalid'],
+                 ['git', 'config', 'user.name', 'Test'], ['git', 'add', '.'], ['git', 'commit', '-qm', 'init']):
+        subprocess.run(argv, cwd=repo, check=True)
+    # Configure challenger with two variants (Claude Opus + OpenAI API) and Claude Opus as reviewer.
+    challenger.configure(repo, {**challenger.DEFAULT, 'enabled': True, 'models': ['claude-api-opus-5-5', 'openai-api'],
+                                'reviewer': 'claude-api-opus-5-5', 'external_percent': 100, 'local_percent': 100,
+                                'daily_usd': '5'})
+    spawned = []
+    monkeypatch.setattr(challenger, 'spawn', lambda row: spawned.append(row))
+    monkeypatch.setattr('relay.challenger_workspace.snapshot', lambda root, dst: dst.mkdir(parents=True, exist_ok=True))
+    # Switch Claude Opus off for implementer and auditor, leaving OpenAI/Gemini available.
+    saved(off={'implementer': ['claude/opus@api'], 'auditor': ['claude/opus@api']})
+    custody = tmp_path / 'custody'
+    custody.mkdir()
+    state = {
+        'session_id': 'sess-challenger-1',
+        'instruction': 'Fix a.py',
+        'deployment': native_catalog.select('claude-api-sonnet-5-5'),
+        'config': {'role': 'implementer', 'repositories': {'repo': str(repo)},
+                   'verifiers': {'t': {'repository': 'repo', 'argv': ['echo', 'ok']}}},
+    }
+    challenger.start(custody, state)
+    assert len(spawned) == 1, (custody / 'challenger.json').read_text(encoding='utf-8') if (custody / 'challenger.json').exists() else 'no marker'
+    job_row = json.loads((spawned[0] / 'run.json').read_text(encoding='utf-8'))
+    assert job_row['challenger']['id'] == 'openai-api'
+    assert job_row['reviewer']['id'] != 'claude-api-opus-5-5'
+    assert execution_scope.refusal('auditor', job_row['reviewer']) is None
+    # When ALL configured challenger models are switched off for implementer, record refusal without spawning.
+    spawned.clear()
+    saved(off={'implementer': ['*@*']})
+    custody2 = tmp_path / 'custody2'
+    custody2.mkdir()
+    challenger.start(custody2, {**state, 'session_id': 'sess-challenger-2'})
+    assert not spawned
+    marker = json.loads((custody2 / 'challenger.json').read_text(encoding='utf-8'))
+    assert marker['status'] == 'SKIPPED' and 'switched off for implementer' in marker['reason']
+
+
+def test_mcp_service_substitutes_eligible_profile_or_refuses_cleanly(tmp_path, monkeypatch):
+    import asyncio
+    pytest.importorskip('mcp')
+    from relay import native_mcp, native_profiles
+    root = tmp_path / 'repo'
+    root.mkdir()
+    (root / 'a.py').write_bytes(b'value = 1\n')
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path / 'storage'))
+    monkeypatch.setenv('TARE_PROFILE_DIR', str(tmp_path / 'profiles'))
+    monkeypatch.setattr(native_agent, 'SESSION_ROOT', None)
+    off_dep = {**deployment(), 'id': 'mcp-off'}
+    on_dep = {**deployment(), 'id': 'mcp-on'}
+    for name, dep in (('mcp-off', off_dep), ('mcp-on', on_dep)):
+        p = tmp_path / f'{name}.json'
+        p.write_text(json.dumps(dep), encoding='utf-8')
+        native_profiles.install(name, p)
+    started = []
+    monkeypatch.setattr(native_agent, 'run_session', execution_scope.session_role(
+        lambda cfg, dep, custody, *a, **kw: started.append(dep['id']) or {'status': 'PROPOSED', 'output': 'ok'}))
+    service = native_mcp.Service(root, ['mcp-off', 'mcp-on'], write_paths=['a.py'], context=False)
+    saved(off={'implementer': ['mcp-off']})
+    res = asyncio.run(service.start('req-sub-1', 'Edit a.py', 'mcp-off'))
+    assert started == ['mcp-on'] and res['profile'] == 'mcp-on'
+    # Idempotent retry with the same inputs does not re-run.
+    res2 = asyncio.run(service.start('req-sub-1', 'Edit a.py', 'mcp-off'))
+    assert started == ['mcp-on'] and res2['profile'] == 'mcp-on'
+    # When every server profile is switched off, refuse BEFORE writing mcp-request.json.
+    saved(off={'implementer': ['*@*']})
+    with pytest.raises(ValueError, match='^SWITCHED_OFF_FOR_ROLE:'):
+        asyncio.run(service.start('req-all-off', 'Edit a.py', 'mcp-off'))
+    assert not (service.path('req-all-off') / 'mcp-request.json').exists()
+
+
+def test_retry_review_preserves_operator_chosen_reviewer_across_processes(proposal, monkeypatch):
+    from relay import native_plan
+    directory, graph, _, _ = proposal
+    root = directory.parent / 'project'
+    rev_dep = native_catalog.select('openai-api')
+    plan_dep = native_catalog.select('claude-api-opus-5-5')
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'fixture')
+    monkeypatch.setenv('OPENAI_API_KEY', 'fixture')
+    calls = []
+    def fake_run_session(config, dep, custody, *a, **kw):
+        execution_scope.admit(dep, config['role'])
+        calls.append((config['role'], dep['id'], set(execution_scope.CHOSEN.get())))
+        custody = Path(custody)
+        custody.mkdir(parents=True, exist_ok=True)
+        if config['role'] == 'planner':
+            import hashlib
+            h = hashlib.sha256((root / 'a.py').read_bytes()).hexdigest()
+            payload = {'summary': 'Update a.py', 'steps': ['s'], 'criteria': ['c'], 'remaining': [],
+                       'sources': [{'repository': root.name, 'path': 'a.py', 'sha256': h}],
+                       'tasks': [{'key': 't1', 'title': 'T1', 'summary': 'S', 'cluster': 'general', 'priority': 'P1',
+                                  'criteria': ['c'], 'target_paths': ['a.py'], 'test_paths': [], 'depends_on': []}]}
+            art = custody / 'artifact.json'
+            art.write_text(json.dumps({'role': 'planner', 'payload': payload}), encoding='utf-8')
+            return {'status': 'PROPOSED', 'artifact_file': str(art), 'model_calls': 1}
+        # First review attempt fails as INTERRUPTED so retry_review can run in a clean context.
+        if len([c for c in calls if c[0] == 'plan-auditor']) == 1:
+            return {'status': 'INTERRUPTED', 'reason': 'network drop', 'model_calls': 0}
+        from relay.native_artifacts import KINDS
+        import hashlib
+        proposal_dir = Path(config['repositories']['proposal'])
+        prop_sha = hashlib.sha256((proposal_dir / 'proposal.json').read_bytes()).hexdigest()
+        req_sha = hashlib.sha256((proposal_dir / 'request.json').read_bytes()).hexdigest()
+        art = custody / 'artifact.json'
+        art.write_text(json.dumps({
+            'schema': 'tare.tools/native-artifact/1', 'role': 'plan-auditor', 'kind': KINDS['plan-auditor'],
+            'authority': 'NONE', 'session_id': 's1', 'call_id': 'c1', 'profile_digest': '0' * 64,
+            'payload': {'verdict': 'ACCEPT', 'summary': 'ok', 'findings': [], 'remaining': [],
+                        'sources': [{'repository': 'proposal', 'path': 'proposal.json', 'sha256': prop_sha},
+                                    {'repository': 'proposal', 'path': 'request.json', 'sha256': req_sha}]},
+        }), encoding='utf-8')
+        return {'status': 'PROPOSED', 'artifact_file': str(art), 'model_calls': 1}
+    monkeypatch.setattr(native_agent, 'run_session', fake_run_session)
+
+    # 1. Plan with operator-selected reviewer -> saved with reviewer_chosen; survives SWITCHED_OFF on retry_review.
+    plan_dir = directory.parent / 'plan-chosen'
+    with native_plan.named(plan_dep, rev_dep):
+        first = native_plan.generate(root, graph, plan_dir, 'Update a.py', plan_dep, reviewer_deployment=rev_dep)
+    assert first['status'] != 'REVIEWED'
+    saved(off={'plan-auditor': ['*@*']})
+    # Clean CHOSEN context (simulating a separate `tare plan --plan DIR --retry-review` process).
+    assert not execution_scope.CHOSEN.get()
+    retried = native_plan.retry_review(plan_dir)
+    assert retried['status'] == 'REVIEWED'
+    assert ('plan-auditor', 'openai-api') in calls[-1][2]
+
+    # 2. Plan with automatic reviewer (not operator-selected) is STILL refused when switched off on retry_review.
+    environment.save({})
+    calls.clear()
+    plan_auto = directory.parent / 'plan-auto'
+    with native_plan.named(plan_dep, None):
+        first_auto = native_plan.generate(root, graph, plan_auto, 'Update a.py', plan_dep)
+    assert first_auto['status'] != 'REVIEWED'
+    saved(off={'plan-auditor': ['*@*']})
+    with pytest.raises(ValueError, match='^SWITCHED_OFF_FOR_ROLE:'):
+        native_plan.retry_review(plan_auto)
+
+    # 3. A requested reviewer remapped to automatic selection by --prefer_api is NOT marked reviewer_chosen.
+    environment.save({})
+    calls.clear()
+    plan_remapped = directory.parent / 'plan-remapped'
+    local_rev = native_catalog.select('local-qwen')
+    with monkeypatch.context() as m:
+        m.setattr(execution_scope, 'current', lambda: execution_scope.Scope(prefer='api'))
+        with native_plan.named(plan_dep, local_rev):
+            first_remapped = native_plan.generate(root, graph, plan_remapped, 'Update a.py', plan_dep,
+                                                  reviewer_deployment=local_rev)
+    assert first_remapped['status'] != 'REVIEWED'
+    rs = json.loads((plan_remapped / 'review-settings.json').read_text(encoding='utf-8'))
+    assert 'reviewer_chosen' not in rs
+    saved(off={'plan-auditor': ['*@*']})
+    with pytest.raises(ValueError, match='^SWITCHED_OFF_FOR_ROLE:'):
+        native_plan.retry_review(plan_remapped)
+
+
+def test_pro_planner_flag_counts_as_explicit_planner_route_choice(monkeypatch):
+    saved(off={'planner': ['*@*'], 'implementer': ['*@*'], 'auditor': ['*@*']})
+    pro_dep = {'id': 'openai-api-gpt-6-1-sol-pro', 'native_credential_env': 'OPENAI_API_KEY',
+               'native_profile': {'protocol': 'openai-responses', 'endpoint': 'https://api.openai.com/v1',
+                                  'model': 'gpt-6.1-sol', 'parameters_json': '{"reasoning":{"mode":"pro"}}'}}
+    normal_dep = native_catalog.select('openai-api')
+    assert execution_scope.is_pro(pro_dep) and not execution_scope.is_pro(normal_dep)
+    # Without --pro_planner, PRO is refused for planner when *@* is off.
+    monkeypatch.setattr(execution_scope, 'current', lambda: execution_scope.Scope())
+    assert execution_scope.refusal('planner', pro_dep) is not None
+    # With --pro_planner, a qualified PRO planner counts as explicit choice for planner only.
+    monkeypatch.setattr(execution_scope, 'current', lambda: execution_scope.Scope(pro_planner=True))
+    assert execution_scope.refusal('planner', pro_dep) is None
+    assert execution_scope.refusal('planner', normal_dep) is not None
+    assert execution_scope.refusal('implementer', pro_dep) is not None
+    assert execution_scope.refusal('auditor', pro_dep) is not None
+
+
+def test_copilot_edited_message_refusal_returns_http_409_switched_off_for_role(tmp_path, monkeypatch):
+    import http.client
+    import threading
+    from http.server import ThreadingHTTPServer
+    from relay import copilot_mode, native_serve
+
+    route = {'id': 'local', 'native_profile': {'protocol': 'openai-chat', 'model': 'm',
+                                               'endpoint': 'https://gateway.example/v1'}}
+    monkeypatch.setattr(turn_engine, 'policy', lambda: {'implementer': [['local']]})
+    monkeypatch.setattr(turn_engine, 'available', lambda name: (copy.deepcopy(route), None))
+    monkeypatch.setattr(turn_engine, 'snapshot', lambda root: (None, 'test'))
+    monkeypatch.setattr(copilot_mode, '_turns', {})
+    monkeypatch.setattr(copilot_mode, '_chats', {})
+    project = tmp_path / 'project'
+    project.mkdir()
+    environment.save({})
+    # Establish turn for ('one', 'two'), then switch coordinator off before VS Code sends an edited second message.
+    copilot_mode.turn_for(copilot(project, 'one', 'two'), project)
+    saved(off={'coordinator': ['local']})
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), native_serve.handler({}, None, project))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=10)
+        body = json.dumps({'model': 'tare-copilot', 'stream': True,
+                           'messages': copilot(project, 'one', 'two, edited')})
+        conn.request('POST', '/v1/chat/completions', body=body, headers={'Content-Type': 'application/json'})
+        resp = conn.getresponse()
+        payload = json.loads(resp.read().decode('utf-8'))
+        conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert resp.status == 409
+    assert payload['error']['type'] == 'switched_off_for_role'
+    assert payload['error']['message'].startswith('SWITCHED_OFF_FOR_ROLE:')
+
+
+def test_tui_provider_switch_screen_marks_chosen_and_passes_routing_profile(tmp_path, monkeypatch):
+    import asyncio
+    from textual.widgets import Button
+    from relay.continuity_panel import ContinuityPanel
+    from relay.native_console import WorkConsole
+    from test_native_console import FakeBackend
+
+    from compute_plane.native_journal import NativeJournal
+    project = tmp_path / 'project'
+    project.mkdir()
+    source = tmp_path / 'session-source'
+    source.mkdir()
+    (source / 'native-agent.json').write_text(json.dumps({
+        'session_id': 'sess-src-1',
+        'instruction': 'Inspect a.py',
+        'invocations': [],
+        'config': {'role': 'implementer', 'repositories': {'project': str(project)}},
+        'deployment': native_catalog.select('openai-api'),
+        'conversation_flow': True,
+    }), encoding='utf-8')
+    j = NativeJournal(source / 'journal.jsonl')
+    j.append({'kind': 'session_started', 'session_id': 'sess-src-1'})
+    j.append({'kind': 'assistant_message', 'text': 'Checked a.py.'})
+    target = native_catalog.select('claude-api-opus-5-5')
+    profile_path = tmp_path / 'target-profile.json'
+    profile_path.write_text(json.dumps(target), encoding='utf-8')
+    saved(off={'coordinator': ['*@*']})
+
+    async def scenario():
+        backend = FakeBackend()
+        backend.continuity_terminal = lambda _source: None
+        app = WorkConsole(project, backend=backend, initial_mode='assistant')
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
+            app.assistant_session = str(source)
+            app.review_provider_continuation(str(source), str(profile_path), 'Claude Opus · API')
+            await pilot.pause()
+            panel = app.screen
+            assert isinstance(panel, ContinuityPanel)
+            # Confirm Continue button stays visible at 80x24.
+            go_btn = panel.query_one('#continuity-go', Button)
+            assert go_btn.region.area and panel.region.contains_region(go_btn.region)
+            go_btn.press()
+            for _ in range(100):
+                await pilot.pause(0.05)
+                if backend.launches:
+                    break
+            assert len(backend.launches) == 1
+            session_dir = Path(app.active.session)
+            backend.process.done.set()
+            await app.workers.wait_for_complete()
+            cont_file = session_dir / 'continuation.json'
+            assert cont_file.is_file()
+            req = json.loads(cont_file.read_text(encoding='utf-8'))
+            assert req['chosen'] is True and req['deployment']['id'] == 'claude-api-opus-5-5'
+            # The prepared switch passes execution_scope.started() even with coordinator:*@*=off.
+            execution_scope.started(cont_file.parent, target, 'coordinator')
+
+    asyncio.run(scenario())
