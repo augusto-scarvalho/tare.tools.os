@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from decimal import Decimal, InvalidOperation
 import json
 
-from compute_plane.native_usage import BILLABLE, UsageContract, UsageTariff, normalize_usage, price_usage, reported_cost
+from compute_plane.native_usage import BILLABLE, UsageContract, UsageTariff, normalize_usage, price_usage, reported_cost, tariff_dict, tariff_rates
 from tare_tools_agent_runtime import ModelFailure
 
 
@@ -77,7 +77,7 @@ class SpendModel:
         header = {'kind': 'spend_policy', 'schema': 'tare.tools/native-spend/1',
                   'model_profile': asdict(adapter.profile), 'counter_protocol': adapter.counter_protocol,
                   'policy': asdict(policy),
-                  'tariff': asdict(tariff), 'contract': asdict(contract)}
+                  'tariff': tariff_dict(tariff), 'contract': asdict(contract)}
         records = journal.snapshot().records
         if records:
             if records[0].event() != header:
@@ -123,7 +123,7 @@ class SpendModel:
         return {'schema': 'tare.tools/native-spend-report/1', 'currency': self.policy.currency,
             # Amounts valued at a models.dev reference price say so, wherever this report is kept or returned.
             **({'reference_sources': [self.tariff.source], 'reference_prices_read': [self.tariff.effective_at]}
-               if is_reference(asdict(self.tariff)) else {}),
+               if is_reference(tariff_dict(self.tariff)) else {}),
             'auxiliary_committed_amount': str(external) if external is not None else None,
             'max_amount': self.policy.max_amount if capped else None, 'known_amount': str(known),
             'committed_amount': str(committed) if external is not None and not unbounded_unknown else None,
@@ -164,7 +164,8 @@ class SpendModel:
         size = count.get('input_tokens') if measured else count.get('estimated_input_tokens') if estimated else None
         if capped and (type(size) is not int or size < 0):
             return self._deny(request, 'SPEND_COUNT_UNAVAILABLE')
-        rates = json.loads(self.tariff.rates_json)
+        projected_input = (size + self.policy.input_margin_tokens) if type(size) is int and size >= 0 else None
+        rates = tariff_rates(self.tariff, projected_input)
         input_fields = BILLABLE[:3] if self.contract.layout in {
             'converse-exclusive', 'anthropic-exclusive', 'openrouter-inclusive', 'openrouter-responses-inclusive', 'responses-inclusive',
             'opencode-exclusive'

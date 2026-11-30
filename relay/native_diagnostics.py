@@ -94,8 +94,8 @@ def profile(deployment):
     if estimated and policy and not policy.allow_estimated_counts:
         issues.append('SPEND_REQUIRES_MEASURED_COUNT_BUT_PROFILE_ESTIMATES')
     if policy:
-        from compute_plane.native_usage import BILLABLE
-        rates = json.loads(tariff.rates_json)
+        from compute_plane.native_usage import BILLABLE, tariff_rates
+        rates = tariff_rates(tariff, None)
         fields = BILLABLE if selected.protocol == 'bedrock-converse' else (BILLABLE[0], BILLABLE[1], BILLABLE[3])
         if any(rates[field] is None for field in fields):
             issues.append('SPEND_TARIFF_INCOMPLETE')

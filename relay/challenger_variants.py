@@ -134,17 +134,22 @@ def price(deployment):
         previous = read_json(path) if path.exists() else {}
         # Refresh the observation, retaining the effective date while the tariff
         # is unchanged. Otherwise identical deliveries never form a cohort.
-        effective = (previous['effective_at'] if previous.get('rates') == rates and previous.get('source') == source
+        effective = (previous['effective_at']
+                     if previous.get('rates') == rates and previous.get('tiers') == observed.get('tiers')
+                     and previous.get('source') == source
                      else observed['observed_at'])
         path.parent.mkdir(parents=True, exist_ok=True)
-        save_json(path, dict(rates=rates, source=source, effective_at=effective, observed_at=observed['observed_at']))
+        save_json(path, dict(rates=rates, **({'tiers': observed['tiers']} if observed.get('tiers') else {}),
+                             source=source, effective_at=effective, observed_at=observed['observed_at']))
         deployment['native_usage_tariff'] = dict(currency='USD', source=source,
-            effective_at=effective, rates_json=json.dumps(rates, sort_keys=True))
+            effective_at=effective, rates_json=json.dumps(rates, sort_keys=True),
+            **({'tiers_json': json.dumps(observed['tiers'], sort_keys=True)} if observed.get('tiers') else {}))
     policy, tariff = settings(deployment)
     required = ('uncached_input_tokens', 'cache_read_tokens', 'output_tokens')
     if deployment['native_usage_contract']['layout'] == 'converse-exclusive':
         required += ('cache_write_tokens',)
-    if not policy or any(json.loads(tariff.rates_json).get(k) is None for k in required):
+    from compute_plane.native_usage import tariff_rates
+    if not policy or any(tariff_rates(tariff, None).get(k) is None for k in required):
         raise ValueError('A complete provider tariff is required to reserve this API experiment.')
 
 

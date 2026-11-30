@@ -110,14 +110,45 @@ def test_no_price_is_inherited_from_another_version_provider_or_route(reading, m
 
 
 def test_a_context_tier_is_never_priced_below_the_window_that_reaches_it(reading):
-    # Haiku 5.5 costs 5x above 100k tokens; tare's window (131072) reaches that, so every call is priced there.
-    assert rates(route('claude-haiku-5-5')) == {'uncached_input_tokens': '0.5', 'output_tokens': '2.5',
-                                                 'cache_read_tokens': '0.05', 'cache_write_tokens': '0.625'}
-    assert rates(route('claude-haiku-5-5', window=65536))['uncached_input_tokens'] == '0.1'
+    from compute_plane.native_usage import UsageContract, normalize_usage, price_usage, tariff_rates
+    from relay import delivery_costs
+    # Haiku 5.5 costs 5x above 100k tokens; tare's window (131072) reaches that tier, so tiers_json carries it
+    # and per-call pricing charges base rates below 100k and 5x above 100k.
+    _, haiku = settings(route('claude-haiku-5-5'))
+    assert json.loads(haiku.rates_json) == {'uncached_input_tokens': '0.1', 'output_tokens': '0.5',
+                                            'cache_read_tokens': '0.01', 'cache_write_tokens': '0.125'}
+    assert haiku.tiers_json is not None
+    assert tariff_rates(haiku, None) == {'uncached_input_tokens': '0.5', 'output_tokens': '2.5',
+                                         'cache_read_tokens': '0.05', 'cache_write_tokens': '0.625'}
+    contract = UsageContract('anthropic-exclusive', 'fixture')
+    small = normalize_usage({'input_tokens': 10000, 'cache_read_input_tokens': 0,
+                             'cache_creation_input_tokens': 0, 'output_tokens': 1000}, contract)
+    large = normalize_usage({'input_tokens': 110000, 'cache_read_input_tokens': 0,
+                             'cache_creation_input_tokens': 0, 'output_tokens': 1000}, contract)
+    assert Decimal(price_usage(small, haiku)['known_amount']) == Decimal('0.0015')
+    assert Decimal(price_usage(large, haiku)['known_amount']) == Decimal('0.0575')
+
+    # Unreachable tiers (window <= threshold) are omitted cleanly.
+    _, haiku_small = settings(route('claude-haiku-5-5', window=65536))
+    assert haiku_small.tiers_json is None and json.loads(haiku_small.rates_json)['uncached_input_tokens'] == '0.1'
     terra = dict(endpoint='https://api.openai.com/v1', protocol='openai-responses')
-    assert rates(route('gpt-6.1-terra', **terra))['uncached_input_tokens'] == '1'  # 131072 < 272000
-    assert rates(route('gpt-6.1-terra', window=300000, **terra)) == {'uncached_input_tokens': '2', 'output_tokens': '7.5',
-        'cache_read_tokens': '0.1', 'cache_write_tokens': '2.5'}
+    _, terra_small = settings(route('gpt-6.1-terra', **terra))
+    assert terra_small.tiers_json is None and json.loads(terra_small.rates_json)['uncached_input_tokens'] == '1'
+    _, terra_wide = settings(route('gpt-6.1-terra', window=300000, **terra))
+    assert json.loads(terra_wide.rates_json)['uncached_input_tokens'] == '1'
+    assert tariff_rates(terra_wide, 300000) == {'uncached_input_tokens': '2', 'output_tokens': '7.5',
+                                                'cache_read_tokens': '0.1', 'cache_write_tokens': '2.5'}
+
+    # delivery_costs.apply() forwards quote['tiers'] and prices small vs large calls in their exact tiers.
+    dep = route('claude-haiku-5-5')
+    q = prices.quote(dep)
+    assert q.get('tiers') and q['rates']['uncached_input_tokens'] == '0.1'
+    applied = delivery_costs.apply({'attempts': [], 'usage': {'calls': [
+        {'execution': 'possibly_executed', 'normalized': small, 'cost': {'complete': False}},
+        {'execution': 'possibly_executed', 'normalized': large, 'cost': {'complete': False}},
+    ]}}, dep, {'profiles': {'fixture': q}})
+    assert [Decimal(c['cost']['known_amount']) for c in applied['usage']['calls']] == [Decimal('0.0015'), Decimal('0.0575')]
+
     # A tier of a kind tare does not know applies always; one it cannot read leaves the model out.
     data = models_dev()
     entry = data['anthropic']['models']['claude-fable-5-2']['cost']
@@ -128,9 +159,63 @@ def test_a_context_tier_is_never_priced_below_the_window_that_reaches_it(reading
         'uncached_input_tokens': '9', 'cache_read_tokens': None, 'cache_write_tokens': None, 'output_tokens': '45'}}]
     assert 'anthropic/claude-haiku-5-5' not in parsed
     saved = {'models': {k: {**v, 'since': 'd'} for k, v in parsed.items()}}
-    merged = json.loads(prices.reference(route('claude-fable-5-2')['native_profile'], saved)['rates_json'])
+    ref = prices.reference(route('claude-fable-5-2')['native_profile'], saved)
+    assert 'tiers_json' not in ref
+    merged = json.loads(ref['rates_json'])
     assert merged == {'uncached_input_tokens': '9', 'output_tokens': '45', 'cache_read_tokens': None,
                       'cache_write_tokens': None}  # a tier without a cache price leaves cache unknown, not cheaper
+
+
+def test_tiered_spend_model_reserves_and_settles_at_call_context_tier(reading, tmp_path):
+    from types import SimpleNamespace
+    from compute_plane.native_journal import NativeJournal
+    from compute_plane.native_models import ModelProfile
+    from compute_plane.native_usage import UsageContract
+    from relay.native_spend import SpendModel, SpendPolicy
+
+    dep = route('claude-haiku-5-5')
+    _, haiku = settings(dep)
+    journal = NativeJournal(tmp_path / 'spend.jsonl')
+
+    class DummyAdapter:
+        profile_digest = 'd1'
+        counter_protocol = 'server-template-tokenize'
+        profile = ModelProfile('anthropic-messages', 'claude-haiku-5-5', 131072, 1000, 'fixture', 'https://api.anthropic.com/v1')
+        def __init__(self):
+            self.calls = 0
+        def count(self, request, control):
+            in_tok = 10000 if self.calls == 0 else 100000
+            return {'call_id': request.call_id, 'context_sha256': request.context.sha256,
+                    'request_purpose': request.purpose, 'request_sha256': request.admitted_request_sha256,
+                    'profile_digest': self.profile_digest, 'output_tokens': 1000, 'context_window': 131072,
+                    'status': 'observed', 'input_tokens': in_tok}
+        def generate(self, request, control):
+            in_tok = 10000 if self.calls == 0 else 100050
+            self.calls += 1
+            usage = {'input_tokens': in_tok, 'cache_read_input_tokens': 0,
+                     'cache_creation_input_tokens': 0, 'output_tokens': 1000}
+            return SimpleNamespace(metadata_json=json.dumps({'usage': usage}))
+
+    model = SpendModel(DummyAdapter(), policy=SpendPolicy('1', 'USD', input_margin_tokens=100),
+                       tariff=haiku, contract=UsageContract('anthropic-exclusive', 'fixture'), journal=journal)
+    ctrl = SimpleNamespace(should_stop=lambda: False)
+    req1 = SimpleNamespace(call_id='c1', purpose='model', admitted_request_sha256='r1', context=SimpleNamespace(sha256='x1'))
+    model.count(req1, ctrl)
+    model.generate(req1, ctrl)
+    req2 = SimpleNamespace(call_id='c2', purpose='model', admitted_request_sha256='r2', context=SimpleNamespace(sha256='x2'))
+    model.count(req2, ctrl)
+    model.generate(req2, ctrl)
+
+    events = [r.event() for r in journal.snapshot().records]
+    reserved = [e for e in events if e['kind'] == 'spend_reserved']
+    settled = [e for e in events if e['kind'] == 'spend_settled']
+    # Call 1 (10000 + 100 <= 100k): base reservation (cache_write=0.125 max input, output=0.5), settled at base 0.0015.
+    assert Decimal(reserved[0]['amount']) == Decimal('0.0017625')
+    assert Decimal(settled[0]['cost']['known_amount']) == Decimal('0.0015')
+    # Call 2 (100000 + 100 > 100k): steps up to 5x tier reservation, settled at 5x tier without reservation overrun.
+    assert Decimal(reserved[1]['amount']) == Decimal('0.0650625')
+    assert Decimal(settled[1]['cost']['known_amount']) == Decimal('0.052525')
+    assert model.report()['reservation_overruns'] == []
 
 
 def test_bedrock_takes_the_price_of_the_exact_regional_id(reading):
