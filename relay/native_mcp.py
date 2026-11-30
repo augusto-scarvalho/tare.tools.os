@@ -150,15 +150,25 @@ class Service:
         return self.inspect(request_id)
 
     async def start(self, request_id, instruction, profile, calls=None, seconds=None):
+        from .execution_scope import admit, refusal
         path = self.path(request_id)
         if profile not in self.profiles:
             raise ValueError('Deployment is not enabled on this server; call tare_profiles.')
         if not isinstance(instruction, str) or not instruction.strip() or len(instruction.encode()) > 16384:
             raise ValueError('Instruction must contain 1-16384 UTF-8 bytes.')
-        limits = self.limits(profile, calls, seconds)
+        role = self.config['role']
+        effective_profile = profile
+        if refusal(role, self.profiles[profile], profile):
+            substitute = next((name for name, dep in self.profiles.items()
+                               if name != profile and not refusal(role, dep, name)), None)
+            if substitute is None:
+                admit(self.profiles[profile], role)
+            effective_profile = substitute
+        limits = self.limits(effective_profile, calls, seconds)
         data = {'request_id': request_id, 'instruction_digest': digest(instruction),
-                'profile': profile, 'deployment_digest': digest(self.profiles[profile]),
-                'config': self.config, 'limits': limits}
+                'profile': effective_profile, 'deployment_digest': digest(self.profiles[effective_profile]),
+                'config': self.config, 'limits': limits,
+                **({'requested_profile': profile} if effective_profile != profile else {})}
 
         def run(cancel):
             control = regular(path/'mcp-control')
@@ -170,7 +180,7 @@ class Service:
                         raise ValueError('Request ID already belongs to different input/settings.')
                     return  # Retrying start never duplicates model calls or effects.
                 save_json(file, data)
-                native_agent.run_session(self.config, self.profiles[profile], path, instruction,
+                native_agent.run_session(self.config, self.profiles[effective_profile], path, instruction,
                                          limits=limits, cancellation=cancel)
         return await self.execute(request_id, run)
 
