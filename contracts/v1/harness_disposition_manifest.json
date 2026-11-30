@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 446,
+  "total_modules": 447,
   "modules": [
     {
       "name": "acceptances.py",
@@ -2563,6 +2563,16 @@
       "rationale": "OS owns operator interaction, workflow composition and evidence inspection; execution ports remain in Kernel and Runtime.",
       "size_bytes": 2347,
       "sha256": "6e112292cf7ccf001665f439f57fd0773422bc41a82ec98ac84ea4fcb6c5ef5a"
+    },
+    {
+      "name": "contract_oracles.py",
+      "path": "tare.tools.os/relay/contract_oracles.py",
+      "size_bytes": 40017,
+      "sha256": "98e62cfaa2c315da0747da1782b52bcc4884012a25ff489f62fc880af08ec5cd",
+      "summary": "Verifiable read-only contract-violation oracles against false greens (AQA-06).",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "Objective read-only false-green detection over existing custody receipts without model calls or parallel telemetry stores."
     },
     {
       "name": "conversation_permissions.py",
