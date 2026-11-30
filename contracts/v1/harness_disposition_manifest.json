@@ -2111,8 +2111,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded experiment scheduling, evidence comparison and operator controls; execution ports remain in Kernel and Runtime.",
-      "size_bytes": 18006,
-      "sha256": "86707cc5356e6961d9da70c9f6542039a4f3617bbb40e9d0e3c4fd71b9cde492"
+      "size_bytes": 25734,
+      "sha256": "c81da801982fe69824683b24d1af1d854fbd9510389bb603e18ea07a9b026a58"
     },
     {
       "name": "changes_panel.py",
@@ -2621,8 +2621,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 81337,
-      "sha256": "65a7a63b7736b670c50953cd22af0876e240409b031ea1054694bd3c3964a98c"
+      "size_bytes": 81796,
+      "sha256": "87e4262ca717547fdaca0bf7adc587075f46407f3bb4125b0e69f306daa3a233"
     },
     {
       "name": "conversation_tasks.py",
@@ -2631,8 +2631,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 155741,
-      "sha256": "988db360fda5b4bf50ec75d3c15d9633cd8a7dc9f9e78b53e15820205fa587a8"
+      "size_bytes": 156224,
+      "sha256": "df8e1a8112fa3399a09e947165b8dd4648aa803e812baa320fdf4a56ebf18cef"
     },
     {
       "name": "conversation_workspace.py",
@@ -4421,8 +4421,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 184387,
-      "sha256": "5343993b249758dd8dd88ea812a9049ac0e659463b6ee00b1ba43e3e54c5f407"
+      "size_bytes": 186764,
+      "sha256": "6d62eab4d501efd1d91dba99e8532d3deb815634e114ec406bcf3e81cd4e26a4"
     },
     {
       "name": "worker_wait.py",
