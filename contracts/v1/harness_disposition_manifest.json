@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 449,
+  "total_modules": 450,
   "modules": [
     {
       "name": "acceptances.py",
@@ -2551,8 +2551,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator views and draft composition; Runtime retains execution authority.",
-      "size_bytes": 48210,
-      "sha256": "79477b90c6f521c1ab6666f3885de81347ae9c0ba38d076fbd8041ffe8e9341b"
+      "size_bytes": 48529,
+      "sha256": "dd30f3ee57f7f9e3d8d22dc950405edf848917565b305eb0394900e3f3eb9a6e"
     },
     {
       "name": "context_recall.py",
@@ -4493,6 +4493,16 @@
       "rationale": "Lossless flat-table projection and SHA-256 recoverable large-output pruning without mutating canonical contracts.",
       "size_bytes": 42432,
       "sha256": "ad72176bb74a87d4f47981de86a8bb563ecdc3e7797e56bea0673bb39ca9ad28"
+    },
+    {
+      "name": "trajectory_scanner.py",
+      "path": "tare.tools.os/relay/trajectory_scanner.py",
+      "summary": "Read-only trajectory pattern scanner over existing session custody (AQA-08).",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "Read-only failure/shortcut/process-violation projection over recorded custody without a parallel telemetry store.",
+      "size_bytes": 35306,
+      "sha256": "6e1eaa4dfc1ac5025fd54bb309d763e6add186043c60c31453852f00ca9a3e80"
     }
   ]
 }
