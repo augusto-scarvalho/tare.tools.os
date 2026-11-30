@@ -50,12 +50,44 @@ def stage_limits(deployment, stage, *, limits=None, unlimited=False, budget=None
     return native_limits.resolve({k: v for k, v in deployment.items() if k != 'native_execution_limits'}, values)
 
 
+def resolve_plan_auditor(deployment):
+    """Return `deployment` if allowed for `plan-auditor`, else an eligible fallback plan-auditor route (or `deployment`
+    unchanged so the backstop reports SWITCHED_OFF_FOR_ROLE cleanly when no substitute exists)."""
+    from .execution_scope import refusal
+    if not refusal('plan-auditor', deployment):
+        return deployment
+    from .native_routes import ranked, reviewers
+    try:
+        candidates, _ = reviewers(deployment, 'plan-auditor')
+    except (ValueError, KeyError, OSError):
+        candidates = []
+    if not candidates:
+        try:
+            candidates, _ = ranked('plan-auditor')
+        except (ValueError, KeyError, OSError):
+            candidates = []
+    return candidates[0] if candidates else deployment
+
+
 def plan_audit(deployment, train_dir, repository, repository_root, custody, *,
                limits=None, unlimited=False, max_compactions=native_limits.UNSET, cancellation=None, resume=False, recover_plan_source=True,
                pause_requested=None, receive_message=None, shared_context=None):
+    from compute_plane.native_journal import save_json
     from .native_agent import read_json, run_session
     from .blocker_rubric import BLOCKER_RUBRIC
     import os
+    fallback_marker = Path(custody)/'plan-audit-fallback.json'
+    if resume:
+        if fallback_marker.is_file():
+            marker = read_json(fallback_marker, 65536)
+            if marker.get('from_id') == deployment.get('id') and isinstance(marker.get('deployment'), dict):
+                deployment = marker['deployment']
+    else:
+        resolved = resolve_plan_auditor(deployment)
+        if resolved is not deployment:
+            Path(custody).mkdir(parents=True, exist_ok=True)
+            save_json(fallback_marker, {'from_id': deployment.get('id'), 'deployment': resolved})
+            deployment = resolved
     recover_plan_source = recover_plan_source and os.environ.get('TARE_PLAN_SOURCE_RECOVERY', '1') == '1'
     from . import relay_mesh
     roots = {'train': str(Path(train_dir).resolve()), repository: str(Path(repository_root).resolve())}

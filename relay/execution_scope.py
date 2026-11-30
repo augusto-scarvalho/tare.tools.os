@@ -303,6 +303,8 @@ def refusal(role,deployment,*names):
     if not off or (role,deployment.get('id')) in CHOSEN.get() or \
             pins_route(current().pin('implementer' if role=='coordinator' else role),deployment):
         return None
+    if role=='planner' and current().pro_planner and is_pro(deployment):
+        return None
     raw=current().coordinator
     if role=='coordinator' and raw:
         from .inference_allowlist import matches,parse

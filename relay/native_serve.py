@@ -383,7 +383,10 @@ def handler(models, api_key, default_root=None, admission=None):
             except KeyError:
                 return self.error(404, f'unknown model {body.get("model")!r}; see /v1/models', 'model_not_found')
             except (ValueError, TypeError, PermissionError) as exc:
-                return self.error(400, str(exc)[:500])
+                text = str(exc)[:500]
+                if text.startswith('SWITCHED_OFF_FOR_ROLE:'):
+                    return self.error(409, text, 'switched_off_for_role')
+                return self.error(400, text)
             self.forward(body, deployment, request, key)
 
         def agent(self, body):
