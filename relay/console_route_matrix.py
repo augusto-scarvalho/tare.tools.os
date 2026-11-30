@@ -221,12 +221,21 @@ class RouteMatrix(Vertical):
     RouteMatrix .matrix-bar { height: 1; margin-bottom: 1; }
     RouteMatrix #matrix-role { width: 1fr; }  /* the Coordinator entry reads in full on a wide screen */
     RouteMatrix #matrix-search { width: 28; margin-left: 1; }
-    RouteMatrix Matrix { height: 1fr; }
+    RouteMatrix Matrix { height: 1fr; min-height: 5; }
     RouteMatrix .matrix-note { height: auto; color: $text-muted; }
-    RouteMatrix OptionList { height: auto; max-height: 5; }
-    RouteMatrix #matrix-status { height: 4; overflow-y: auto; }
+    RouteMatrix #matrix-legend { max-height: 2; overflow-y: auto; }
+    RouteMatrix #matrix-extra-label { max-height: 3; overflow-y: auto; }
+    RouteMatrix OptionList { height: auto; max-height: 3; }
+    RouteMatrix #matrix-status { height: 3; overflow-y: auto; }
     RouteMatrix #matrix-bulk { width: 1fr; min-width: 12; }
     RouteMatrix #matrix-reload { display: none; }
+    RouteMatrix.narrow .matrix-bar { margin-bottom: 0; }
+    RouteMatrix.narrow #matrix-search { width: 18; }
+    RouteMatrix.narrow #matrix-legend { max-height: 2; }
+    RouteMatrix.narrow #matrix-extra-label { max-height: 2; }
+    RouteMatrix.narrow OptionList { max-height: 3; border: none; padding: 0; }
+    RouteMatrix.narrow #matrix-status { height: 2; }
+    RouteMatrix.narrow .panel-actions { margin: 0; }
     '''
 
     def compose(self):
@@ -241,7 +250,7 @@ class RouteMatrix(Vertical):
                          id='matrix-role')
             yield Input(placeholder='Search models', id='matrix-search')
         yield Matrix(cursor_type='cell', fixed_columns=1, zebra_stripes=True, id='matrix-table')
-        yield Static(LEGEND, classes='matrix-note', markup=False)
+        yield Static(LEGEND, id='matrix-legend', classes='matrix-note', markup=False)
         yield Static('', id='matrix-extra-label', classes='matrix-note', markup=False)
         yield OptionList(id='matrix-extra')
         yield Static(self.message, id='matrix-status', markup=False)
@@ -251,6 +260,16 @@ class RouteMatrix(Vertical):
             yield Button('Prove · p', id='matrix-prove')
             yield Button('Prove all · P', id='matrix-prove-all')
             yield Button('Save', id='matrix-save', classes='panel-primary')
+
+    def on_mount(self):
+        self._sync_narrow()
+
+    def on_resize(self, event):
+        self._sync_narrow()
+
+    def _sync_narrow(self):
+        size = self.app.size
+        self.set_class(size.width < 100 or size.height < 30, 'narrow')
 
     def open(self):
         """Read the routes each time the tab is shown or the Order tab saves (the order tab never pays for it). Unsaved
