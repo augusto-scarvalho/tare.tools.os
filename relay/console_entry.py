@@ -85,7 +85,7 @@ COMMAND_SHORTCUTS = {'/diff': 'F3', '/sessions': 'F1', '/terminal': 'F4', '/proj
 
 def help_text():
     from .model_choices import help_summary
-    return help_summary()+'\n'+HELP
+    return help_summary()+'\n\n'+HELP
 
 
 def commands_for(mode):

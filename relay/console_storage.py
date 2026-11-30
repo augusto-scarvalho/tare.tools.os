@@ -23,10 +23,12 @@ class StoragePanel(SupportPanel):
     StoragePanel #storage-origins { height: 1fr; min-height: 3; border: none; }
     StoragePanel #storage-items { height: 1fr; min-height: 3; border: none; }
     StoragePanel #storage-confirm { height: auto; border: none; padding: 0; }
+    StoragePanel #storage-auto { height: auto; border: none; padding: 0; }
     StoragePanel #storage-status { height: auto; max-height: 3; }
     StoragePanel .panel-actions Button { min-width: 10; }
     StoragePanel #storage-auto-row { height: auto; }
-    StoragePanel #storage-days { width: 14; }
+    StoragePanel #storage-days-label { width: auto; padding-right: 1; }
+    StoragePanel #storage-days { width: 10; }
     '''
 
     def __init__(self, root, home):
@@ -47,9 +49,10 @@ class StoragePanel(SupportPanel):
             yield SelectionList(id='storage-items')
             yield Checkbox('Delete the selected items', id='storage-confirm')
             settings = storage.auto_settings()
+            yield Checkbox('Clean old logs, versions and caches of other tools automatically (daily; hourly '
+                           'while the disk is low)', settings['enabled'], id='storage-auto')
             with Horizontal(id='storage-auto-row'):
-                yield Checkbox('Clean old logs, versions and caches of other tools automatically (daily; hourly '
-                               'while the disk is low)', settings['enabled'], id='storage-auto')
+                yield Static('Keep old logs (days, 1-365):', id='storage-days-label')
                 yield Input(str(settings['days']), placeholder='days kept', id='storage-days', restrict='[0-9]*',
                             max_length=3, tooltip='Days old logs and test folders are kept (1-365)')
             yield Static('Sessions, evidence, workspaces and rollback are preserved.', id='storage-status')
