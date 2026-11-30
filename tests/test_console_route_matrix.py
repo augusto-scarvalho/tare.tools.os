@@ -519,10 +519,9 @@ def test_the_matrix_rows_agree_with_the_paths_that_route(pool, monkeypatch):
     role table reaches, against native_routes.ranked (review roles: the union over a producer of each vendor, since
     the matrix checks no independence; the coordinator on the implementer rows). tare auto's list path (the owner's
     list, else local-default) for implementer and coordinator, and its tiers for the researcher's /research link
-    summary: against turn_engine.choose(probe=False), name by name. Researcher: against web_research.snapshot(). Not
-    compared, because their loops live inline in their callers: the planner, vision, or heads_up list when the owner
-    saves one, the web search helper (turn_engine.ask_cli) and the owner's auditor list (turn_engine.pick_auditors,
-    which needs a producer)."""
+    summary: against turn_engine.choose(probe=False), name by name. Researcher: against web_research.snapshot().
+    Saved planner/vision/heads_up lists, web search helper (turn_engine.ask_cli) and the owner's auditor list
+    (turn_engine.pick_auditors) are compared in test_matrix_agrees_with_saved_lists_web_helper_and_owner_auditors."""
     install(pool, 'claude-opus-5-5-cli', 'cli://claude', 'claude-opus-5-5')
     install(pool, 'claude-fable-5-2-cli', 'cli://claude', 'claude-fable-5-2')
     install(pool, 'codex-cli-gpt-5-6-sol', 'cli://codex', 'gpt-5.6-sol')
@@ -909,3 +908,233 @@ def test_mirror_routes_of_known_lines_align_under_their_origin_line_and_source(p
         assert 'claude/opus' in coord_grouped['Anthropic'] and 'claude/opus' not in coord_grouped.get('Other', ())
 
     journey(tmp_path, steps)
+
+
+def test_turning_on_a_source_after_all_off_stores_broad_on_for_future_lines(pool, tmp_path):
+    install(pool, 'claude-opus-5-5-cli', 'cli://claude', 'claude-opus-5-5')
+
+    async def steps(app, pilot, panel, cell, status):
+        from textual.widgets._select import SelectOverlay
+        # Regression: #matrix-extra's max-height: 3 CSS must not crush #matrix-role / #matrix-bulk SelectOverlays.
+        for select_id in ('#matrix-role', '#matrix-bulk'):
+            overlay = panel.query_one(select_id, Select).query_one(SelectOverlay)
+            assert overlay.styles.max_height is None or overlay.styles.max_height.value > 3
+        matrix = panel.query_one(RouteMatrix)
+        matrix.bulk('scope:*@*=off')
+        await pilot.pause()
+        matrix.bulk('scope:*@claude-code=on')
+        await pilot.pause()
+        await saved(pilot, panel)
+        assert stored() == {'off': {'auditor': ['*@*']}, 'on': {'auditor': ['*@claude-code']}}
+        # A future model line arriving on claude-code reads on automatically, while another source stays off.
+        future_claude = {'id': 'claude-nova-6-0-cli', 'native_profile': {'protocol': 'vendor-cli', 'endpoint': 'cli://claude', 'model': 'claude-nova-6-0'}}
+        future_codex = {'id': 'codex-cli-gpt-7-0', 'native_profile': {'protocol': 'vendor-cli', 'endpoint': 'cli://codex', 'model': 'gpt-7.0'}}
+        assert environment.profile_state('auditor', future_claude) == ('on', '*@claude-code')
+        assert environment.profile_state('auditor', future_codex) == ('off', '*@*')
+        # If a specific line was also turned off across all sources, turning on the source still turns that cell on too.
+        assert await cell('claude/opus', 'claude-code') == '[ ]'
+        matrix.bulk('scope:claude/opus@*=off')
+        await pilot.pause()
+        matrix.bulk('scope:*@claude-code=on')
+        await pilot.pause()
+        await saved(pilot, panel)
+        assert stored()['off'] == {'auditor': ['*@*', 'claude/opus@*']}
+        assert sorted(stored()['on']['auditor']) == ['*@claude-code', 'claude/opus@claude-code']
+
+    journey(tmp_path, steps)
+
+
+def test_cross_process_environment_lock_protects_setup_cli_flags_reset_and_setup_panel(pool, tmp_path, monkeypatch):
+    import os
+    import subprocess
+    import sys
+    from relay.console_setup import SetupPanel
+
+    assert environment.main(['--auto', 'auditor:claude/opus@claude-code=off']) == 0
+    before = environment.store().read_bytes()
+    lock_dir = environment.store().parent / 'environment-lock'
+    holder_code = (
+        'import sys\n'
+        'from pathlib import Path\n'
+        'from relay.conversation_permissions import decision_lock\n'
+        'with decision_lock(Path(sys.argv[1])):\n'
+        '    print("LOCKED", flush=True)\n'
+        '    sys.stdin.readline()\n'
+    )
+    env = {**os.environ, 'PYTHONPATH': str(Path(__file__).resolve().parents[1])}
+    proc = subprocess.Popen(
+        [sys.executable, '-c', holder_code, str(lock_dir)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+    )
+    try:
+        assert proc.stdout.readline().strip() == 'LOCKED'
+        # 1. Ordinary tare setup flag (--use), combined --use + --auto, and --reset all refuse cleanly across processes.
+        assert environment.main(['--use', 'cli:claude']) == 1
+        assert environment.main(['--use', 'cli:claude', '--auto', 'planner:gpt/*@codex=off']) == 1
+        assert environment.main(['--reset']) == 1
+        assert environment.store().read_bytes() == before
+        # 2. SetupPanel Save also refuses cleanly under the cross-process lock without touching the file.
+        async def run_setup_panel():
+            app = WorkConsole(tmp_path, backend=FakeBackend(), initial_mode='assistant')
+            async with app.run_test(size=(120, 40)) as pilot:
+                await app.workers.wait_for_complete()
+                assert app.dispatch_conversation_command('/setup', '')
+                await pilot.pause()
+                panel = app.screen
+                assert isinstance(panel, SetupPanel)
+                panel.query_one('#setup-save', Button).press()
+                for _ in range(120):
+                    await pilot.pause(0.05)
+                    msg = str(panel.query_one('#setup-status', Static).render())
+                    if 'another writer is saving' in msg:
+                        break
+                else:
+                    raise AssertionError(f'Expected lock refusal in SetupPanel, got: {msg!r}')
+        asyncio.run(run_setup_panel())
+        assert environment.store().read_bytes() == before
+    finally:
+        if proc.stdin:
+            proc.stdin.write('release\n')
+            proc.stdin.flush()
+        proc.wait(timeout=10)
+
+    # Once the external process releases the lock, combined --use + --auto succeeds and preserves prior profile entries.
+    assert environment.main(['--use', 'cli:claude', '--auto', 'planner:gpt/*@codex=off']) == 0
+    saved_env = environment.read()
+    assert saved_env['clis']['items']['cli://claude']['use'] is True
+    assert saved_env['routing_profile'] == {
+        'off': {'auditor': ['claude/opus@claude-code'], 'planner': ['gpt/*@codex']},
+    }
+
+
+def test_setup_panel_preserves_concurrent_routing_profile_on_save(pool, tmp_path):
+    from relay.console_setup import SetupPanel
+
+    async def scenario():
+        app = WorkConsole(tmp_path, backend=FakeBackend(), initial_mode='assistant')
+        async with app.run_test(size=(120, 40)) as pilot:
+            await app.workers.wait_for_complete()
+            assert app.dispatch_conversation_command('/setup', '')
+            await pilot.pause()
+            panel = app.screen
+            assert isinstance(panel, SetupPanel)
+            # Another shell saves a routing_profile while SetupPanel is open.
+            assert environment.main(['--auto', 'auditor:claude/opus@claude-code=off']) == 0
+            panel.query_one('#setup-save', Button).press()
+            for _ in range(120):
+                await pilot.pause(0.05)
+                if 'Saved.' in str(panel.query_one('#setup-status', Static).render()):
+                    break
+            else:
+                raise AssertionError('SetupPanel Save did not finish')
+            assert stored() == {'off': {'auditor': ['claude/opus@claude-code']}}
+            # SetupPanel Save can also repair an unreadable environment.json under the lock.
+            environment.store().write_text('{broken json', encoding='utf-8')
+            assert 'error' in environment.read()
+            panel.query_one('#setup-status', Static).update('')
+            panel.query_one('#setup-save', Button).press()
+            for _ in range(120):
+                await pilot.pause(0.05)
+                if 'Saved.' in str(panel.query_one('#setup-status', Static).render()):
+                    break
+            else:
+                raise AssertionError('SetupPanel Save did not repair unreadable settings')
+            assert 'error' not in environment.read()
+    asyncio.run(scenario())
+
+
+def test_matrix_agrees_with_saved_lists_web_helper_and_owner_auditors(pool, tmp_path, monkeypatch):
+    """Extend drift verification to saved planner/vision/heads_up lists, web search helper (ask_cli), and custom
+    auditor lists (pick_auditors)."""
+    from relay import heads_up, planning_tools
+
+    install(pool, 'claude-opus-5-5-cli', 'cli://claude', 'claude-opus-5-5')
+    install(pool, 'claude-fable-5-2-cli', 'cli://claude', 'claude-fable-5-2')
+    install(pool, 'codex-cli-gpt-5-6-sol', 'cli://codex', 'gpt-5.6-sol')
+    keys(monkeypatch)
+    monkeypatch.setattr(turn_engine, 'available', lambda name, *, probe=True, _real=turn_engine.available: _real(name, probe=False))
+
+    # 1. Saved planner list vs PlanningTools.choose()
+    planner_list = ['claude-opus-5-5-cli', 'codex-cli-gpt-5-6-sol', 'openai-api', 'claude-fable-5-1-cli']
+    turn_engine.save_policy({'planner': [planner_list]})
+    planner_rows = {n: now for n, _, now in environment.auto_routes('planner')}
+    frozen_planning = planning_tools.snapshot()
+    dummy_tools = SimpleNamespace(names=(), tool_specs_json='{}')
+    pt = planning_tools.PlanningTools(dummy_tools, tmp_path, {'planning': frozen_planning})
+    seen_planner = set()
+    for name in planner_list:
+        try:
+            picked, _ = pt.choose({'route': name})
+            chosen_ok = picked == name
+        except ValueError:
+            chosen_ok = False
+        seen_planner.add(chosen_ok)
+        assert (planner_rows[name] == 'usable') == chosen_ok, ('planner', name)
+    assert seen_planner == {True, False}
+
+    # 2. Saved vision list vs turn_engine.describe_files()
+    vision_list = ['claude-opus-5-5-cli', 'openai-api', 'claude-fable-5-1-cli']
+    img = tmp_path / 'sample.png'
+    img.write_bytes(b'\x89PNG\r\n\x1a\n')
+    seen_vision = set()
+    for name in vision_list:
+        turn_engine.save_policy({'vision': [[name]]})
+        vision_rows = {n: now for n, _, now in environment.auto_routes('vision')}
+        seen = []
+        monkeypatch.setattr(turn_engine, 'see', lambda dep, prompt, paths, _n=name: (seen.append(_n), 'ok')[1])
+        turn_engine.describe_files([img], lambda _: None)
+        ok = seen == [name]
+        seen_vision.add(ok)
+        assert (vision_rows[name] == 'usable') == ok, ('vision', name)
+    assert seen_vision == {True, False}
+
+    # 3. Saved heads_up list vs heads_up.write()
+    heads_list = ['claude-opus-5-5-cli', 'openai-api', 'claude-fable-5-1-cli']
+    seen_hu = set()
+    for name in heads_list:
+        turn_engine.save_policy({'heads_up': [[name]]})
+        hu_rows = {n: now for n, _, now in environment.auto_routes('heads_up')}
+        called = []
+        monkeypatch.setattr('relay.native_generation.generate_text',
+                            lambda dep, model, prompt, timeout, **kw: (called.append(dep['id']), (True, '[]', {}))[1])
+        _, attempts = heads_up.write('{}', ())
+        ok = bool(attempts) and attempts[0]['route'] == name
+        seen_hu.add(ok)
+        assert (hu_rows[name] == 'usable') == ok, ('heads_up', name)
+    assert seen_hu == {True, False}
+
+    # 4. Web search helper (HELPER_ROUTES) vs turn_engine.ask_cli()
+    seen_helper = set()
+    for helper_installed in (False, True):
+        if helper_installed:
+            install(pool, 'codex-cli-gpt-6-luna', 'cli://codex', 'gpt-6-luna')
+        res_rows = {n: now for n, _, now in environment.auto_routes('researcher')}
+        def fake_run(argv, **kw):
+            out = Path(argv[argv.index('-o') + 1])
+            out.write_text('helper ok', encoding='utf-8')
+            return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
+        monkeypatch.setattr(turn_engine.subprocess, 'run', fake_run)
+        trace = {}
+        try:
+            turn_engine.ask_cli('ping', search=True, trace=trace)
+            helper_ok = trace.get('dispatched') is True and trace.get('route') == turn_engine.HELPER_ROUTES[0]
+        except RuntimeError:
+            helper_ok = False
+        seen_helper.add(helper_ok)
+        assert (res_rows[turn_engine.HELPER_ROUTES[0]] == 'usable') == helper_ok, ('ask_cli', helper_installed)
+    assert seen_helper == {True, False}
+
+    # 5. Owner's custom auditor list vs turn_engine.pick_auditors() across producers
+    auditor_list = ['claude-opus-5-5-cli', 'claude-fable-5-2-cli', 'openai-api', 'claude-fable-5-1-cli']
+    turn_engine.save_policy({'auditor': [auditor_list]}, auditor_selection='configured')
+    aud_rows = {n: now for n, _, now in environment.auto_routes('auditor')}
+    producers = [native_catalog.select(n) for n in ('claude-api-opus-5-5', 'openai-api', 'gemini-api')]
+    picked_union = set()
+    for producer in producers:
+        picked_union |= {n for n, _ in turn_engine.pick_auditors(producer, auditor_list, probe=False)}
+    seen_aud = set()
+    for name in auditor_list:
+        ok = name in picked_union
+        seen_aud.add(ok)
+        assert (aud_rows[name] == 'usable') == ok, ('owner_auditor', name)
+    assert seen_aud == {True, False}

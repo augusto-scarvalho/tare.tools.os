@@ -34,14 +34,22 @@ def remember(origin, added=()):
     tare auto runs its default and an own model gets its generic profile. `added`: the names this change put in the
     fleet; the ones that are new here are in use at once (the user added them), while any other model the node
     started publishing meanwhile stays off like every discovery."""
-    from .environment import apply, read, refresh_gateway
+    import copy
+    from .environment import apply_update, read, refresh_gateway
     value = read()
     gateways = (value.get('local_models') or {}).get('gateways') or []
     if 'error' not in value and gateways and gateways[0]['origin'].rstrip('/') == origin:
         before = set(gateways[0].get('models') or [])
-        gateway = refresh_gateway(value)['local_models']['gateways'][0]
+        gateway = refresh_gateway(copy.deepcopy(value))['local_models']['gateways'][0]
         gateway['enabled'] = sorted(set(gateway['enabled']) | (set(gateway['models']) - before) & set(added))
-        apply(value)
+        def merge(current):
+            live_gws = list((current.get('local_models') or {}).get('gateways') or [])
+            if not live_gws or live_gws[0]['origin'].rstrip('/') != origin:
+                return current
+            merged = copy.deepcopy(current)
+            merged['local_models']['gateways'][0] = copy.deepcopy(gateway)
+            return merged
+        apply_update(merge)
 
 
 def change(origin, token, fleet):
