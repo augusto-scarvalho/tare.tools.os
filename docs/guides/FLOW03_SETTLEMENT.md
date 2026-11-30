@@ -48,7 +48,7 @@ when the policy requires an audit a missing or non-accepting one stops before la
 
 Nothing in the landing path reads an audit case: `relay_mesh`, `work_run`, `work_resume` and `landing_policy` do not
 import `audit_cases`. The only reader outside the audit modules is `session_hooks`, which copies the case summary
-into a hook report. That absence is checked by reading the imports, not by a test (see "Known limits").
+into a hook report. That absence is enforced by `tests/test_flow03_settlement_limits.py::test_settlement_modules_never_import_audit_cases`.
 
 ## C3. Stale base
 
@@ -139,20 +139,13 @@ is used by other specs, but no test carries this spec's id; the criteria are car
 
 - **Test platform.** The cases in this guide were run locally on Windows. They use no platform path and no network;
   their Windows and Linux CI receipts are the first run of this change.
-- **Kernel's CAS lives in a satellite.** The guard of C3 and the idempotence of C4 are in
-  `compute_plane/candidate_git.py`, not in this repository. The mutation was applied to a scratch copy of Kernel at
-  `3e0c2fb`; this repository's tests pin its behaviour from outside. The atomic `update-ref` old value is the only
-  defence against a race between the pre-check and the write, and no deterministic test races it.
-- **Redundant layers are masked.** Removing only the Kernel pre-check, only its expected old value, only the
-  `ALREADY_LANDED` equality, `relay_mesh._strict_candidate_context`'s verification, or only the `READY_FOR_LANDING`
-  gate in `transition_train` (when the `work_run` check stays) leaves every test green, because another layer
-  refuses first. Each is covered only through the combination above.
+- **Kernel's CAS lives in a satellite; race proven deterministically.** The guard of C3 and the idempotence of C4 live in
+  `compute_plane/candidate_git.py` (satellite). `tests/test_flow03_settlement_limits.py::test_kernel_land_candidate_ref_cas_race_between_precheck_and_update_ref` deterministically simulates a concurrent ref move between `show-ref` and `git update-ref <ref> <new> <old>`, proving the atomic old-value CAS layer raises `BASE_REF_DIVERGED` independently of the pre-check.
+- **Redundant layers proven in isolation.** `tests/test_flow03_settlement_limits.py::test_strict_candidate_context_and_ready_for_landing_gate_isolated` exercises `relay_mesh._strict_candidate_context`, `transition_train('READY_FOR_LANDING')`'s `_evidence_gate`, and `land_train`'s admission-bundle recomputation directly in isolation rather than relying only on `work_run` outer checks.
 - **Resume control-file guards qualified (AQA-01).** `tests/test_residual_closure_qualification.py` exercises `work_resume.resume_settlement` with a live Work control file when a non-descriptor Work node field (such as `title`) changes (`WORK_RESUME_EXECUTION_CONFIGURATION_UNAVAILABLE_OR_CHANGED`) and when the target ref moves (`WORK_RESUME_TARGET_MOVED`). The target checks in `work_recovery.py`, `work_control.py` and `human_wait.py` remain covered by their own suites without mutation here.
 - **Advisory `CLOSED` is not authority end-to-end (AQA-01).** `tests/test_residual_closure_qualification.py` builds a real run with a `CLOSED` advisory `tare-ops audit` case (`authority: NONE`), verifies that nothing lands without admission, and proves `delivery_evidence.qualify_closure()` fails closed (`MISSING_OR_INVALID_ADMISSION`).
-- **Two run paths.** The cases of C2 and C3 that call `run_work` with an injected implementer exercise the shared
-  tail (admission, `admit_train`, landing). Native-only guards (work control checkpoints, human wait, the claim
-  check, code audit) are exercised only by the cases marked native. The prepared-implementation path
-  (`--prepared`) was not mutation-checked here.
+- **Two run paths, including `--prepared`.** The native, injected, and `--prepared` paths share the settlement tail (`admit_train`, `land_train`, `run.json`). `tests/test_flow03_settlement_limits.py` qualifies `--prepared` against stale-base CAS refusal (`BASE_REF_DIVERGED`), admission refusal (`ADMISSION_REFUSED`), and end-to-end `delivery_evidence.qualify_closure()`.
+- **Spec alignment.** [SPEC-OS-EXECUTION-SETTLEMENT-001](../specs/SPEC-OS-EXECUTION-SETTLEMENT-001.md) is aligned with the implemented receipts (`run.json`, `CANDIDATE_CHANGE.json`, `ADMISSION_VERDICT.json`, Backlog `relay-signoff:`, and `delivery_evidence.qualify_closure()`).
 - **Human sign-off path versus smart policy.** `tare-ops run` always lands through the smart policy
   (`admit_train`, `SMART_POLICY`). The strict-cutover cases for the stale base, the changed audit report and the
   replays drive `land_train` with a human nonce, which `relay_mesh.py land` and the console use. The capability's
