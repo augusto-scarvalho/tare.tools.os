@@ -499,6 +499,7 @@ HOSTED = {'native_profile': {'endpoint': 'https://api.example.test/v1', 'protoco
 def test_a_local_implementer_is_refused_where_no_sandbox_isolates_its_checks(tmp_path, monkeypatch, deployment, role,
                                                                              available, refused):
     monkeypatch.setattr(protection, 'sandbox_available', lambda: available)
+    monkeypatch.setattr(protection, 'file_sandbox_available', lambda: 'windows-mxc' if available else None)
     calls = []
     @execution_scope.session_role
     def session(config, deployment, custody, **kwargs):

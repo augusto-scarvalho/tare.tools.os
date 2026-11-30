@@ -375,6 +375,11 @@ def permissions_view(directory, project, control_root, *, session=None, pending=
         effective.append('Local-only mode: the local model implements only where its checks run in the sandbox; '+(
             'they do here, in every mode' if sandbox_available() else
             'there is no sandbox on this system, so nothing is implemented'))
+    if role == 'implementer':
+        from .command_protection import file_sandbox_available
+        fc_backend = file_sandbox_available()
+        if fc_backend:
+            effective.append(f'Implementer file confinement: active ({fc_backend})')
     if protection:
         effective += local
         if protection.get('classifier')=='jev' and not judges_off and not local:

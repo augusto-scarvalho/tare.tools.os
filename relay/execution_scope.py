@@ -451,26 +451,31 @@ LOCAL_UNSANDBOXED=('tare does not run a local model as implementer on this syste
 
 
 def local_unsandboxed():
-    """LOCAL_UNSANDBOXED, and on Linux what this host lacks, as the Kernel's support query said."""
-    from .command_protection import no_sandbox_why
-    why=no_sandbox_why()
+    """LOCAL_UNSANDBOXED, plus why the host lacks the command sandbox or OS implementer file confinement."""
+    from .command_protection import no_file_sandbox_why, no_sandbox_why
+    reasons = [r for r in (no_sandbox_why(), no_file_sandbox_why()) if r]
+    why = ' '.join(reasons)
     return LOCAL_UNSANDBOXED+(' Why there is no sandbox: '+why if why else '')
 
 
+def _local_sandbox_ready():
+    from .command_protection import file_sandbox_available, sandbox_available
+    return bool(sandbox_available()) and bool(file_sandbox_available())
+
+
 def unsandboxed_local(deployment):
-    """A local implementer needs the sandbox its checks run in (owner, 2026-11-13); refused before any model call."""
+    """A local implementer needs BOTH the command sandbox and OS implementer file confinement (owner, 2026-11-13 /
+    2026-11-29); refused before any model call."""
     from .challenger import local
     if local(deployment):
-        from .command_protection import sandbox_available
-        if not sandbox_available():raise ValueError(local_unsandboxed())
+        if not _local_sandbox_ready():raise ValueError(local_unsandboxed())
 
 
 def local_only_unsandboxed():
-    """Under --local_only the implementer is a local model: unsandboxed_local's refusal where no sandbox isolates its
-    checks, said before a delivery is planned or started rather than when its implementer starts; else None."""
+    """Under --local_only the implementer is a local model: unsandboxed_local's refusal where the host lacks the
+    command sandbox or OS implementer file confinement, said before a delivery is planned or started; else None."""
     if current().only!='local':return None
-    from .command_protection import sandbox_available
-    return None if sandbox_available() else local_unsandboxed()
+    return None if _local_sandbox_ready() else local_unsandboxed()
 
 
 def session_role(function):
