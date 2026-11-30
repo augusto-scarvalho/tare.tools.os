@@ -93,7 +93,7 @@ tare.tools.os/
 ├── docs/                                     # Guias, decisões (ADRs) e especificações
 ├── node/                                     # Serviço do nó de GPU: gateway de modelos, lease da GPU (Linux)
 ├── satellites/
-│   ├── tare.tools.kernel/        (@ 79472ad) # Fronteiras de execução, journals, sessões de terminal
+│   ├── tare.tools.kernel/        (@ 2e2c2ee) # Fronteiras de execução, journals, sessões de terminal
 │   ├── tare.tools.agent-runtime/ (@ f5e9b39) # Loop de agente com limites
 │   ├── tare.tools.specgraph/     (@ 6202fc2) # Grafo de especificação e código do projeto
 │   ├── tare.tools.backlog-graph/ (@ 1488178) # Grafo de tarefas com atualização compare-and-swap
