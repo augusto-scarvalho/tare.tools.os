@@ -1,0 +1,100 @@
+{
+  "schema": "tare.tools/subscription-plans/1",
+  "currency": "USD",
+  "as_of": "2026-11-30",
+  "refresh_note": "Public individual monthly subscription prices in USD; refresh via search-assisted PR using scripts/ops/check_subscription_plans.py. Ambiguous tier labels without a clear monthly fee are omitted intentionally.",
+  "accounts": {
+    "claude": {
+      "pro": {
+        "monthly_usd": 20.0,
+        "label": "Claude Pro",
+        "aliases": ["claude pro"],
+        "source": "https://claude.com/pricing"
+      },
+      "max_5x": {
+        "monthly_usd": 100.0,
+        "label": "Claude Max 5x",
+        "aliases": ["max", "claude max", "claude max 5x"],
+        "source": "https://claude.com/pricing"
+      },
+      "max_20x": {
+        "monthly_usd": 200.0,
+        "label": "Claude Max 20x",
+        "aliases": ["ultra", "claude ultra", "claude max 20x"],
+        "source": "https://claude.com/pricing"
+      }
+    },
+    "codex": {
+      "go": {
+        "monthly_usd": 8.0,
+        "label": "ChatGPT Go",
+        "aliases": ["chatgpt go"],
+        "source": "https://openai.com/chatgpt/pricing/"
+      },
+      "plus": {
+        "monthly_usd": 20.0,
+        "label": "ChatGPT Plus",
+        "aliases": ["chatgpt plus"],
+        "source": "https://openai.com/chatgpt/pricing/"
+      },
+      "prolite": {
+        "monthly_usd": 100.0,
+        "label": "ChatGPT Pro 100 (prolite)",
+        "aliases": ["pro_100", "pro100", "pro 100", "pro_lite", "pro lite"],
+        "source": "https://openai.com/chatgpt/pricing/"
+      },
+      "pro": {
+        "monthly_usd": 200.0,
+        "label": "ChatGPT Pro 200",
+        "aliases": ["pro_200", "pro200", "pro 200", "chatgpt pro"],
+        "source": "https://openai.com/chatgpt/pricing/"
+      },
+      "pro_500": {
+        "monthly_usd": 500.0,
+        "label": "ChatGPT Pro 500",
+        "aliases": ["pro500", "pro 500"],
+        "source": "https://openai.com/chatgpt/pricing/"
+      },
+      "team": {
+        "monthly_usd": 25.0,
+        "label": "ChatGPT Business",
+        "aliases": ["business", "chatgpt business", "chatgpt team"],
+        "source": "https://openai.com/chatgpt/pricing/"
+      }
+    },
+    "agy": {
+      "google ai pro": {
+        "monthly_usd": 19.99,
+        "label": "Google AI Pro",
+        "aliases": ["ai pro", "pro"],
+        "source": "https://one.google.com/about/google-ai-plans/"
+      },
+      "google ai ultra 5x": {
+        "monthly_usd": 99.99,
+        "label": "Google AI Ultra 5x",
+        "aliases": ["ultra 5x", "google ai ultra (5x)"],
+        "source": "https://one.google.com/about/google-ai-plans/"
+      },
+      "google ai ultra 20x": {
+        "monthly_usd": 199.99,
+        "label": "Google AI Ultra 20x",
+        "aliases": ["ultra 20x", "google ai ultra (20x)"],
+        "source": "https://one.google.com/about/google-ai-plans/"
+      }
+    },
+    "opencode-sub": {
+      "go": {
+        "monthly_usd": 10.0,
+        "label": "OpenCode Go",
+        "aliases": ["opencode go"],
+        "source": "https://opencode.ai/"
+      },
+      "go-plus": {
+        "monthly_usd": 40.0,
+        "label": "OpenCode Go Plus",
+        "aliases": ["go_plus", "go plus", "opencode go plus"],
+        "source": "https://opencode.ai/"
+      }
+    }
+  }
+}

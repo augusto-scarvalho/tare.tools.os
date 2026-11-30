@@ -802,7 +802,9 @@ def render(report, now=None):
                 mark = used_first(row['remaining'], (row['resets_at'] - now) / LENGTHS[row['window']]) if pace else ''
                 out = ' · its routes are left out until then' if row['remaining'] <= 0 and row.get('resets_at') else ''  # what spent_until acts on
                 lines.append(f"    {row['label']:<32}{left:>10}   {resets}{mark}{out}".rstrip())
-                lines.append('      ' + plan_consumption.line(row.get('consumption')))
+                lines.append('      ' + plan_consumption.line(
+                    row.get('consumption'), account=account.get('account'),
+                    plan=account.get('plan'), window=row.get('window'), now=now))
             lines += ['    ' + note for note in account.get('notes', [])]
     lines += ['', 'Read ' + clock(report['observed_at'], now) + ' from each provider; no model call was made.']
     return '\n'.join(lines)

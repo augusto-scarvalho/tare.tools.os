@@ -292,3 +292,157 @@ def test_refresh_keeps_the_history_and_puts_the_estimate_in_the_json(tmp_path, m
     assert all(b['consumption'] == {'state': 'none'} for b in report['accounts'][0]['buckets'])
     assert provider_quota.main(['--cached', '--json']) == 0
     assert json.loads(capsys.readouterr().out)['accounts'][0]['buckets'][0]['consumption'] == {'state': 'none'}
+
+
+def test_subscription_plans_table_validation_and_lookup():
+    import importlib.util
+    from pathlib import Path
+    script = Path(__file__).resolve().parents[1] / 'scripts' / 'ops' / 'check_subscription_plans.py'
+    spec = importlib.util.spec_from_file_location('check_subscription_plans', script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    errors, warnings = mod.validate_plans()
+    assert errors == [] and warnings == []
+    assert pc.plan_fee('claude', 'max_20x')['monthly_usd'] == 200.0
+    assert pc.plan_fee('codex', 'prolite')['monthly_usd'] == 100.0
+    assert pc.plan_fee('agy', 'Google AI Pro')['monthly_usd'] == 19.99
+    assert pc.plan_fee('opencode-sub', 'go')['monthly_usd'] == 10.0
+    # Bare 'Google AI Ultra' is ambiguous (5x vs 20x) and intentionally returns None.
+    assert pc.plan_fee('agy', 'Google AI Ultra') is None
+    assert pc.plan_fee('agy', 'Google AI Ultra 5x')['monthly_usd'] == 99.99
+
+
+def test_subscription_task_cost_requires_firm_weekly_bucket_and_known_plan():
+    dep = {'id': 'claude-cli', 'native_profile': {'endpoint': 'cli://claude', 'model': 'claude-fable-5-2'}}
+    task_info = {'score': 0.2, 'cost_per_task_usd': 2.0, 'value': 0.5, 'as_of': '2026-11-30'}
+    firm = {'state': 'firm', 'usd_per_percent': 20.0, 'measured_from': NOW - 86400, 'measured_to': NOW, 'covered_usd': 100.0}
+    weak = {**firm, 'state': 'weak'}
+    # Weak reading -> None.
+    quota_weak = {'accounts': [{'account': 'claude', 'kind': 'subscription', 'status': 'OBSERVED', 'plan': 'max_20x',
+                                'buckets': [{'id': 'week', 'window': 'week', 'scope': None, 'consumption': weak}]}]}
+    assert pc.subscription_task_cost(dep, quota_reading=quota_weak, task_info=task_info, now=NOW) is None
+    # 5 h window only -> None (never extrapolated to a month).
+    quota_5h = {'accounts': [{'account': 'claude', 'kind': 'subscription', 'status': 'OBSERVED', 'plan': 'max_20x',
+                              'buckets': [{'id': 'session', 'window': '5 h', 'scope': None, 'consumption': firm}]}]}
+    assert pc.subscription_task_cost(dep, quota_reading=quota_5h, task_info=task_info, now=NOW) is None
+    # Stale (>7 days old) firm reading -> None (respects rolling validity window).
+    stale = {**firm, 'measured_from': NOW - 31 * 86400, 'measured_to': NOW - 30 * 86400}
+    quota_stale = {'accounts': [{'account': 'claude', 'kind': 'subscription', 'status': 'OBSERVED', 'plan': 'max_20x',
+                                 'buckets': [{'id': 'week', 'window': 'week', 'scope': None, 'consumption': stale}]}]}
+    assert pc.subscription_task_cost(dep, quota_reading=quota_stale, task_info=task_info, now=NOW) is None
+    # Unknown plan -> None.
+    quota_unknown_plan = {'accounts': [{'account': 'claude', 'kind': 'subscription', 'status': 'OBSERVED', 'plan': 'custom-tier',
+                                        'buckets': [{'id': 'week', 'window': 'week', 'scope': None, 'consumption': firm}]}]}
+    assert pc.subscription_task_cost(dep, quota_reading=quota_unknown_plan, task_info=task_info, now=NOW) is None
+    # Firm weekly bucket + tighter model-specific weekly bucket picks bottleneck (10 USD/% beats 20 USD/%).
+    tight = {**firm, 'usd_per_percent': 10.0}
+    quota_firm = {'accounts': [{'account': 'claude', 'kind': 'subscription', 'status': 'OBSERVED', 'plan': 'max_20x',
+                                'buckets': [
+                                    {'id': 'week', 'window': 'week', 'scope': None, 'consumption': firm},
+                                    {'id': 'week:fable', 'window': 'week', 'scope': 'fable', 'consumption': tight},
+                                ]}]}
+    got = pc.subscription_task_cost(dep, quota_reading=quota_firm, task_info=task_info, now=NOW)
+    assert got is not None and got['state'] == 'firm' and got['usd_per_percent'] == 10.0
+    expected_mult = 200.0 / (10.0 * 100.0 * (30.0 / 7.0))
+    assert got['discount_factor'] == pytest.approx(expected_mult, rel=1e-4)
+    assert got['effective_cost_per_task_usd'] == pytest.approx(2.0 * expected_mult, abs=1e-4)
+    assert got['value'] == pytest.approx(0.5 / expected_mult, rel=1e-4)
+    assert 'Claude Max 20x (US$ 200/mo)' in pc.line(tight, account='claude', plan='max_20x', window='week', now=NOW)
+
+
+def test_native_routes_orders_firm_subscriptions_by_effective_value_without_starving_weak(monkeypatch):
+    import time
+    from relay import native_routes
+    fresh_now = time.time()
+
+    rows = [
+        {'id': 'claude-cli', 'cost_tier': 'flat', 'kind': 'primary', 'roles': ['implementer'],
+         'native_catalog': 'claude-cli'},
+        {'id': 'agy-cli', 'cost_tier': 'flat', 'kind': 'primary', 'roles': ['implementer'],
+         'native_catalog': 'agy-cli'},
+        {'id': 'codex-cli', 'cost_tier': 'flat', 'kind': 'primary', 'roles': ['implementer'],
+         'native_catalog': 'codex-cli'},
+    ]
+    deps = {
+        'claude-cli': {'id': 'claude-cli', 'native_profile': {'endpoint': 'cli://claude', 'model': 'claude-fable-5-2', 'protocol': 'vendor-cli'}},
+        'agy-cli': {'id': 'agy-cli', 'native_profile': {'endpoint': 'cli://agy', 'model': 'gemini-4-argon', 'protocol': 'vendor-cli'}},
+        'codex-cli': {'id': 'codex-cli', 'native_profile': {'endpoint': 'cli://codex', 'model': 'gpt-6.1-sol', 'protocol': 'vendor-cli'}},
+    }
+    monkeypatch.setattr(native_routes, 'configured', lambda: {'deployments': rows})
+    monkeypatch.setattr(native_routes, 'admission', lambda row, *a, **k: (deps[row['id']], None, None))
+    monkeypatch.setattr(native_routes, 'wanted', lambda role: 'frontier')
+    monkeypatch.setattr(native_routes, 'role_admitted', lambda *a, **k: True)
+    monkeypatch.setattr('relay.provider_quota.surplus', lambda *a, **k: None)
+    monkeypatch.setattr('relay.model_signals.klass', lambda dep: {'class': 'frontier', 'from': 'line'})
+    monkeypatch.setattr('relay.model_signals.task', lambda dep: {'score': 0.2, 'cost_per_task_usd': 1.0, 'value': 1.0, 'as_of': '2026-11-30'})
+
+    firm_lo = {'state': 'firm', 'usd_per_percent': 5.0, 'measured_from': fresh_now - 86400, 'measured_to': fresh_now - 60, 'covered_usd': 100.0}
+    firm_hi = {'state': 'firm', 'usd_per_percent': 40.0, 'measured_from': fresh_now - 86400, 'measured_to': fresh_now - 60, 'covered_usd': 100.0}
+    weak = {'state': 'weak', 'usd_per_percent': 2.0, 'measured_from': fresh_now - 86400, 'measured_to': fresh_now - 60, 'covered_usd': 10.0}
+
+    # Only one firm subscription -> order stays unchanged.
+    monkeypatch.setattr('relay.provider_quota.cached', lambda: {'accounts': [
+        {'account': 'claude', 'kind': 'subscription', 'status': 'OBSERVED', 'plan': 'max_20x',
+         'buckets': [{'id': 'week', 'window': 'week', 'scope': None, 'consumption': firm_lo}]},
+        {'account': 'agy', 'kind': 'subscription', 'status': 'OBSERVED', 'plan': 'Google AI Pro',
+         'buckets': [{'id': 'week', 'window': 'week', 'scope': None, 'consumption': weak}]},
+    ]})
+    ordered_one, meta_one = native_routes._ranked('implementer')
+    assert [d['id'] for d in ordered_one] == ['claude-cli', 'agy-cli', 'codex-cli']
+    assert 'subscription_cost_ordered' not in meta_one
+
+    # Two firm subscriptions (claude $200/mo @ $5/% vs codex $100/mo @ $40/%), agy stays weak in middle slot!
+    monkeypatch.setattr('relay.provider_quota.cached', lambda: {'accounts': [
+        {'account': 'claude', 'kind': 'subscription', 'status': 'OBSERVED', 'plan': 'max_20x',
+         'buckets': [{'id': 'week', 'window': 'week', 'scope': None, 'consumption': firm_lo}]},
+        {'account': 'agy', 'kind': 'subscription', 'status': 'OBSERVED', 'plan': 'Google AI Pro',
+         'buckets': [{'id': 'week', 'window': 'week', 'scope': None, 'consumption': weak}]},
+        {'account': 'codex', 'kind': 'subscription', 'status': 'OBSERVED', 'plan': 'prolite',
+         'buckets': [{'id': 'week', 'window': 'week', 'scope': None, 'consumption': firm_hi}]},
+    ]})
+    ordered_two, meta_two = native_routes._ranked('implementer')
+    # codex and claude swap their firm slots (0 and 2); weak agy keeps slot 1 untouched.
+    assert [d['id'] for d in ordered_two] == ['codex-cli', 'agy-cli', 'claude-cli']
+    assert meta_two.get('subscription_cost_ordered') is True
+
+
+def test_effort_value_choice_maximizes_value_for_ordinary_and_score_for_critical_within_ceiling(monkeypatch):
+    from relay import model_signals as ms
+
+    dep = {'id': 'claude-sonnet', 'native_profile': {'endpoint': 'cli://claude', 'model': 'claude-sonnet-5-5', 'protocol': 'vendor-cli'}}
+    monkeypatch.setattr('relay.model_choices.supported_level', lambda d, lvl: lvl)
+    monkeypatch.setattr(ms, 'ceiling', lambda critical=False: 'xhigh' if critical else 'high')
+
+    board_rows = [
+        {'line': 'claude-sonnet', 'version': '5.5', 'effort': 'low', 'intelligence': 0.06, 'cost_per_task_usd': 0.48},
+        {'line': 'claude-sonnet', 'version': '5.5', 'effort': 'medium', 'intelligence': 0.15, 'cost_per_task_usd': 1.20},
+        {'line': 'claude-sonnet', 'version': '5.5', 'effort': 'high', 'intelligence': 0.17, 'cost_per_task_usd': 4.00},
+        {'line': 'claude-sonnet', 'version': '5.5', 'effort': 'max', 'intelligence': 0.22, 'cost_per_task_usd': 14.19},
+        {'line': None, 'name': 'floor-model', 'effort': None, 'intelligence': -0.10, 'cost_per_task_usd': 0.10},
+    ]
+    saved = {'source': 'arena', 'as_of': '2026-11-30', 'rows': board_rows}
+
+    # Ordinary frontier unit: low fails frontier (< 0.14), max exceeds high ceiling -> medium wins value over high.
+    ord_frontier = ms.effort_value_choice(dep, needs='frontier', critical=False, saved=saved)
+    assert ord_frontier['effort'] == 'medium'
+
+    # Ordinary middling unit: low meets middling (>= 0.05) and beats medium on score-above-floor per dollar.
+    ord_middling = ms.effort_value_choice(dep, needs='middling', critical=False, saved=saved)
+    assert ord_middling['effort'] == 'low'
+
+    # Critical frontier unit: maximizes score within xhigh ceiling -> high (still never max!).
+    crit_frontier = ms.effort_value_choice(dep, needs='frontier', critical=True, saved=saved)
+    assert crit_frontier['effort'] == 'high'
+
+    # Single-effort board returns None (preserves existing behavior).
+    single = {'source': 'arena', 'as_of': '2026-11-30', 'rows': [board_rows[2], board_rows[4]]}
+    assert ms.effort_value_choice(dep, needs='frontier', critical=False, saved=single) is None
+
+    # A route already at 'high' required by a specialized board is never lowered by general cost-value choice.
+    from relay import work_units
+    high_dep = {**dep, 'native_profile': {**dep['native_profile'], 'parameters_json': '{"effort":"high"}'}}
+    monkeypatch.setattr(ms, 'reading', lambda: saved)
+    monkeypatch.setattr(ms, 'judged', lambda d, kind=None, kept=None: {
+        'class': 'frontier', 'source': 'FrontierMath' if kind == 'mathematics' else 'general', 'effort': 'high'})
+    row = work_units.class_row({'needs': 'frontier', 'kind': 'mathematics'}, high_dep)
+    assert row.get('effort_from') != 'cost_value'

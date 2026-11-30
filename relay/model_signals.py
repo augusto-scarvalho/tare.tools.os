@@ -743,6 +743,46 @@ def judged_effort(deployment, used, critical=False, *, needs=None):
     return level if level and EFFORTS.index(level) > (EFFORTS.index(own) if own in EFFORTS else -1) else None
 
 
+def effort_value_choice(deployment, *, needs=None, critical=False, saved=None):
+    """Best effort level on the LMArena agent board for a route's model when the board lists >= 2 efforts with scores
+    and costs, bounded by `ceiling(critical)` (high ordinary / xhigh critical; never max by default) and supported
+    levels. Ordinary units maximize score-above-floor per task dollar among efforts reaching `needs`; critical units
+    maximize score within the ceiling (tie-breaking by value)."""
+    from .model_choices import supported_level
+    saved = reading() if saved is None else saved
+    board = _board(saved)
+    if not board:
+        return None
+    model = _slug(deployment)
+    known = model and line(model)
+    if not known:
+        return None
+    version = '.'.join(map(str, _version_effort(deployment, model)[0]))
+    rows = [r for r in board['rows'] if isinstance(r, dict) and r.get('line') == known['line']
+            and r.get('version') == version and r.get('effort') in EFFORTS
+            and _number(r.get('intelligence')) is not None and (_number(r.get('cost_per_task_usd')) or 0) > 0]
+    if len({r['effort'] for r in rows}) < 2:
+        return None
+    lowest = min(s for r in board['rows'] if isinstance(r, dict) and (s := _number(r.get('intelligence'))) is not None)
+    limit_idx = EFFORTS.index(ceiling(critical))
+    candidates = []
+    for r in rows:
+        eff = r['effort']
+        if EFFORTS.index(eff) > limit_idx or supported_level(deployment, eff) != eff:
+            continue
+        score = _number(r['intelligence'])
+        cost = _number(r['cost_per_task_usd'])
+        if needs in ORDER and ORDER.index(band('arena', score)) < ORDER.index(needs):
+            continue
+        candidates.append({'effort': eff, 'score': score, 'cost_per_task_usd': cost,
+                           'value': (score - lowest) / cost, 'as_of': board.get('as_of'), 'source': 'cost_value'})
+    if not candidates:
+        return None
+    if critical:
+        return max(candidates, key=lambda c: (c['score'], c['value'], -EFFORTS.index(c['effort'])))
+    return max(candidates, key=lambda c: (c['value'], c['score'], -EFFORTS.index(c['effort'])))
+
+
 def best_first(deployment, kind=None, kept=None):
     """A sort key for a critical unit: the best route first, by the class `judged` gives it, then (with a `kind`) a route
     a board placed before one judged generally, boards in the catalogue's order, then the higher score on that board.

@@ -84,7 +84,8 @@
         "relay/sandbox-python/sitecustomize.py",
         "relay/model_lines.json",
         "relay/task_types.json",
-        "relay/consumer_models.json"
+        "relay/consumer_models.json",
+        "relay/subscription_plans.json"
       ],
       "package": "tare-tools-os",
       "version": "0.1.63"
