@@ -58,16 +58,21 @@ def test_support_panel_pagedown_does_not_hijack_focused_textarea(tmp_path):
             await _settle(pilot)
             panel = app.screen
             scroll = panel.query_one('#routes-scroll', VerticalScroll)
-            scroll.scroll_end(animate=False)
-            await _settle(pilot)
             editor = panel.query_one('#routes-implementer', TextArea)
             editor.load_text('\n'.join(f'line-{i}' for i in range(25)))
+            scroll.scroll_to_widget(editor, animate=False)
+            await _settle(pilot)
             editor.focus()
-            await _settle(pilot)
+            editor.move_cursor((24, 0))
+            await _settle(pilot, rounds=5)
+            assert panel.focused is editor
             before_y = scroll.scroll_offset.y
+            before_row = editor.cursor_location[0]
+            assert before_row == 24
             await pilot.press('pageup')
-            await _settle(pilot)
+            await _settle(pilot, rounds=5)
             assert scroll.scroll_offset.y == before_y
+            assert editor.cursor_location[0] < before_row
     asyncio.run(scenario())
 
 
