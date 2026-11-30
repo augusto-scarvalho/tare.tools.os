@@ -158,8 +158,11 @@ def cmd_bump(sat_name: str, target_ref: str = "origin/main", auto_test: bool = T
         sys.exit(1)
 
     sat_path = SATELLITES_DIR / sat_name
-    if not sat_path.exists():
-        print(f"❌ Error: Submodule folder '{sat_path}' does not exist. Run 'git submodule update --init --recursive'")
+    if not is_initialized_submodule(sat_path):
+        print(
+            f"❌ Error: Submodule '{sat_name}' at '{sat_path}' is missing or uninitialized. "
+            f"Run 'git submodule update --init -- satellites/{sat_name}' first."
+        )
         sys.exit(1)
 
     old_pinned = get_current_pinned_sha(sat_name) or "UNKNOWN"

@@ -20,13 +20,15 @@ def test_native_diagnostic_encoding_does_not_hide_process_failure(tmp_path):
 
 def fixture_bump(tmp_path,monkeypatch,*,gate=0,commit=0):
     name='tare.tools.backlog-graph'
-    (tmp_path/name).mkdir()
+    sat_dir=tmp_path/name
+    (sat_dir/'.git').mkdir(parents=True)
     monkeypatch.setattr(bump,'SATELLITES_DIR',tmp_path)
     monkeypatch.setattr(bump,'get_current_pinned_sha',lambda _: 'a'*40)
     calls=[]; pins=[]; committed=False
     monkeypatch.setattr(bump,'update_readme_pin',lambda *args:pins.append(args))
     def run(args,cwd):
         nonlocal committed
+        if args==['git','rev-parse','--show-toplevel']:return 0,str(sat_dir),''
         calls.append(args)
         if args==['git','rev-parse','HEAD']:return 0,'b'*40,''
         if args==['git','rev-parse','HEAD:satellites/'+name]:return 0,('b' if committed else 'a')*40,''
@@ -124,3 +126,70 @@ def test_uninitialized_worktree_submodule_never_reports_parent_os_main(tmp_path,
     subprocess.run(['git', 'clone', str(sat_origin), str(sat_dir)], check=True, capture_output=True)
     assert bump.is_initialized_submodule(sat_dir) is True
     assert bump.get_remote_head_sha('tare.tools.kernel') == sat_main_sha
+
+
+def test_bump_refuses_uninitialized_submodule_leaving_parent_head_index_and_readmes_intact(tmp_path, monkeypatch, capsys):
+    # Create a bare satellite repo and a parent repo with a real pinned submodule that is NOT initialized.
+    sat_origin = tmp_path / 'kernel-origin.git'
+    subprocess.run(['git', 'init', '--bare', '-b', 'main', str(sat_origin)], check=True, capture_output=True)
+    sat_seed = tmp_path / 'kernel-seed'
+    subprocess.run(['git', 'init', '-b', 'main', str(sat_seed)], check=True, capture_output=True)
+    (sat_seed / 'kernel.py').write_text('v = 1\n', encoding='utf-8')
+    _git(sat_seed, 'add', 'kernel.py')
+    _git(sat_seed, 'commit', '-m', 'kernel init')
+    _git(sat_seed, 'remote', 'add', 'origin', str(sat_origin))
+    _git(sat_seed, 'push', '-u', 'origin', 'main')
+    sat_pin = _git(sat_seed, 'rev-parse', 'HEAD')
+
+    os_origin = tmp_path / 'os-origin.git'
+    subprocess.run(['git', 'init', '--bare', '-b', 'main', str(os_origin)], check=True, capture_output=True)
+    os_seed = tmp_path / 'os-seed'
+    subprocess.run(['git', 'init', '-b', 'main', str(os_seed)], check=True, capture_output=True)
+    readme_en_text = f'Kernel: `satellites/tare.tools.kernel/` (@ {sat_pin[:7]})\n'
+    readme_pt_text = f'Kernel: `satellites/tare.tools.kernel/` (@ {sat_pin[:7]})\n'
+    (os_seed / 'README.md').write_text(readme_en_text, encoding='utf-8')
+    (os_seed / 'README.pt-BR.md').write_text(readme_pt_text, encoding='utf-8')
+    subprocess.run(
+        ['git', '-C', str(os_seed), '-c', 'protocol.file.allow=always',
+         'submodule', 'add', str(sat_origin), 'satellites/tare.tools.kernel'],
+        check=True, capture_output=True,
+    )
+    _git(os_seed, 'add', 'README.md', 'README.pt-BR.md', '.gitmodules', 'satellites/tare.tools.kernel')
+    _git(os_seed, 'commit', '-m', 'os init with submodule')
+    _git(os_seed, 'remote', 'add', 'origin', str(os_origin))
+    _git(os_seed, 'push', '-u', 'origin', 'main')
+
+    # Clone parent WITHOUT --recursive so satellites/tare.tools.kernel is an empty uninitialized folder,
+    # then create a local working branch ahead of origin/main to detect accidental checkout/detach.
+    os_work = tmp_path / 'os-work'
+    subprocess.run(['git', 'clone', str(os_origin), str(os_work)], check=True, capture_output=True)
+    _git(os_work, 'checkout', '-b', 'feat/work')
+    (os_work / 'work.txt').write_text('in progress\n', encoding='utf-8')
+    _git(os_work, 'add', 'work.txt')
+    _git(os_work, 'commit', '-m', 'work commit')
+
+    sat_dir = os_work / 'satellites' / 'tare.tools.kernel'
+    assert sat_dir.is_dir() and list(sat_dir.iterdir()) == []
+    before_head = _git(os_work, 'rev-parse', 'HEAD')
+    before_branch = _git(os_work, 'symbolic-ref', '--short', 'HEAD')
+    before_pin = _git(os_work, 'rev-parse', 'HEAD:satellites/tare.tools.kernel')
+    before_index = _git(os_work, 'ls-files', '--stage', 'satellites/tare.tools.kernel')
+
+    monkeypatch.setattr(bump, 'REPO_ROOT', os_work)
+    monkeypatch.setattr(bump, 'SATELLITES_DIR', os_work / 'satellites')
+    monkeypatch.setattr(bump, 'README_FILES', (os_work / 'README.md', os_work / 'README.pt-BR.md'))
+
+    with pytest.raises(SystemExit) as exc:
+        bump.cmd_bump('tare.tools.kernel', target_ref='origin/main', auto_test=False, auto_commit=False)
+    assert exc.value.code == 1
+    out = capsys.readouterr().out
+    assert 'uninitialized' in out.lower()
+
+    # Parent branch, HEAD, gitlink index, working tree, and both READMEs must be completely untouched.
+    assert _git(os_work, 'symbolic-ref', '--short', 'HEAD') == before_branch == 'feat/work'
+    assert _git(os_work, 'rev-parse', 'HEAD') == before_head
+    assert _git(os_work, 'rev-parse', 'HEAD:satellites/tare.tools.kernel') == before_pin == sat_pin
+    assert _git(os_work, 'ls-files', '--stage', 'satellites/tare.tools.kernel') == before_index
+    assert _git(os_work, 'status', '--porcelain') == ''
+    assert (os_work / 'README.md').read_text(encoding='utf-8') == readme_en_text
+    assert (os_work / 'README.pt-BR.md').read_text(encoding='utf-8') == readme_pt_text
