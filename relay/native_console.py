@@ -857,8 +857,14 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
             self.notify('Theme applied for this window; could not save appearance: '+str(exc),
                         severity='warning')
 
+    def base_screen(self):
+        return self.screen_stack[0] if self.screen_stack else self.screen
+
+    def is_compact(self):
+        return self.base_screen().has_class('compact')
+
     def on_resize(self, event):
-        self.screen.set_class(event.size.width < 100, 'compact')
+        self.base_screen().set_class(event.size.width < 100, 'compact')
         if self.panel:
             self.show_panel(self.panel)
         else:
@@ -877,7 +883,7 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
         """The right pane shows while open and there is room: beside the chat on a wide screen, alone in compact
         (F1/F2 cover it while they are open, as they cover the chat), beside F1/F2 from 140 columns. The one place
         that decides whether the chat (#detail) shows: in compact, any open panel takes the whole screen."""
-        compact = self.screen.has_class('compact')
+        compact = self.is_compact()
         shown = self.files_open and (self.panel is None or (not compact and self.size.width >= 140))
         self.query_one('#detail').display = not (compact and (self.panel or shown))
         pane = self.query_one_optional('#files-pane')
@@ -920,7 +926,7 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
                          for name in ('slash-box', 'context-box'))
         # On the one widget it styles: a class on the screen restyled every widget when a menu opened.
         chips.set_class(completing, 'completion-open')
-        limit = 1 if completing and (self.screen.has_class('compact') or self.size.height < 30) else 8
+        limit = 1 if completing and (self.is_compact() or self.size.height < 30) else 8
         prompt.styles.height = min(limit, max(1, prompt.wrapped_document.height))
 
     def action_workspace(self):
@@ -1001,10 +1007,10 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
         if self.is_running and getattr(self.screen,'keyboard',False) and action != 'processes':
             return False  # In direct mode only the panel's escape bindings win.
         if self.is_running and self.panel == 'navigation' and action == 'start':
-            if (self.screen.has_class('compact') or self.focused is None
+            if (self.is_compact() or self.focused is None
                     or self.query_one('#detail') not in self.focused.ancestors):
                 return False
-        if (self.is_running and self.screen.has_class('assistant', 'compact') and self.panel == 'workspace'
+        if (self.is_running and self.base_screen().has_class('assistant', 'compact') and self.panel == 'workspace'
                 and action == 'start'):
             return False
         from textual.screen import ModalScreen
@@ -1252,7 +1258,7 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
         verb = 'queue' if self.busy and mode == 'assistant' else 'run command' if command else 'send'
         menu_open = self.query_one('#slash-box').display or self.query_one('#context-box').display
         exact_run = self.exact_slash_run()
-        newline = 'Shift+Enter newline' if self.screen.has_class('compact') else 'Shift+Enter / Ctrl+J newline'
+        newline = 'Shift+Enter newline' if self.is_compact() else 'Shift+Enter / Ctrl+J newline'
         action = 'Enter run command' if exact_run else ('Enter complete' if menu_open else 'Enter '+verb)
         shortcut = action+' · '+newline
         hints = '@ files  / commands  ' if mode == 'assistant' else '/ commands  '
@@ -2278,7 +2284,7 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
         if text.lower() == '/help':
             self.record_input_history(text)
             self.query_one('#prompt', TextArea).clear()
-            self.say(help_text())
+            self.say(help_text(), literal=True)
             return
         if text.lower() == '/status':
             self.record_input_history(text)

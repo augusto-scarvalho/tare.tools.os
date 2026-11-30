@@ -147,7 +147,7 @@ def test_ctrl_enter_keeps_explicit_send_for_help_and_status(tmp_path,monkeypatch
     from relay import model_choices
     monkeypatch.setattr(model_choices,'help_summary',lambda:'Local model choices (offline).')
     async def scenario(app,pilot,prompt):
-        said=[];app.say=said.append
+        said=[];app.say=lambda text,**_:said.append(text)
         prompt.focus();await settle(pilot)
         await pilot.press('/','h','e');await settle(pilot)
         assert shown(app)==['/help']
@@ -200,7 +200,7 @@ def test_exact_zero_arg_slash_runs_on_single_enter_and_clears_help_status(tmp_pa
         app = WorkConsole(tmp_path, backend=RecordingBackend(), initial_mode='assistant')
         said = []
         opened_storage = []
-        app.say = said.append
+        app.say = lambda text, **_: said.append(text)
         app.action_storage = lambda: opened_storage.append(True)
         async with app.run_test(size=(120, 40)) as pilot:
             await app.workers.wait_for_complete()
@@ -250,7 +250,7 @@ def test_invalid_slash_command_gives_one_line_status_without_fake_demand(tmp_pat
         app = WorkConsole(tmp_path, backend=backend, initial_mode='assistant')
         checkpoints, said = [], []
         app.checkpoint = lambda *a, **k: checkpoints.append(a)
-        app.say = said.append
+        app.say = lambda text, **_: said.append(text)
         async with app.run_test(size=(120, 40)) as pilot:
             await app.workers.wait_for_complete()
             await settle(pilot)
