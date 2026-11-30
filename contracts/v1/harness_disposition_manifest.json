@@ -2311,8 +2311,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns experience and flow selection; native text inference and execution owners are reused.",
-      "size_bytes": 20390,
-      "sha256": "c16c8d76db3b5218d65f5397a484405b95e94c68cf779ccd54398043c3a50ba3"
+      "size_bytes": 20392,
+      "sha256": "023d386aa3734e4a63169df293e06c70a6acf71088b807df05be423e63fc856e"
     },
     {
       "name": "console_fleet.py",
@@ -2411,8 +2411,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns consistent presentation and navigation; supporting screens retain their existing operation boundaries.",
-      "size_bytes": 2106,
-      "sha256": "a8dd6085c6c441fbaf24030c6cfad1b11bbca3e9886233eaed93946063bce9e6"
+      "size_bytes": 3945,
+      "sha256": "e761d9fe63a9122711b7afd9cd85ea4485d4e89b3fa5a1181c17d78becf5b796"
     },
     {
       "name": "console_permissions.py",
@@ -2471,8 +2471,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 46785,
-      "sha256": "fed1633dd3ac72f2f947e6e4fb0838bc8c4afabf2fb9409d3db1895c6638f08b"
+      "size_bytes": 47618,
+      "sha256": "ff939269e1deb0f653ba3ecb736126104a572c988d883cf19674d3ae847edb3d"
     },
     {
       "name": "console_routes.py",
@@ -2521,8 +2521,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns product storage inventory, cleanup previews and preservation of operator state.",
-      "size_bytes": 11595,
-      "sha256": "68344db176728fbcd69efb29c77dc43bcee4ba30fee82b11b72fd0b625464867"
+      "size_bytes": 11820,
+      "sha256": "a55948b286f0dd15b1b8b9989e77ad4068f9a2f0c28e63c48cddce53692b0aac"
     },
     {
       "name": "console_terminal.py",
@@ -3171,8 +3171,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "Native flows/TUI composition qualified in the post-Aider roadmap; provider and tactical loop owners remain Kernel and Runtime.",
-      "size_bytes": 196474,
-      "sha256": "0fe265f5e6a0b2a6ee90068d9578e33e71a3a6966cbb2acc77a54be35adf81b1"
+      "size_bytes": 196626,
+      "sha256": "ea264834dce4a2b88124e49e778ddd43410a482020f0b13b8f650db388ff0cc0"
     },
     {
       "name": "native_continuity.py",
