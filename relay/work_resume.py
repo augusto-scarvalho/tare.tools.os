@@ -198,8 +198,25 @@ def resume_settlement(work_id, receipt, stage, cancellation, *, repository_root=
             if landed is None:
                 return receipt
 
-    receipt['landing'] = {'landed': bool(landed), 'target_ref': descriptor.target_ref,
-                          'already_landed': state['status'] == 'LANDED'}
+    landing_info = {
+        'landed': bool(landed),
+        'target_ref': descriptor.target_ref,
+        'base_commit': descriptor.base_commit,
+        'landed_commit': commit if landed else None,
+        'already_landed': state['status'] == 'LANDED',
+    }
+    if not landed:
+        current_target = None
+        try:
+            current_target = work_run.git(root, 'rev-parse', descriptor.target_ref)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        landing_info['reason'] = (
+            'BASE_REF_DIVERGED'
+            if current_target and current_target != descriptor.base_commit
+            else 'LANDING_REFUSED'
+        )
+    receipt['landing'] = landing_info
     if landed and work_run.git(root, 'rev-parse', descriptor.target_ref) == commit:
         # Avoid labelling an already refreshed clean checkout stale on repeated resume.
         clean = all(subprocess.run([host_executable('git', required=True), '-c', 'core.fsmonitor=false', 'diff', *args, '--quiet', descriptor.target_ref, '--',

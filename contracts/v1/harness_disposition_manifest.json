@@ -2721,8 +2721,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 22018,
-      "sha256": "2424aecc744a2e73675ebb436f04c67dcad1562f2e129ccc1021bb02f41428c7"
+      "size_bytes": 41612,
+      "sha256": "3abab98ea07049d5b58024b113d4d527565134f91d328593a0147f79a718dde3"
     },
     {
       "name": "delivery_review_panel.py",
@@ -4381,14 +4381,14 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "Native flows/TUI composition qualified in the post-Aider roadmap; provider and tactical loop owners remain Kernel and Runtime.",
-      "size_bytes": 24881,
-      "sha256": "eefe123859f98a6ba89d25ee1eb2761d6d5e37475df171717aded6b73de634a0"
+      "size_bytes": 25434,
+      "sha256": "c16eeafb3d425d87bec4e706e3ff719c9334dea25b8a0e13d4d9375175691606"
     },
     {
       "name": "work_run.py",
       "path": "tare.tools.os/relay/work_run.py",
-      "size_bytes": 55560,
-      "sha256": "3309340e12fd486173cf160bac63a8cfdbbeb8cf74819d0bc7433bd0ef2732c0",
+      "size_bytes": 56206,
+      "sha256": "145659357990f202d51f6999c977952a5c3fea3a842a97dcd466ca89e82eefeb",
       "summary": "`tare run <WorkId>`: execute and settle one explicit Work through the existing train lifecycle.",
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",

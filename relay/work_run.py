@@ -691,9 +691,26 @@ def _run_work(work_id, *, deployment="local-qwen", repository_root=None, workspa
         if use_native_default and not work_control.checkpoint(train_dir, origin, receipt, stage, cancellation):
             return receipt
         landed = relay_mesh.admit_train(train_id)
-        receipt["landing"] = {"landed": bool(landed), "target_ref": descriptor.target_ref}
+        landing_info = {
+            "landed": bool(landed),
+            "target_ref": descriptor.target_ref,
+            "base_commit": descriptor.base_commit,
+            "landed_commit": candidate.payload["candidate_commit"] if landed else None,
+        }
         if landed:
-            receipt["landing"]["checkout"] = refresh_checkout(root, descriptor.target_ref, descriptor.tracked_paths, payload["base_commit"])
+            landing_info["checkout"] = refresh_checkout(root, descriptor.target_ref, descriptor.tracked_paths, payload["base_commit"])
+        else:
+            current_target = None
+            try:
+                current_target = git(root, "rev-parse", descriptor.target_ref)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+            landing_info["reason"] = (
+                "BASE_REF_DIVERGED"
+                if current_target and current_target != descriptor.base_commit
+                else "LANDING_REFUSED"
+            )
+        receipt["landing"] = landing_info
         stage("landing", landed=bool(landed))
         receipt["status"] = "SETTLED" if landed else "LANDING_REFUSED"
         return receipt

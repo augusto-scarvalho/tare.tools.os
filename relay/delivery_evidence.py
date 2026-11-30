@@ -14,6 +14,7 @@ from compute_plane.native_journal import custody_lock, read_json, regular, save_
 
 SCHEMA = 'tare.tools/delivery-review/1'
 WITHDRAWN_SCHEMA = 'tare.tools/delivery-review/2'
+CLOSURE_QUALIFICATION_SCHEMA = 'tare.tools/closure-qualification/1'
 DISPOSITIONS = ('unresolved', 'confirmed', 'corrected', 'rejected')
 CAUSES = ('unknown', 'implementation', 'tooling', 'guidance', 'external')
 
@@ -363,3 +364,356 @@ def render(evidence):
     lines.append('Unknown values remain unknown; direct sessions and controlled replays remain separate populations.')
     lines.append('Use Review delivery for an optional recorded decision. No automatic model preference is applied.')
     return '\n'.join(lines)
+
+
+def _gap(code, message, **details):
+    return {'code': code, 'message': message, **({'details': details} if details else {})}
+
+
+def _verify_backlog_signoff(work_graph, descriptor, candidate):
+    """Confirm the Backlog node is done and carries the exact relay-signoff binding for this train."""
+    graph = read_json(regular(Path(work_graph)), max_bytes=32 * 1024 * 1024)
+    nodes = graph.get('nodes')
+    if isinstance(nodes, dict):
+        node = nodes.get(descriptor.work_id)
+        matches = [node] if isinstance(node, dict) else []
+    elif isinstance(nodes, list):
+        matches = [n for n in nodes if isinstance(n, dict) and n.get('id') == descriptor.work_id]
+    else:
+        matches = []
+    if len(matches) != 1:
+        return False, _gap('BACKLOG_NODE_MISSING_OR_DUPLICATE',
+                           f'Backlog graph has {len(matches)} node(s) for {descriptor.work_id}.')
+    node = matches[0]
+    if str(node.get('work_status') or '').lower() != 'done':
+        return False, _gap('BACKLOG_NODE_NOT_DONE',
+                           f"Backlog node {descriptor.work_id} has work_status={node.get('work_status')!r}.")
+    completion = node.get('completion') if isinstance(node.get('completion'), dict) else {}
+    tokens = []
+    for bucket in (completion.get('dod_evidence'), node.get('provenance')):
+        if isinstance(bucket, list):
+            tokens.extend(str(item) for item in bucket)
+        elif isinstance(bucket, str):
+            tokens.append(bucket)
+    signoffs = [t for t in tokens if t.startswith('relay-signoff:')]
+    for entry in signoffs:
+        try:
+            payload = json.loads(entry[len('relay-signoff:'):])
+        except ValueError:
+            continue
+        if (isinstance(payload, dict)
+                and payload.get('train') == descriptor.train_id
+                and payload.get('descriptor_sha256') == descriptor.sha256
+                and payload.get('candidate_sha256') == candidate.sha256
+                and payload.get('candidate_commit') == candidate.payload['candidate_commit']):
+            return True, None
+    return False, _gap('BACKLOG_SIGNOFF_MISMATCH',
+                       'Backlog node lacks a valid relay-signoff JSON binding train, descriptor_sha256, candidate_sha256, and candidate_commit.',
+                       signoff_count=len(signoffs))
+
+
+def qualify_closure(train_dir, *, run_receipt=None, repository_root=None, work_graph=None):
+    """Read-only end-to-end qualification of intent -> candidate -> verification -> admission -> landing closure (AQA-01).
+
+    Reuses existing OS/Kernel custody files without creating a parallel receipt store.
+    Always returns `authority_granted=False` and `evidence_only=True`.
+    """
+    import subprocess
+    from compute_plane.managed_process import host_executable
+    from relay.candidate_change import (
+        CANDIDATE_FILE, CandidateChangeRejected, read_candidate_receipt, verify_candidate_receipt,
+    )
+    from relay.executor_observation import verification_observed
+    from relay.landing_policy import (
+        AUDITOR_IDENTITY_FILE, EVIDENCE_FILE, IMPLEMENTER_IDENTITY_FILE, VERDICT_FILE,
+        LandingPolicy, LandingPolicyRejected, evaluate_admission, read_evidence, read_identity,
+        read_verdict, same_verdict,
+    )
+    from relay.train_execution import ExecutionDescriptorRejected, read_execution_descriptor
+
+    train = regular(Path(train_dir).resolve())
+    gaps = []
+    checks = {
+        'descriptor_valid': False,
+        'proposal_bound': None,
+        'candidate_valid': False,
+        'verification_observed': False,
+        'admission_bound': False,
+        'train_landed': False,
+        'run_receipt_bound': None,
+        'git_target_contains_candidate': None,
+        'backlog_signoff_bound': None,
+        'delivery_review_consistent': None,
+    }
+    descriptor = None
+    candidate = None
+    work_id = None
+    train_id = None
+
+    # Read optional WORK_RUN.json origin metadata (native vs prepared run, repository root fallback).
+    origin = None
+    origin_path = train / 'WORK_RUN.json'
+    if origin_path.is_file():
+        try:
+            origin = read_json(regular(origin_path), max_bytes=4 * 1024 * 1024)
+        except (OSError, ValueError):
+            origin = None
+
+    receipt_data = None
+    if run_receipt is not None:
+        try:
+            receipt_data = (run_receipt if isinstance(run_receipt, dict)
+                            else read_json(regular(Path(run_receipt)), max_bytes=32 * 1024 * 1024))
+        except (OSError, ValueError) as exc:
+            checks['run_receipt_bound'] = False
+            gaps.append(_gap('RUN_RECEIPT_UNREADABLE', f'Work run receipt unreadable: {exc}'))
+
+    # 1. Execution descriptor (intent & criteria binding)
+    try:
+        descriptor = read_execution_descriptor(regular(train / 'EXECUTION_DESCRIPTOR.json'))
+        checks['descriptor_valid'] = True
+        work_id = descriptor.work_id
+        train_id = descriptor.train_id
+    except (OSError, ValueError, ExecutionDescriptorRejected) as exc:
+        gaps.append(_gap('DESCRIPTOR_INVALID', f'Execution descriptor unavailable or invalid: {exc}'))
+
+    # Resolve repository_root from argument, run receipt, or WORK_RUN.json (never pass None into Git inspection).
+    repo_raw = repository_root
+    if repo_raw is None and isinstance(receipt_data, dict) and isinstance(receipt_data.get('repository_root'), str):
+        repo_raw = receipt_data['repository_root']
+    if repo_raw is None and isinstance(origin, dict) and isinstance(origin.get('repository_root'), str):
+        repo_raw = origin['repository_root']
+    repo = Path(repo_raw).resolve() if repo_raw is not None else None
+
+    # 2. Candidate receipt (re-derived against descriptor & real Git)
+    if descriptor is not None:
+        try:
+            candidate = read_candidate_receipt(regular(train / CANDIDATE_FILE))
+            if repo is None:
+                expected = {
+                    'train_id': descriptor.train_id,
+                    'descriptor_sha256': descriptor.sha256,
+                    'work_id': descriptor.work_id,
+                    'repository': descriptor.execution_repository,
+                    'base_commit': descriptor.base_commit,
+                }
+                if any(candidate.payload.get(k) != v for k, v in expected.items()):
+                    raise CandidateChangeRejected('CANDIDATE_DESCRIPTOR_MISMATCH')
+                gaps.append(_gap('REPOSITORY_ROOT_REQUIRED',
+                                 'repository_root could not be resolved to re-derive candidate Git identity.'))
+            else:
+                verify_candidate_receipt(candidate, descriptor, repository_root=repo)
+                checks['candidate_valid'] = True
+        except (OSError, ValueError, CandidateChangeRejected) as exc:
+            gaps.append(_gap('CANDIDATE_INVALID', f'Candidate receipt unavailable or mismatched: {exc}'))
+
+    # 3. Native proposal & acceptance binding (required together for native runs or whenever either file exists)
+    proposal_path = train / 'NATIVE_PROPOSAL.json'
+    acceptance_path = train / 'NATIVE_ACCEPTANCE.json'
+    is_native_run = isinstance(origin, dict) and not origin.get('prepared_implementation')
+    if descriptor is not None and (is_native_run or proposal_path.exists() or acceptance_path.exists()):
+        checks['proposal_bound'] = True
+        if not proposal_path.is_file():
+            checks['proposal_bound'] = False
+            gaps.append(_gap('NATIVE_PROPOSAL_MISSING', 'NATIVE_PROPOSAL.json is missing for a native run.'))
+        else:
+            try:
+                proposal = read_json(regular(proposal_path), max_bytes=4 * 1024 * 1024)
+                if proposal.get('descriptor_sha256') != descriptor.sha256:
+                    checks['proposal_bound'] = False
+                    gaps.append(_gap('PROPOSAL_DESCRIPTOR_MISMATCH',
+                                     'NATIVE_PROPOSAL.json descriptor_sha256 does not match EXECUTION_DESCRIPTOR.json.'))
+            except (OSError, ValueError) as exc:
+                checks['proposal_bound'] = False
+                gaps.append(_gap('PROPOSAL_UNREADABLE', f'NATIVE_PROPOSAL.json unreadable: {exc}'))
+        if not acceptance_path.is_file():
+            checks['proposal_bound'] = False
+            gaps.append(_gap('NATIVE_ACCEPTANCE_MISSING', 'NATIVE_ACCEPTANCE.json is missing for a native run.'))
+        elif candidate is not None:
+            try:
+                acceptance = read_json(regular(acceptance_path), max_bytes=4 * 1024 * 1024)
+                if (acceptance.get('status') != 'CANDIDATE_ACCEPTED'
+                        or acceptance.get('candidate_sha256') != candidate.sha256
+                        or acceptance.get('candidate_commit') != candidate.payload['candidate_commit']):
+                    checks['proposal_bound'] = False
+                    gaps.append(_gap('ACCEPTANCE_CANDIDATE_MISMATCH',
+                                     'NATIVE_ACCEPTANCE.json does not bind CANDIDATE_CHANGE.json.'))
+            except (OSError, ValueError) as exc:
+                checks['proposal_bound'] = False
+                gaps.append(_gap('ACCEPTANCE_UNREADABLE', f'NATIVE_ACCEPTANCE.json unreadable: {exc}'))
+
+    # 4. Executor verification observation bound to exact descriptor & candidate
+    if descriptor is not None and candidate is not None:
+        if verification_observed(train, descriptor, candidate):
+            checks['verification_observed'] = True
+        else:
+            gaps.append(_gap('VERIFICATION_OBSERVATION_INVALID',
+                             'EXECUTOR_OBSERVATION.json is absent, failed, or does not bind this candidate.'))
+
+    # 5. Landing evidence + admission verdict recomputation + audit report digest binding
+    # Advisory audit cases alone (authority=NONE) never satisfy ADMISSION_VERDICT.json.
+    if descriptor is not None and candidate is not None:
+        try:
+            evidence = read_evidence(regular(train / EVIDENCE_FILE))
+            verdict_obj = read_verdict(regular(train / VERDICT_FILE))
+            impl_id = read_identity(regular(train / IMPLEMENTER_IDENTITY_FILE))
+            bound = True
+            if (evidence.payload['train_id'] != descriptor.train_id
+                    or evidence.payload['descriptor_sha256'] != descriptor.sha256
+                    or evidence.payload['candidate_sha256'] != candidate.sha256):
+                bound = False
+                gaps.append(_gap('LANDING_EVIDENCE_BINDING_MISMATCH',
+                                 'LANDING_EVIDENCE.json does not match train, descriptor, or candidate digest.'))
+            if (verdict_obj.payload['evidence_sha256'] != evidence.sha256
+                    or verdict_obj.payload['implementer_identity_sha256'] != impl_id.sha256):
+                bound = False
+                gaps.append(_gap('ADMISSION_VERDICT_BINDING_MISMATCH',
+                                 'ADMISSION_VERDICT.json does not match LANDING_EVIDENCE.json or IMPLEMENTER_IDENTITY.json.'))
+            audit_meta = verdict_obj.payload.get('audit') or {}
+            auditor_id = None
+            audit_sha = ''
+            audit_passed = None
+            if audit_meta.get('present'):
+                report_path = train / 'AUDIT_REPORT.md'
+                if not report_path.is_file():
+                    bound = False
+                    gaps.append(_gap('AUDIT_REPORT_MISSING',
+                                     'ADMISSION_VERDICT.json references an audit report, but AUDIT_REPORT.md is missing.'))
+                else:
+                    audit_sha = hashlib.sha256(regular(report_path).read_bytes()).hexdigest()
+                    if audit_sha != audit_meta.get('sha256'):
+                        bound = False
+                        gaps.append(_gap('AUDIT_REPORT_DIGEST_MISMATCH',
+                                         'AUDIT_REPORT.md bytes do not match ADMISSION_VERDICT.json audit.sha256.'))
+                if audit_meta.get('auditor_identity_sha256'):
+                    auditor_id = read_identity(regular(train / AUDITOR_IDENTITY_FILE))
+                    if auditor_id.sha256 != audit_meta['auditor_identity_sha256']:
+                        bound = False
+                        gaps.append(_gap('AUDITOR_IDENTITY_MISMATCH',
+                                         'AUDITOR_IDENTITY.json does not match ADMISSION_VERDICT.json.'))
+                audit_passed = audit_meta.get('passed')
+            if bound:
+                pol_raw = verdict_obj.payload.get('policy') or {}
+                policy = LandingPolicy(
+                    audit_mode=pol_raw.get('audit_mode', ''),
+                    cross_vendor_preferred=pol_raw.get('cross_vendor_preferred', False),
+                )
+                recomputed = evaluate_admission(
+                    evidence,
+                    impl_id,
+                    policy=policy,
+                    auditor=auditor_id,
+                    audit_passed=audit_passed,
+                    audit_sha256=audit_sha,
+                )
+                if not same_verdict(verdict_obj, recomputed):
+                    bound = False
+                    gaps.append(_gap('ADMISSION_RECOMPUTATION_MISMATCH',
+                                     'ADMISSION_VERDICT.json does not match deterministic policy/evidence recomputation.'))
+            if verdict_obj.verdict != 'ADMITTED':
+                bound = False
+                gaps.append(_gap('ADMISSION_NOT_ADMITTED',
+                                 f'ADMISSION_VERDICT.json verdict is {verdict_obj.verdict!r}, not ADMITTED.'))
+            checks['admission_bound'] = bound
+        except (OSError, ValueError, LandingPolicyRejected) as exc:
+            gaps.append(_gap('MISSING_OR_INVALID_ADMISSION',
+                             f'Admission bundle (evidence/verdict/identity) missing or invalid: {exc}'))
+
+    # 6. Train terminal state must be LANDED even when run_receipt/work_graph are omitted
+    state_path = train / 'STATE.json'
+    if not state_path.is_file():
+        gaps.append(_gap('TRAIN_STATE_MISSING', 'Train STATE.json is missing.'))
+    else:
+        try:
+            train_state = read_json(regular(state_path), max_bytes=4 * 1024 * 1024)
+            if train_state.get('status') == 'LANDED':
+                checks['train_landed'] = True
+            else:
+                gaps.append(_gap('TRAIN_STATE_NOT_LANDED',
+                                 f"Train STATE.json status is {train_state.get('status')!r}, not LANDED."))
+        except (OSError, ValueError) as exc:
+            gaps.append(_gap('TRAIN_STATE_UNREADABLE', f'Train STATE.json unreadable: {exc}'))
+
+    # 7. Optional run.json receipt & delivery_review consistency
+    if receipt_data is not None:
+        checks['run_receipt_bound'] = True
+        if receipt_data.get('schema') != 'tare.tools/work-run/1':
+            checks['run_receipt_bound'] = False
+            gaps.append(_gap('RUN_RECEIPT_SCHEMA_INVALID', 'Work run receipt has unsupported schema.'))
+        elif descriptor is not None and candidate is not None:
+            commit = candidate.payload['candidate_commit']
+            if (receipt_data.get('work_id') != descriptor.work_id
+                    or receipt_data.get('train_id') != descriptor.train_id
+                    or receipt_data.get('candidate_commit') != commit):
+                checks['run_receipt_bound'] = False
+                gaps.append(_gap('RUN_RECEIPT_IDENTITY_MISMATCH',
+                                 'Work run receipt work_id, train_id, or candidate_commit differs from train custody.'))
+            landing = receipt_data.get('landing') if isinstance(receipt_data.get('landing'), dict) else {}
+            if receipt_data.get('status') == 'SETTLED':
+                if landing.get('landed') is not True:
+                    checks['run_receipt_bound'] = False
+                    gaps.append(_gap('RUN_SETTLED_WITHOUT_LANDING',
+                                     'Work run claims SETTLED while landing.landed is not True.'))
+                if landing.get('base_commit') and landing['base_commit'] != descriptor.base_commit:
+                    checks['run_receipt_bound'] = False
+                    gaps.append(_gap('RUN_LANDING_BASE_MISMATCH',
+                                     'Work run landing.base_commit differs from descriptor.base_commit.'))
+                if landing.get('landed_commit') and landing['landed_commit'] != commit:
+                    checks['run_receipt_bound'] = False
+                    gaps.append(_gap('RUN_LANDING_COMMIT_MISMATCH',
+                                     'Work run landing.landed_commit differs from candidate_commit.'))
+            else:
+                checks['run_receipt_bound'] = False
+                gaps.append(_gap('RUN_NOT_SETTLED',
+                                 f"Work run status is {receipt_data.get('status')!r}, not SETTLED."))
+        review = receipt_data.get('delivery_review')
+        if isinstance(review, dict):
+            checks['delivery_review_consistent'] = True
+            expected_subj = subject(receipt_data)
+            if review.get('subject') != expected_subj:
+                checks['delivery_review_consistent'] = False
+                gaps.append(_gap('DELIVERY_REVIEW_SUBJECT_MISMATCH',
+                                 'delivery_review.subject does not match this run/candidate/audit.'))
+            active = active_review(review)
+            if active is not None and active.get('accepted') is True:
+                confirmed = [f for f in (active.get('findings') or ())
+                             if isinstance(f, dict) and f.get('disposition') == 'confirmed']
+                if confirmed:
+                    checks['delivery_review_consistent'] = False
+                    gaps.append(_gap('DELIVERY_REVIEW_ACCEPTED_WITH_CONFIRMED_DEFECT',
+                                     'Active delivery review accepts a candidate with confirmed unresolved defect(s).'))
+
+    # 8. Git ancestry check (exact candidate commit present in target_ref)
+    if repo is not None and descriptor is not None and candidate is not None:
+        proc = subprocess.run(
+            [host_executable('git', required=True), '-c', 'core.fsmonitor=false',
+             'merge-base', '--is-ancestor', candidate.payload['candidate_commit'], descriptor.target_ref],
+            cwd=repo, capture_output=True, text=True, check=False,
+        )
+        checks['git_target_contains_candidate'] = proc.returncode == 0
+        if proc.returncode != 0:
+            gaps.append(_gap('GIT_TARGET_MISSING_CANDIDATE',
+                             f"Git target {descriptor.target_ref} does not contain candidate commit {candidate.payload['candidate_commit'][:12]}."))
+
+    # 9. Optional Backlog signoff binding check
+    if work_graph is not None and descriptor is not None and candidate is not None:
+        try:
+            ok, bg_gap = _verify_backlog_signoff(work_graph, descriptor, candidate)
+            checks['backlog_signoff_bound'] = ok
+            if bg_gap is not None:
+                gaps.append(bg_gap)
+        except (OSError, ValueError) as exc:
+            checks['backlog_signoff_bound'] = False
+            gaps.append(_gap('BACKLOG_GRAPH_UNREADABLE', f'Backlog graph unreadable: {exc}'))
+
+    return {
+        'schema': CLOSURE_QUALIFICATION_SCHEMA,
+        'train_dir': str(train),
+        'work_id': work_id,
+        'train_id': train_id,
+        'qualified': len(gaps) == 0,
+        'authority_granted': False,
+        'evidence_only': True,
+        'checks': checks,
+        'gaps': gaps,
+    }

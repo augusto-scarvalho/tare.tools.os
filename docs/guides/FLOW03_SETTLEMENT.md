@@ -129,8 +129,8 @@ is used by other specs, but no test carries this spec's id; the criteria are car
 | `audit_case_id`, `audit_verdict` | No equivalent. The code audit of `tare-ops run` is `receipt.audit` (`deployment`, `session`, `verdict`, `observation`) and `AUDIT_REPORT.md`; its digest is in the admission verdict (`audit.sha256`). A `tare-ops audit` case id is never recorded in a run. |
 | `admission` (`by`, `authority`, `at`) | `ADMISSION_VERDICT.json` (verdict, policy, evidence and audit digests) and the capability's `authoritySource` (`SMART_POLICY` or `HUMAN_OPERATOR`). There is no `by` or `at`; the Backlog note and `completion.completed_at` carry the time. |
 | `landing.target_ref` | `run.json` `landing.target_ref`. |
-| `landing.base_commit` | No field in `landing`. It is `base_commit` in `EXECUTION_DESCRIPTOR.json` and `CANDIDATE_CHANGE.json`. |
-| `landing.landed_commit` or `CAS_CONFLICT` | `landing.landed` is a boolean and the landed commit is `candidate_commit`. A refused CAS is `status: LANDING_REFUSED` with the Kernel reason (`BASE_REF_DIVERGED`) printed by `land_train`, not stored in the receipt. `CAS_CONFLICT` is not a name in the code. |
+| `landing.base_commit` | `run.json` `landing.base_commit` (also in `EXECUTION_DESCRIPTOR.json` and `CANDIDATE_CHANGE.json`). |
+| `landing.landed_commit` or `CAS_CONFLICT` | `run.json` `landing.landed` (boolean), `landing.landed_commit` (candidate commit when landed, else `null`), and `landing.reason` (`BASE_REF_DIVERGED` or `LANDING_REFUSED` when refused). `CAS_CONFLICT` is not a name in the code. |
 | `backlog_update` (`applied`, `pending`, `reconciled_after_crash`) | No field. Applied is the node `done` with the `relay-signoff:` binding; reconciled is `recovery.backlog_reconciled` with `recovery.git_already_landed` in the resume receipt. `pending` has no marker: the train stays `READY_FOR_LANDING`. |
 | `cost` per attempt | Not a settlement field. Usage and cost are recorded by the run's inference observations (`inference_calls`). |
 | Terminal state `REJECTED`, `EFFECT_UNKNOWN`, `EXECUTION_FAILED`, `INCONCLUSIVE_WITH_REVISIT_TRIGGER` | Not a run status. The run ends as `SETTLED`, `LANDING_REFUSED`, `ADMISSION_<verdict>`, `AUDIT_<verdict>`, `IMPLEMENTATION_<status>`, `CANCELLED`, `FAILED` and others listed in [WORK_RUN.md](WORK_RUN.md). |
@@ -147,16 +147,8 @@ is used by other specs, but no test carries this spec's id; the criteria are car
   `ALREADY_LANDED` equality, `relay_mesh._strict_candidate_context`'s verification, or only the `READY_FOR_LANDING`
   gate in `transition_train` (when the `work_run` check stays) leaves every test green, because another layer
   refuses first. Each is covered only through the combination above.
-- **Resume checks without a case.** In `work_resume.resume_settlement`, the `load_node != origin['node']` check
-  (`WORK_RESUME_EXECUTION_CONFIGURATION_UNAVAILABLE_OR_CHANGED`) and the first `WORK_RESUME_TARGET_MOVED` check run
-  only when a Work control file exists. Removing either leaves the named cases green, because
-  `validate_descriptor_for_train` and the later target check refuse the same cases. A change to the Work node that
-  the descriptor does not carry (a title, for example) is not shown to be refused. The target checks in
-  `work_recovery.py`, `work_control.py` and `human_wait.py` (the pre-acceptance resume and the control checkpoints)
-  were not mutated here.
-- **Advisory `CLOSED` is not authority by construction, not by a test of the whole path.** The case reports
-  `authority: NONE` (tested) and no landing module reads it (imports checked by hand). No test builds a run in which a
-  closed `tare-ops audit` case exists and asserts that nothing lands.
+- **Resume control-file guards qualified (AQA-01).** `tests/test_residual_closure_qualification.py` exercises `work_resume.resume_settlement` with a live Work control file when a non-descriptor Work node field (such as `title`) changes (`WORK_RESUME_EXECUTION_CONFIGURATION_UNAVAILABLE_OR_CHANGED`) and when the target ref moves (`WORK_RESUME_TARGET_MOVED`). The target checks in `work_recovery.py`, `work_control.py` and `human_wait.py` remain covered by their own suites without mutation here.
+- **Advisory `CLOSED` is not authority end-to-end (AQA-01).** `tests/test_residual_closure_qualification.py` builds a real run with a `CLOSED` advisory `tare-ops audit` case (`authority: NONE`), verifies that nothing lands without admission, and proves `delivery_evidence.qualify_closure()` fails closed (`MISSING_OR_INVALID_ADMISSION`).
 - **Two run paths.** The cases of C2 and C3 that call `run_work` with an injected implementer exercise the shared
   tail (admission, `admit_train`, landing). Native-only guards (work control checkpoints, human wait, the claim
   check, code audit) are exercised only by the cases marked native. The prepared-implementation path
@@ -167,8 +159,7 @@ is used by other specs, but no test carries this spec's id; the criteria are car
   digest check is isolated only on that path: on the smart path the same digests (`admissionDigest`,
   `landingEvidenceDigest`, `candidateDigest`) can be removed without a test failing, because the admission bundle
   recomputation refuses first.
-- **The receipt does not store the landed commit or the base.** They are derivable (see above) but not a field of
-  `landing`, and a refused landing stores no reason.
+- **End-to-end read-only closure audit (AQA-01).** `relay.delivery_evidence.qualify_closure()` (`tare.tools/closure-qualification/1`, `authority_granted=False`, `evidence_only=True`) audits descriptor, proposal/acceptance, candidate receipt, executor verification observation, landing evidence, admission verdict, audit report digest, `run.json`, Git target ancestry, Backlog `relay-signoff:` binding, and `delivery_review` consistency over existing custody files without adding a parallel store.
 - **Not a claim about distributed atomicity.** Git and the Backlog are two stores. After a landing without an
   update the answer is to reconcile (C4), which the cases above show on one machine with real Git and a real
   coordinator database; concurrent hosts landing the same Work are outside it.
