@@ -753,6 +753,11 @@ class ConversationWorkbench:
                         own += heads_up_rows(self.assistant_session)
                     except Exception:
                         pass  # The side agent's row failing must not hide ANY other Usage row.
+                    try:
+                        from . import context_recall
+                        own += context_recall.usage_rows(self.assistant_session)
+                    except Exception:
+                        pass  # Read-only context recall explanation must never hide ANY other Usage row.
                 rows = own + flow_rows or rows
                 baseline = None
                 try:
