@@ -1712,29 +1712,31 @@ RETRY_QUESTION = (' Explain why execution stopped and ask the user in plain word
     'a clarification keeps the same question pending. Never ask the user for a command.')
 
 
-def check_failures(custody, unit, *, conversation=False, operator_retry=False):
+def check_failures(custody, unit, *, conversation=False, operator_retry=False, allow_escalation=False):
     """Keep exhausted scope blocked across renamed demands without changing its ledger."""
     entries = read_ledger(custody).get('units') or {}
     context = unit.get('verification_contract_digest') if conversation else None
 
-    def thresholds(entry):
+    def thresholds(entry, *, permit_escalation=False):
         history = entry.get('history') or []
         failures = sum(h['verdict'] == 'NOT_VERIFIED' and (
             not context or h.get('verification_contract_digest') == context) for h in history)
-        # Only independent audit refusals count, not host application refusals. An audit finding new defects
-        # is progress; one reporting a defect again (`repeated`) shows the implementer cannot fix it.
+        # Only independent audit refusals count, not host application refusals. An audit finding new defects,
+        # or strictly reducing the finding count after a partial fix (`progressed`), is progress (bounded by
+        # MAX_PROGRESSING_REFUSALS); repeating a defect without shrinking the finding count stops the loop unless
+        # `run_unit` is actively upgrading the implementer class (`permit_escalation`).
         latest = history[-1] if history else {}
         if 'repeated' not in latest:
             refused = len(history) >= MAX_REFUSALS and all(audit_refusal(h) for h in history[-MAX_REFUSALS:])
             refused = refused and f'The independent audit refused the last {MAX_REFUSALS} candidates'
-        elif latest['repeated']:
+        elif latest['repeated'] and not latest.get('progressed') and not permit_escalation:
             refused = 'The independent audit reported the same defect again after a correction'
         else:
             refused = latest['refusals'] >= MAX_PROGRESSING_REFUSALS and (
                 f"The independent audit refused {latest['refusals']} candidates in a row, each for new defects")
         return failures >= MAX_FAILURES, refused
 
-    failed, refused = thresholds(entries.get(unit['key']) or {})
+    failed, refused = thresholds(entries.get(unit['key']) or {}, permit_escalation=allow_escalation)
     if refused and not (conversation and operator_retry):
         raise GuardRefusal(f"{refused} for unit {unit['key']}. "
             'No implementer starts until the user answers. Tell the user what the latest audit found and ask how to go on: what the '
@@ -1936,8 +1938,17 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
         config={**config,'verifiers':{n:{**row,'argv':admitted[n]} for n,row in verifiers.items()}}
     repository = unit.get('repository') or next(iter(config['repositories']))  # the lint checked it
     root = config['repositories'][repository]
+    effective_needs, effective_parts, skill_floor, class_unit = effective_unit_routing(unit, state)
+    producer=candidate_producer(custody,candidate['producer']) if candidate and candidate.get('review_only') else None
+    audit_escalation = None
+    audit_skip_routes = set()
+    if not worker and not producer and not args.get('route'):
+        from .execution_scope import current as current_scope
+        if not current_scope().pin('implementer'):
+            audit_escalation = audit_escalation_hint(custody, unit, base_needs=effective_needs)
     if not candidate or not candidate.get('review_only'):
         check_failures(custody, unit, conversation=config.get('conversation_flow', False),
+            allow_escalation=bool(audit_escalation and audit_escalation['can_upgrade_class']),
             **({'operator_retry':True} if state.get('operator_delivery_retry') else {}))
     waiting = None
     if worker:
@@ -1968,11 +1979,25 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
     check_timeouts = project_checks(root)['timeouts']
     timeout_kw = {'timeouts': check_timeouts} if check_timeouts else {}
     result = {'verdict': 'INCONCLUSIVE', 'reason': 'no implementer route is available'}
-    producer=candidate_producer(custody,candidate['producer']) if candidate and candidate.get('review_only') else None
     refused = []  # why the routing profile refused the coordinator's chosen route or the session's own model
-    effective_needs, effective_parts, skill_floor, class_unit = effective_unit_routing(unit, state)
     if skill_floor:
         receipt['skill_min_model_class'] = skill_floor
+    if audit_escalation:
+        from_needs = audit_escalation['from_needs']
+        to_needs = audit_escalation['to_needs']
+        audit_skip_routes = set(audit_escalation['skipped_routes'])
+        if to_needs != from_needs or audit_skip_routes:
+            effective_needs = to_needs
+            if effective_parts:
+                effective_parts = [{**p, 'needs': _next_model_class(p.get('needs'))} for p in effective_parts]
+            class_unit = {**class_unit, 'needs': effective_needs,
+                          **({'parts': effective_parts} if effective_parts is not None else {})}
+            receipt['audit_escalated'] = {
+                'from_needs': from_needs,
+                'to_needs': to_needs,
+                'stalled_revisions': audit_escalation['stalled_revisions'],
+                'skipped_routes': audit_escalation['skipped_routes'],
+            }
     is_retry = bool(candidate or unit.get('review_feedback') or unit.get('verification_feedback')
                     or unit.get('implementation_feedback'))
     choices = [(worker['route'], worker['producer'])] if worker else [(producer['id'], producer)] if producer else routes(
@@ -1983,6 +2008,18 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
     visited = []  # rungs actually reached, for executed_decision only; selection is unchanged
     skipped_reasons = []
     executed_rungs = 0
+    if audit_skip_routes:
+        def _prefer_non_stalled(stream):
+            deferred = []
+            for item in stream:
+                if item[0] in audit_skip_routes:
+                    deferred.append(item)
+                    skipped_reasons.append((item[0], 'AUDIT_STALL_ESCALATED'))
+                    continue
+                yield item
+            if executed_rungs == 0:
+                yield from deferred
+        choices = _prefer_non_stalled(choices)
     compaction_escalated = False
     min_trigger_limit = None
     prior_compaction_result = None
@@ -2747,6 +2784,8 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                 except OSError:row['candidate_cleanup']='deferred: files are still in use'
     if refused and not visited:
         result['reason'] = refused[0]
+    if effective_needs:
+        result.setdefault('effective_needs', effective_needs)
     result['rungs'] = len(receipt['rungs'])
     receipt.update(result=result, finished=now())
     (job/'receipt.json').write_text(json.dumps(receipt, indent=1), encoding='utf-8')
@@ -2886,23 +2925,91 @@ def record(custody, unit, result):
         write_record(custody, unit, result)
 
 
+AUDIT_STALL_ESCALATION_THRESHOLD = 2
+
+
+def audit_escalation_hint(custody, unit, *, base_needs=None):
+    """When the unit has >= 2 consecutive audit REVISE refusals without strict finding reduction, return
+    {'from_needs', 'to_needs', 'can_upgrade_class', 'stalled_revisions', 'skipped_routes'} so `run_unit`
+    raises the implementer class floor by one step from the last effective class (cheap -> middling -> frontier)
+    and defers the stalled route(s) unless explicitly pinned/chosen."""
+    from .model_signals import ORDER
+    entry = (read_ledger(custody).get('units') or {}).get(unit['key']) or {}
+    history = entry.get('history') or []
+    if not history:
+        return None
+    latest = history[-1]
+    if not audit_refusal(latest):
+        return None
+    stalled = latest.get('stalled_revisions')
+    if not isinstance(stalled, int) or stalled < AUDIT_STALL_ESCALATION_THRESHOLD:
+        return None
+    skipped = []
+    for run in reversed(history):
+        if not audit_refusal(run):
+            break
+        route = run.get('route')
+        if isinstance(route, str) and route and route not in skipped:
+            skipped.append(route)
+        if (run.get('stalled_revisions') or 0) <= 1:
+            break
+    from_needs = latest.get('effective_needs')
+    if from_needs not in ORDER:
+        from_needs = base_needs if base_needs in ORDER else (unit.get('needs') if unit.get('needs') in ORDER else 'cheap')
+    to_needs = _next_model_class(from_needs)
+    return {
+        'from_needs': from_needs,
+        'to_needs': to_needs,
+        'can_upgrade_class': to_needs != from_needs,
+        'stalled_revisions': stalled,
+        'skipped_routes': skipped,
+    }
+
+
+def _next_model_class(needs):
+    from .model_signals import ORDER
+    base = needs if needs in ORDER else 'cheap'
+    idx = ORDER.index(base)
+    return ORDER[min(idx + 1, len(ORDER) - 1)]
+
+
 def write_record(custody, unit, result):
     from compute_plane.native_journal import save_json
+    from .model_signals import ORDER
     path = Path(custody)/LEDGER
     ledger = read_ledger(custody) or {'schema': 'tare.tools/work-ledger/1', 'plan': {}, 'problems': [], 'units': {}}
     entry = (ledger.setdefault('units', {}).get(unit['key'])) or {}
     state = 'APPLIED' if result.get('applied') else 'CONFLICT' if result.get('application') == 'CONFLICT' \
         else result['verdict']
+    eff_needs = result.get('effective_needs') or result.get('needs') or unit.get('needs')
     run = {'ts': now(), 'verdict': result['verdict'], 'route': result.get('route'),
         'rungs': result.get('rungs'), 'reason': result.get('reason'),
+        **({'effective_needs': eff_needs} if eff_needs in ORDER else {}),
         **({'verification_contract_digest': unit['verification_contract_digest']} if unit.get('verification_contract_digest') else {})}
     if audit_refusal(run) and result.get('audit'):
         last = (entry.get('history') or [{'verdict': None}])[-1]
         findings = result['audit'].get('findings') or []
         claims = sorted({claim_digest(f['claim']) for f in findings if f.get('claim')})[:MAX_LEDGER_CLAIMS]
         before = set(last.get('claims') or ()) if audit_refusal(last) else set()
+        prev_count = last.get('finding_count') if audit_refusal(last) else None
+        finding_count = len(findings)
+        # Strict finding-count reduction after a prior refused audit shows real correction progress
+        # (#4 audit-stop-considers-progress); non-decreasing REVISE streaks increment stalled_revisions
+        # so Frugal Assurance (#3 AQA-03) can escalate the implementer model class after 2 stalled rounds.
+        strict_progress = isinstance(prev_count, int) and finding_count > 0 and finding_count < prev_count
+        prev_needs = last.get('effective_needs') if audit_refusal(last) else None
+        upgraded_class = (eff_needs in ORDER and prev_needs in ORDER
+                          and ORDER.index(eff_needs) > ORDER.index(prev_needs))
+        if audit_refusal(last):
+            stalled_revisions = 0 if strict_progress else (1 if upgraded_class else (last.get('stalled_revisions', 1) + 1))
+        else:
+            stalled_revisions = 1
         # The auditor's mark, or a claim identical to one of the previous refused audit: never un-marked.
-        run.update(claims=claims, repeated=any(f.get('repeated') is True for f in findings) or bool(before & set(claims)),
+        repeated = any(f.get('repeated') is True for f in findings) or bool(before & set(claims))
+        run.update(claims=claims, repeated=repeated,
+                   finding_count=finding_count,
+                   **({'progressed': True, 'previous_finding_count': prev_count} if strict_progress else {}),
+                   stalled_revisions=stalled_revisions,
                    refusals=(last.get('refusals', 1) if audit_refusal(last) else 0) + 1)
     history = (entry.get('history') or []) + [run]
     ledger['units'][unit['key']] = {'state': state, 'history': history[-3:], 'paths': sorted(unit.get('target_paths') or [])}
