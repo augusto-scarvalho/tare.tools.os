@@ -2470,12 +2470,13 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                 # independent audit. Intent-to-add keeps their content unstaged;
                 # gitlink pins are staged cleanly via update-index --cacheinfo.
                 from .challenger_workspace import GitlinkPin, apply_gitlink_pin
-                added_or_modified = [name for name, raw in changed.items() if raw is not None and not isinstance(raw, GitlinkPin)]
+                added_or_modified = [rel_path for rel_path, raw_val in changed.items()
+                                     if raw_val is not None and not isinstance(raw_val, GitlinkPin)]
                 if added_or_modified:
                     git(tree, 'add', '--intent-to-add', '--', *added_or_modified)
-                for name, raw in changed.items():
-                    if isinstance(raw, GitlinkPin):
-                        apply_gitlink_pin(tree, name, raw.commit)
+                for rel_path, raw_val in changed.items():
+                    if isinstance(raw_val, GitlinkPin):
+                        apply_gitlink_pin(tree, rel_path, raw_val.commit)
             after_commands = dict(commands)
             extra_commands = {}
             if (state.get('conversation_flow') and changed and not stop() and not unchanged_candidate
@@ -2599,10 +2600,11 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                     patch = git(tree, 'diff', '--binary', base, '--')
                 else:
                     from .challenger_workspace import GitlinkPin
-                    regular_changed = [n for n, raw in changed.items() if not isinstance(raw, GitlinkPin)]
-                    for n, raw in changed.items():
-                        if isinstance(raw, GitlinkPin):
-                            git(tree, 'update-index', '--cacheinfo', f'160000,{raw.commit},{n}')
+                    regular_changed = [rel_path for rel_path, raw_val in changed.items()
+                                       if not isinstance(raw_val, GitlinkPin)]
+                    for rel_path, raw_val in changed.items():
+                        if isinstance(raw_val, GitlinkPin):
+                            git(tree, 'update-index', '--cacheinfo', f'160000,{raw_val.commit},{rel_path}')
                     if regular_changed:
                         git(tree, 'add', '--all', '--', *regular_changed)
                     patch = git(tree, 'diff', '--cached', '--binary', base, '--')

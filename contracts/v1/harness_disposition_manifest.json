@@ -4421,8 +4421,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 186600,
-      "sha256": "e07340b7267a38be427b7479a202907a40b6472b1e7ef7d8299c8aeb6c116ccb"
+      "size_bytes": 186764,
+      "sha256": "6d62eab4d501efd1d91dba99e8532d3deb815634e114ec406bcf3e81cd4e26a4"
     },
     {
       "name": "worker_wait.py",
