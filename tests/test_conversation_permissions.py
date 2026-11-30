@@ -773,6 +773,7 @@ def test_local_only_implements_where_the_sandbox_exists_with_or_without_an_actio
                                                                                        review):
     from relay import command_protection, execution_scope as scope
     monkeypatch.setattr(command_protection, 'sandbox_available', lambda: True)  # Windows 11 with the sandbox
+    monkeypatch.setattr(command_protection, 'file_sandbox_available', lambda: 'windows-mxc')
     tools, control, root, _ = host
     intake(host); planned(host)
     tools.state.update(session_id='parent')

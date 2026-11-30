@@ -120,6 +120,66 @@ def probe_sandbox():
 
 
 sandbox_available = cache(probe_sandbox)  # once per process
+no_file_sandbox_error = None  # why probe_file_sandbox found no OS implementer file confinement
+
+
+def probe_file_sandbox():
+    """Return the active Kernel OS file-confinement backend ('windows-mxc', 'windows-lpac', or 'linux-bwrap'),
+    or None when unavailable (recording why in no_file_sandbox_error)."""
+    global no_file_sandbox_error
+    no_file_sandbox_error = None
+    try:
+        from compute_plane.file_confinement import require_file_confinement_support
+        return require_file_confinement_support('auto')
+    except Exception as error:
+        no_file_sandbox_error = str(error) or type(error).__name__
+        return None
+
+
+file_sandbox_available = cache(probe_file_sandbox)  # once per process
+
+
+def no_file_sandbox_why():
+    """Plain-English reason why probe_file_sandbox found no OS file confinement on this host, or ''."""
+    if not no_file_sandbox_error:
+        return ''
+    return f'Implementer file confinement is unavailable: {no_file_sandbox_error.rstrip(".")}.'
+
+
+def _path_names_secret(target: Path, roots: dict[str, Path]) -> bool:
+    resolved = Path(target).resolve(strict=False)
+    for root in roots.values():
+        try:
+            rel = resolved.relative_to(root)
+        except ValueError:
+            continue
+        parent_name = root.name
+        for part in rel.parts:
+            if part.lower() == '.git' or sandbox_secrets.secret(part, parent_name):
+                return True
+            parent_name = part
+    return False
+
+
+def implementer_file_confinement(config, scratch, *, backend='auto'):
+    """Construct a host-owned Kernel FileConfinement for an implementer session's repositories and writable scopes.
+    Enforces secret-name denial on every path component even if a directory holds CACHEDIR.TAG or pyvenv.cfg."""
+    from compute_plane.file_confinement import FileConfinement
+    roots = list(config['repositories'].values())
+    denied = tuple(sandbox_secrets.find(roots, git=True))
+
+    class _SecretAwareFileConfinement(FileConfinement):
+        def is_denied(self, target: Path) -> bool:
+            return super().is_denied(target) or _path_names_secret(target, self.roots)
+        _is_denied = is_denied
+
+    return _SecretAwareFileConfinement(
+        repositories=config['repositories'],
+        writable=config['writable'],
+        scratch_root=scratch,
+        backend=backend,
+        denied_paths=denied,
+    )
 
 
 def no_sandbox_why():

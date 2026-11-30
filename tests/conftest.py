@@ -50,6 +50,8 @@ def disable_installed_flow_assessor(monkeypatch, tmp_path_factory, request):
         from relay import command_protection
         monkeypatch.setattr(command_protection, 'sandbox_available', lambda: False)
         monkeypatch.setattr(command_protection, 'no_sandbox_error', None)
+        monkeypatch.setattr(command_protection, 'file_sandbox_available', lambda: None)
+        monkeypatch.setattr(command_protection, 'no_file_sandbox_error', None)
     except ImportError:  # no kernel or FlatBuffers here: the tests that need them skip themselves
         pass
     # With no sandbox, tare refuses a local implementer (execution_scope.unsandboxed_local); many fixtures stand in for

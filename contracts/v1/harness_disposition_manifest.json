@@ -2181,8 +2181,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 87944,
-      "sha256": "3f45ddb4eb32ad8a1183a4e3d0f56caa33c69d330015cdc59036400df5e2e8ab"
+      "size_bytes": 90334,
+      "sha256": "c3343ebdb9a441c8f48da5b6eb88c40f0543f9806598c1459f79e51b356748f6"
     },
     {
       "name": "confined_actions.py",
@@ -2801,8 +2801,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 32942,
-      "sha256": "41feab1ade2d64ab6e3dc07cd323c14945ad1a86838eaed0424d87871b8a1f6d"
+      "size_bytes": 33170,
+      "sha256": "ef8201e353431d1d865e913094ba8f47e1101d1a3808423b7136431f385219c2"
     },
     {
       "name": "execution_team.py",
@@ -2931,8 +2931,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 13694,
-      "sha256": "c1e7b2a2ec895595eb93e1d8ef8e58452efd8a5a80e623ad5a62119f129da1e3"
+      "size_bytes": 14337,
+      "sha256": "0333bcd1b6a5af6e4dac96aada122bf35d30fb696366d9515e37dd341375dffe"
     },
     {
       "name": "gpu.py",
@@ -3081,8 +3081,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 143143,
-      "sha256": "9796828a23b5ac16c82e2aa7c7055443bc31f6dad00ef1aaa6cd60942afaafab"
+      "size_bytes": 145866,
+      "sha256": "700c5b5d4b4d2dd16c8857bcf8cb785ee2d213a02903b65d49ec92679ac83cc2"
     },
     {
       "name": "native_artifacts.py",
@@ -3607,8 +3607,8 @@
     {
       "name": "project_permissions.py",
       "path": "tare.tools.os/relay/project_permissions.py",
-      "size_bytes": 31598,
-      "sha256": "f298fcfe82a1218c0ee07415aa2a63cc22ee353b470430274b05206f423ec622",
+      "size_bytes": 31845,
+      "sha256": "2fd1f925734a82c0522ad7cef9a09b60eebe4c32e316b716561ba812ffe28e91",
       "summary": "Validate scoped project defaults and observe saved session permissions.",
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",

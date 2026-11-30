@@ -82,8 +82,14 @@ def configuration(value):
             'schema', 'role', 'repositories', 'writable', 'verifiers', 'index_states',
             'context_policy', 'specgraph_edit_context', 'typed_output', 'input_artifacts', 'capabilities', 'terminal', 'project_graph',
             'folder_access', 'instruction_repositories', 'command_protection', 'command_context', 'command_runtimes', 'project_admission', 'shared_context', 'delegated_verifiers',
-            'same_family_audit', 'managed_skills', 'auto_skills', 'agent_signals', 'image_inspection'}):
+            'same_family_audit', 'managed_skills', 'auto_skills', 'agent_signals', 'image_inspection', 'file_confinement'}):
         raise ValueError('explicit_native_agent_configuration_required')
+    if 'file_confinement' in value:
+        fc_val = value['file_confinement']
+        if not (fc_val is None or type(fc_val) is bool or fc_val in ('auto', 'windows-mxc', 'windows-lpac', 'linux-bwrap')):
+            raise ValueError('native_agent_file_confinement_invalid')
+        if fc_val not in (None, False) and value.get('role', 'implementer') != 'implementer':
+            raise ValueError('native_agent_file_confinement_requires_implementer')
     if 'same_family_audit' in value and (value['same_family_audit'] is not True or value.get('role') != 'auditor'):
         raise ValueError('same_family_audit is set only by the local-only conversation review, for an auditor.')
     if 'agent_signals' in value and (type(value['agent_signals']) is not bool or (value['agent_signals'] and value.get('role') != 'implementer')):
@@ -910,12 +916,39 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                 if callable(getattr(command_mediation,'close',None)):
                     stack.callback(command_mediation.close)
                 tools.bind_command_mediation(command_mediation)
+            base_capabilities = tools
+            file_confinement = None
+            if config['role'] == 'implementer' and not state.get('conversation_flow') and any(config['writable'].values()):
+                from .challenger import local as is_local_deployment
+                from .command_protection import file_sandbox_available, implementer_file_confinement
+                fc_opt = config.get('file_confinement')
+                is_local_impl = is_local_deployment(deployment)
+                if is_local_impl and fc_opt is False:
+                    raise ValueError('local_implementer_requires_file_confinement')
+                fc_backend = (
+                    fc_opt if isinstance(fc_opt, str) else
+                    'auto' if fc_opt is True else
+                    file_sandbox_available() if fc_opt is not False else None
+                )
+                if is_local_impl and not fc_backend:
+                    # Backstop for run_session(None, None, custody) continuations whose saved deployment loads
+                    # after session_role's pre-check: a local implementer never runs without OS file confinement.
+                    from .execution_scope import unsandboxed_local
+                    unsandboxed_local(deployment)
+                if fc_backend:
+                    file_confinement = implementer_file_confinement(config, scratch, backend=fc_backend)
+                    stack.callback(file_confinement.close)
+                    base_capabilities.bind_file_confinement(file_confinement)
+                    invocation['file_confinement'] = base_capabilities.file_confinement_receipt()
             if state.get('backlog_tools') and config.get('project_graph'):
                 from .native_backlog import BacklogTools
                 tools = BacklogTools(tools, config)
             if config.get('folder_access'):
                 from .folder_access import FolderTools
-                tools = FolderTools(tools, config, root)
+                tools = FolderTools(
+                    tools, config, root,
+                    denied_check=file_confinement.is_denied if file_confinement is not None else None,
+                )
             if config.get('agent_signals') and config['role'] == 'implementer' and state.get('delegated_leaf'):
                 from .agent_signals import SignalTools
                 tools = SignalTools(tools, root, role='implementer')
@@ -1504,6 +1537,12 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
             raise
         finally:
             invocation['ended_at'] = time.time()
+            if 'file_confinement' in locals() and file_confinement is not None:
+                get_receipt = getattr(base_capabilities, 'file_confinement_receipt', None) if 'base_capabilities' in locals() else None
+                fc_receipt = get_receipt() if callable(get_receipt) else file_confinement.receipt()
+                if fc_receipt is not None:
+                    invocation['file_confinement'] = fc_receipt
+                    state['file_confinement'] = fc_receipt
             if 'journal' in locals():
                 journal.finish()
                 try:

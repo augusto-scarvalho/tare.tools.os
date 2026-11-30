@@ -191,8 +191,9 @@ def answer(text, request, store):
 
 
 class FolderTools:
-    def __init__(self, tools, config, custody):
+    def __init__(self, tools, config, custody, *, denied_check=None):
         self.tools, self.custody = tools, Path(custody)
+        self.denied_check = denied_check
         self.store = Path(config['folder_access']['grants'])
         self.roots = [Path(root).resolve() for root in config['repositories'].values()]
         self.names = (*tools.names, *SPECS)
@@ -221,6 +222,17 @@ class FolderTools:
                 reader = MediatedTools({'role': 'explorer', 'repositories': {'folder': str(path)}, 'writable': {},
                                         'verifiers': {}, 'admitted_capabilities': ['list', 'read', 'search'],
                                         'specgraph_edit_context': False}, cancelled=control.should_stop)
+                if self.denied_check is not None:
+                    base_path = reader.path
+                    denied_check = self.denied_check
+
+                    def guarded_path(repository, rel_name, *, write=False, directory=False, proven=None):
+                        resolved = base_path(repository, rel_name, write=write, directory=directory, proven=proven)
+                        if denied_check(resolved):
+                            raise ValueError('repository_path_denied')
+                        return resolved
+
+                    reader.path = guarded_path
                 output = {'folder': str(path), **reader.perform(name.removeprefix('folder_'), {**args, 'repository': 'folder'})}
             observation = encode({'name': name, 'args': args, 'output': output})
             progressed = observation not in self._seen and not (name == 'folder_search' and not output.get('matches'))
