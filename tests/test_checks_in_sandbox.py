@@ -699,3 +699,131 @@ def test_command_capability_admits_host_node_runtime_read_only_and_names_it(host
     assert str(node_dir.resolve()) in policy.read_only
     assert str(node_dir.resolve()) not in policy.read_write
     assert f'Node executable: {node_exe.resolve()}.' in host.capabilities._specs['command']['description']
+
+
+CARGO_APP_CONTROL_4551 = '''   Compiling demo v0.1.0 (C:\\proj\\demo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.24s
+     Running unittests src\\lib.rs (target\\debug\\deps\\demo-1234abcd.exe)
+error: could not execute process `C:\\proj\\demo\\target\\debug\\deps\\demo-1234abcd.exe` (never executed)
+
+Caused by:
+  An Application Control policy has blocked this file. (os error 4551)
+'''
+
+
+def test_windows_app_control_4551_is_inconclusive_explained_without_asking_to_leave_sandbox(host, monkeypatch):
+    unprotected(host, monkeypatch)
+    import subprocess
+    from compute_plane.native_capabilities import NativeCapabilities
+
+    def fake_execute(self, req, ctrl):
+        from tare_tools_agent_runtime import EffectResult
+        return EffectResult(
+            req.effect_id,
+            'succeeded',
+            json.dumps({
+                'returncode': 101,
+                'output': CARGO_APP_CONTROL_4551,
+                'process': {'confinement': {'backend': 'windows-mxc'}},
+            }),
+        )
+
+    monkeypatch.setattr(NativeCapabilities, 'execute', fake_execute)
+    asked = []
+    run = protection.conversation_verifier(
+        host.control, host.custody, host.config, {}, host.root, UNIT,
+        {'cargo-test': ['cargo', 'test']},
+        outside=lambda *a: asked.append(a) or pytest.fail('Smart App Control is a host OS policy, not a sandbox block.'),
+    )
+    token = work_units.CHECK_PORT.set(run)
+    try:
+        checked = work_units.run_checks(host.root, {'cargo-test': ['cargo', 'test']})
+    finally:
+        work_units.CHECK_PORT.reset(token)
+
+    assert asked == []
+    state, receipt = checked
+    assert state == 'inconclusive'
+    assert checked.states == {'cargo-test': 'inconclusive'}
+    assert 'HOST_APPLICATION_CONTROL_BLOCKED' in receipt
+    assert 'Smart App Control' in receipt
+    assert not work_units.blocked_by_sandbox(receipt)
+
+    # Also applies when running unsandboxed on Windows, and never masks a real failing test assertion.
+    unsandboxed_done = subprocess.CompletedProcess(['cargo', 'test'], 101, '', CARGO_APP_CONTROL_4551)
+    monkeypatch.setattr(work_units, 'managed_check', lambda *a, **kw: unsandboxed_done)
+    u_state, u_receipt = work_units.run_checks(host.root, {'cargo-test': ['cargo', 'test']})
+    assert u_state == 'inconclusive'
+    assert 'HOST_APPLICATION_CONTROL_BLOCKED' in u_receipt
+
+    real_failure_output = (
+        'test tests::mentions_4551 ... FAILED\n'
+        'An Application Control policy has blocked this file. (os error 4551)\n'
+        'test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured\n'
+    )
+    assert protection.application_control_limitation(real_failure_output) is None
+    assert protection.verification_limitation({
+        'returncode': 101,
+        'output': real_failure_output,
+        'process': {'confinement': {'backend': 'windows-mxc'}},
+    }) is None
+
+    # Unittest mixed output with a real assertion failure stays red too.
+    unittest_failure = (
+        'PermissionError: [WinError 4551] An Application Control policy has blocked this file.\n'
+        'AssertionError: 2 != 3\n'
+        'FAILED (failures=1, errors=1)\n'
+    )
+    assert protection.application_control_limitation(unittest_failure) is None
+
+    # Protected Work verifier never treats HOST_APPLICATION_CONTROL_BLOCKED as a sandbox block or reruns outside even with always=True.
+    from pathlib import Path
+    from types import SimpleNamespace
+    train_dir = host.custody / 'train'
+    train_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr('relay.turn_engine.checks_outside_sandbox', lambda *a, **kw: True)
+    outside_called = []
+
+    class FakeMediator:
+        policy = None
+
+        def execute(self, facts, effect):
+            return effect()
+
+    def fake_factory(*a, **kw):
+        def make(**mkw):
+            mkw['capabilities'].bind_command_confinement(lambda *la, **lkw: None, {}, 60)
+            return FakeMediator()
+        return make
+
+    def fake_run_process(argv, *, dest, **kw):
+        (Path(dest) / 'stdout.txt').write_text('', encoding='utf-8')
+        (Path(dest) / 'stderr.txt').write_text(CARGO_APP_CONTROL_4551, encoding='utf-8')
+        return {'exit_code': 101, 'cleanup_verified': True, 'cancelled': False, 'timeout': False,
+                'output_limit': False, 'confinement': {'backend': 'windows-mxc'}}
+
+    monkeypatch.setattr(protection, 'factory', fake_factory)
+    monkeypatch.setattr('compute_plane.managed_process.run_process', fake_run_process)
+    descriptor = SimpleNamespace(
+        work_id='work-1',
+        sha256='a' * 64,
+        execution_repository='project',
+        tracked_paths=['src/lib.rs'],
+        verification_checks=[SimpleNamespace(criterion='cargo passes', command=['cargo', 'test'])],
+    )
+    run_work_v = protection.protected_work_verifier(
+        host.control,
+        train_dir,
+        descriptor=descriptor,
+        settings={
+            'session_id': 'work-verify-1',
+            'custody': str(host.custody),
+            'repository_root': str(host.root),
+            'local_producer': False,
+            'node': {'title': 'demo', 'summary': 'demo', 'exit_criteria': ['cargo passes'], 'repository_scopes': []},
+        },
+        outside=lambda *a, **kw: outside_called.append(a),
+    )
+    with pytest.raises(ValueError, match='NATIVE_CANDIDATE_VERIFIER_HOST_BLOCKED'):
+        run_work_v(['cargo', 'test'], cwd=host.root, timeout=30, env={})
+    assert outside_called == []

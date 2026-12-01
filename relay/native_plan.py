@@ -315,11 +315,14 @@ def requested_profile(name, path):
         return 'auto'
     return select(name, path)
 
-def save_review_settings(directory, proposal, config, deployment, limits):
+def save_review_settings(directory, proposal, config, deployment, limits, *, reviewer_chosen=False):
     from compute_plane.native_journal import save_json
-    save_json(directory/'review-settings.json', {'config': config, 'deployment': deployment, 'limits': limits,
-        'proposal_sha256': sha256_canonical(proposal),
-        'request_sha256': hashlib.sha256((directory/'input'/'request.json').read_bytes()).hexdigest()})
+    payload = {'config': config, 'deployment': deployment, 'limits': limits,
+               'proposal_sha256': sha256_canonical(proposal),
+               'request_sha256': hashlib.sha256((directory/'input'/'request.json').read_bytes()).hexdigest()}
+    if reviewer_chosen and isinstance(deployment, dict) and deployment.get('id'):
+        payload['reviewer_chosen'] = deployment['id']
+    save_json(directory/'review-settings.json', payload)
 
 
 def result_path(directory, invocation_id):
@@ -415,14 +418,22 @@ def retry_review(directory, *, cancellation=None, invocation_id=None):
         attempts.append(attempt)
         save_json(directory/'review-attempts.json', {'attempts': attempts})  # Invalidate prior acceptance before inference.
         custody = directory/attempt['directory']
+        from .execution_scope import user_choice
+        reviewer_dep = settings['deployment']
+        reviewer_is_chosen = (
+            settings.get('reviewer_chosen') == reviewer_dep.get('id')
+            or (bool(routes) and routes.get('plan-auditor', {}).get('reason') == 'OPERATOR_SELECTED_REVIEWER'
+                and routes['plan-auditor'].get('deployment_sha256') == sha256_canonical(reviewer_dep))
+        )
         try:
-            audited = run_session(config, settings['deployment'], custody, REVIEW_INSTRUCTION +
-                (' Read and cite proposal:findings/manifest.json. Review the selected claims, limitations and disagreements; '
-                 'the original cited text is under proposal:findings/sources/. Selection is not independent approval.' if proposal.get('findings') else '') +
-                (' Read and cite proposal:findings/intake.md. Check finding-to-requirement traceability, '
-                 'concrete Given/When/Then criteria, rejection cases and proposed tests. Preserve unknowns in remaining; '
-                 'an ADR is only needed for a changed architectural decision.' if proposal.get('promotion_template') else ''),
-                limits=settings['limits'], cancellation=cancellation)
+            with user_choice('plan-auditor', reviewer_dep if reviewer_is_chosen else None):
+                audited = run_session(config, reviewer_dep, custody, REVIEW_INSTRUCTION +
+                    (' Read and cite proposal:findings/manifest.json. Review the selected claims, limitations and disagreements; '
+                     'the original cited text is under proposal:findings/sources/. Selection is not independent approval.' if proposal.get('findings') else '') +
+                    (' Read and cite proposal:findings/intake.md. Check finding-to-requirement traceability, '
+                     'concrete Given/When/Then criteria, rejection cases and proposed tests. Preserve unknowns in remaining; '
+                     'an ADR is only needed for a changed architectural decision.' if proposal.get('promotion_template') else ''),
+                    limits=settings['limits'], cancellation=cancellation)
             custody.mkdir(exist_ok=True)
             save_json(custody/'result.json', audited)
             if audited['status'] == 'PROPOSED':
@@ -620,8 +631,11 @@ def generate(root, graph_path, directory, instruction, deployment, *, unlimited=
         proposal['promotion_template'] = request['promotion_template']
     check_sources(proposal)
     save_json(inputs/'proposal.json', proposal)
+    from .execution_scope import chosen
     config = {**config, 'role': 'plan-auditor', 'repositories': {repository: str(root), 'proposal': str(inputs)}}
-    save_review_settings(directory, proposal, config, reviewer, review_limits)
+    save_review_settings(directory, proposal, config, reviewer, review_limits,
+                         reviewer_chosen=(routes['plan-auditor'].get('reason') == 'OPERATOR_SELECTED_REVIEWER'
+                                          or chosen('plan-auditor', reviewer)))
     return retry_review(directory, cancellation=cancellation, invocation_id=invocation_id)
 
 

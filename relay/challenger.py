@@ -352,7 +352,12 @@ def start(custody, state, *, retry=None):
             if avoid_local_gpu():  # the operator left the shared local GPU to others
                 variants = [v for v in variants if v['accounting'] != 'local']
             from .environment import allows
+            from .execution_scope import refusal
             variants = [v for v in variants if allows(v['deployment'])[0]]  # nor one this machine's setup declines
+            eligible_profile = [v for v in variants if not refusal('implementer', v['deployment'], v['label'])]
+            if variants and not eligible_profile:
+                raise ValueError('Configured challenger models are switched off for implementer in the routing profile; normal work continues.')
+            variants = eligible_profile
             variants = [v for v in variants if int(hashlib.sha256(
                 (state['session_id']+('local' if v['accounting'] == 'local' else 'external')).encode()).hexdigest()[:8], 16) % 100 <
                 settings['local_percent' if v['accounting'] == 'local' else 'external_percent']]
@@ -376,6 +381,22 @@ def start(custody, state, *, retry=None):
             if reused and arm(candidate) != arm(reused['deployment']):
                 raise ValueError('The completed challenger has another model configuration; its implementation cannot be relabelled.')
             review_variant = realize(settings['reviewer']) if settings['reviewer'] else None
+            if review_variant and refusal('auditor', review_variant['deployment'], review_variant['label']):
+                from .challenger_variants import realize_deployment
+                from .native_routes import reviewers as ranked_reviewers
+                fallback = None
+                try:
+                    picked, _ = ranked_reviewers(candidate, 'auditor')
+                except (ValueError, KeyError, OSError):
+                    picked = []
+                for dep in picked:
+                    alt = realize_deployment(dep, dep['id'])
+                    if alt['resource_pool'] not in cooling and allows(alt['deployment'])[0]:
+                        fallback = alt
+                        break
+                if fallback is None:
+                    raise ValueError('The challenger reviewer is switched off for auditor in the routing profile and no eligible fallback is available; no challenger dispatched.')
+                review_variant = fallback
             if review_variant and review_variant['resource_pool'] in cooling:
                 raise ValueError('Reviewer quota pool is cooling down; no challenger dispatched.')
             if review_variant and not allows(review_variant['deployment'])[0]:

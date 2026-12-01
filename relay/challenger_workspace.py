@@ -3,6 +3,7 @@ import copy
 import hashlib
 import filecmp
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -13,6 +14,128 @@ from .native_agent import read_json
 from .challenger import git, read_run
 
 MAX_BYTES = 20*1024*1024
+_HEX_OID_RE = re.compile(r'^[0-9a-f]{40}$')
+
+
+class GitlinkPin(bytes):
+    """Canonical representation of a submodule gitlink pin (mode 160000) in candidate changes.
+
+    Subclasses `bytes` so existing digest/size helpers work unchanged, while strict equality
+    prevents any ordinary file whose text happens to start with `gitlink ` from matching.
+    """
+
+    commit: str
+
+    def __new__(cls, commit: str):
+        if not isinstance(commit, str) or not _HEX_OID_RE.fullmatch(commit):
+            raise ValueError(f'Invalid gitlink commit OID: {commit!r}')
+        obj = super().__new__(cls, f'gitlink {commit}\n'.encode('ascii'))
+        obj.commit = commit
+        return obj
+
+    def __eq__(self, other):
+        return isinstance(other, GitlinkPin) and bytes.__eq__(self, other)
+
+    def __ne__(self, other):
+        return not self.__eq__(other)
+
+    def __hash__(self):
+        return hash((GitlinkPin, bytes.__hash__(self)))
+
+
+def gitlink_commit(root, name, rev='HEAD'):
+    """Return the 40-hex commit OID if `name` is a mode-160000 gitlink in `rev`, else None."""
+    try:
+        raw = git(root, 'ls-tree', '-z', rev, '--', name)
+    except ValueError:
+        return None
+    for record in raw.split(b'\0'):
+        if not record:
+            continue
+        header, raw_name = record.split(b'\t', 1)
+        mode, kind, oid = header.decode().split()
+        if raw_name.decode('utf-8') == name and mode == '160000' and kind == 'commit' and _HEX_OID_RE.fullmatch(oid):
+            return oid
+    return None
+
+
+def index_gitlink_commit(root, name):
+    """Return the staged mode-160000 gitlink commit OID for `name`, else None."""
+    try:
+        raw = git(root, 'ls-files', '--stage', '-z', '--', name)
+    except ValueError:
+        return None
+    for record in raw.split(b'\0'):
+        if not record:
+            continue
+        header, raw_name = record.split(b'\t', 1)
+        fields = header.decode().split()
+        if (len(fields) >= 2 and raw_name.decode('utf-8') == name
+                and fields[0] == '160000' and _HEX_OID_RE.fullmatch(fields[1])):
+            return fields[1]
+    return None
+
+
+def is_clean_submodule_worktree(path: Path):
+    """Return `(clean, head_oid_or_None)` for a submodule directory without following symlinks."""
+    if not path.is_dir():
+        return False, None
+    try:
+        top = git(path, 'rev-parse', '--show-toplevel').decode().strip()
+        initialized = Path(top).resolve() == path.resolve()
+    except ValueError:
+        initialized = False
+    if not initialized:
+        # An uninitialized submodule directory is clean only when empty.
+        try:
+            empty = next(path.iterdir(), None) is None
+        except OSError:
+            return False, None
+        return empty, None
+    try:
+        porcelain = git(path, 'status', '--porcelain')
+        if porcelain.strip():
+            return False, None
+        head = git(path, 'rev-parse', 'HEAD').decode().strip()
+    except ValueError:
+        return False, None
+    return (_HEX_OID_RE.fullmatch(head) is not None), (head if _HEX_OID_RE.fullmatch(head) else None)
+
+
+def current_gitlink_pin(root, name):
+    """Return `(clean, effective_commit_or_None)` for an existing gitlink in `root`."""
+    path = safe(root, name)
+    clean, sub_head = is_clean_submodule_worktree(path)
+    if not clean:
+        return False, None
+    head_pin = gitlink_commit(root, name, rev='HEAD')
+    idx_pin = index_gitlink_commit(root, name)
+    if idx_pin is None:
+        # Staged deletion (`git rm --cached`) leaves the directory behind without an index gitlink.
+        return False, None
+    if sub_head is not None:
+        if idx_pin != head_pin and sub_head != head_pin and idx_pin != sub_head:
+            return False, None
+        if idx_pin != head_pin and sub_head == head_pin:
+            return True, idx_pin
+        return True, sub_head
+    return True, idx_pin
+
+
+def apply_gitlink_pin(root, name, commit):
+    """Stage mode-160000 gitlink `commit` at `name` and detach-checkout if initialized and locally available."""
+    pin = commit.commit if isinstance(commit, GitlinkPin) else commit
+    if not isinstance(pin, str) or not _HEX_OID_RE.fullmatch(pin):
+        raise ValueError(f'Invalid gitlink commit OID: {pin!r}')
+    path = safe(root, name)
+    git(root, 'update-index', '--cacheinfo', f'160000,{pin},{name}')
+    clean, sub_head = is_clean_submodule_worktree(path)
+    if clean and sub_head is not None and sub_head != pin:
+        try:
+            git(path, 'cat-file', '-e', f'{pin}^{{commit}}')
+            git(path, 'checkout', '--detach', pin)
+        except ValueError:
+            pass  # Commit not fetched locally in this checkout; parent index pin is still recorded.
 
 
 def tree(job, name, row=None):
@@ -49,6 +172,32 @@ def changes(root, base):
     result, size = {}, 0
     for name in sorted(names - {''}):
         path = safe(root, name)
+        base_pin = gitlink_commit(root, name, rev=base)
+        if base_pin is not None:
+            if not path.exists():
+                raise ValueError('Removing a submodule gitlink is not supported by candidate changes.')
+            if not path.is_dir():
+                raise ValueError('Replacing a submodule gitlink with a file is not supported.')
+            clean, sub_head = is_clean_submodule_worktree(path)
+            if not clean:
+                raise ValueError('A changed submodule needs its own project experiment.')
+            idx_pin = index_gitlink_commit(root, name)
+            if idx_pin is None:
+                raise ValueError('Removing a submodule gitlink is not supported by candidate changes.')
+            if sub_head is not None and sub_head != base_pin:
+                if idx_pin != base_pin and idx_pin != sub_head:
+                    raise ValueError('Submodule index pin and working tree HEAD disagree: ' + name)
+                new_pin = sub_head
+            elif idx_pin != base_pin:
+                new_pin = idx_pin
+            else:
+                raise ValueError('A changed submodule needs its own project experiment.')
+            raw = GitlinkPin(new_pin)
+            size += len(raw)
+            if size > MAX_BYTES or len(result) >= 512:
+                raise ValueError('Changed files exceed the 20 MiB / 512 file experiment snapshot limit.')
+            result[name] = raw
+            continue
         if path.is_dir():
             raise ValueError('A changed submodule needs its own project experiment.')
         if path.exists() and path.stat().st_size > MAX_BYTES-size:
@@ -245,7 +394,12 @@ def snapshot(root, destination):
             if source.stat().st_size > MAX_BYTES-size or len(captured) >= 512:
                 raise ValueError('Checkout filters exceed the bounded experiment snapshot.')
             captured[name] = source.read_bytes()
+    regular_captured = []
     for name, raw in captured.items():
+        if isinstance(raw, GitlinkPin):
+            apply_gitlink_pin(destination, name, raw.commit)
+            continue
+        regular_captured.append(name)
         path = safe(destination, name)
         if raw is None:
             path.unlink(missing_ok=True)
@@ -254,11 +408,16 @@ def snapshot(root, destination):
             path.write_bytes(raw)
             path.chmod(safe(root, name).stat().st_mode)
     if captured:
-        git(destination, 'add', '--all', '--', *captured)
+        if regular_captured:
+            git(destination, 'add', '--all', '--', *regular_captured)
         git(destination, '-c', 'user.name=tare challenger', '-c', 'user.email=challenger@localhost',
             '-c', 'core.hooksPath=', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-m', 'Experiment input snapshot')
     revision = _offline_git(destination, 'rev-parse', 'HEAD', deadline=deadline).decode().strip()
     populate_submodules(root, destination, deadline=deadline)
+    for name, raw in captured.items():
+        if isinstance(raw, GitlinkPin):
+            # populate_submodules checked out root's HEAD pin; align destination's submodule checkout to the snapshot pin.
+            apply_gitlink_pin(destination, name, raw.commit)
     return revision
 
 
@@ -266,7 +425,12 @@ def freeze(job, base):
     root = tree(job, 'candidate')
     changed = changes(root, base)
     if changed:
-        git(root, 'add', '--all', '--', *changed)
+        regular_changed = [n for n, raw in changed.items() if not isinstance(raw, GitlinkPin)]
+        for name, raw in changed.items():
+            if isinstance(raw, GitlinkPin):
+                git(root, 'update-index', '--cacheinfo', f'160000,{raw.commit},{name}')
+        if regular_changed:
+            git(root, 'add', '--all', '--', *regular_changed)
     patch = git(root, 'diff', '--cached', '--binary', base, '--')
     if len(patch) > MAX_BYTES:
         raise ValueError('Challenger patch exceeds 20 MiB.')
@@ -303,7 +467,13 @@ def reuse(job):
     names = sorted(set(before) | set(after))
     replacements = {}
     for name in names:
+        is_gitlink = isinstance(before.get(name), GitlinkPin) or isinstance(after.get(name), GitlinkPin)
         def content(folder):
+            if is_gitlink:
+                clean, pin = current_gitlink_pin(folder, name)
+                if not clean or pin is None:
+                    raise ValueError('Submodule state is not clean for candidate reuse: ' + name)
+                return GitlinkPin(pin)
             path = safe(folder, name)
             return path.read_bytes() if path.exists() else None
         old, new = content(reference_root), content(candidate_root)
@@ -319,13 +489,20 @@ def reuse(job):
         if previous and previous['files'] != fingerprint:
             raise ValueError('The reviewed candidate changed after reuse was prepared.')
         for name, (old, new) in replacements.items():
-            path = safe(root, name)
-            current = path.read_bytes() if path.exists() else None
+            if isinstance(old, GitlinkPin) or isinstance(new, GitlinkPin):
+                clean, pin = current_gitlink_pin(root, name)
+                current = GitlinkPin(pin) if clean and pin is not None else None
+            else:
+                path = safe(root, name)
+                current = path.read_bytes() if path.exists() else None
             allowed = (old, new) if previous else (old,)
             if current not in allowed:
                 raise ValueError('Project changed since this comparison; preserve it and merge the patch: '+name)
         save_json(intent, {'status': 'APPLYING', 'files': fingerprint}, max_bytes=1024*1024)
         for name, (_, raw) in replacements.items():
+            if isinstance(raw, GitlinkPin):
+                apply_gitlink_pin(root, name, raw.commit)
+                continue
             path = safe(root, name)
             if (path.read_bytes() if path.exists() else None) == raw:
                 continue
