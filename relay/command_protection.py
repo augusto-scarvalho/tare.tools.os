@@ -1100,12 +1100,55 @@ def conversation_verifier(control, custody, config, deployment, tree, unit, comm
     return run
 
 
+_APP_CONTROL_POLICY_RE = re.compile(
+    r'An Application Control policy has blocked this file|ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION',
+    re.IGNORECASE,
+)
+_APP_CONTROL_CODE_RE = re.compile(
+    r'\(os error 4551\)|\[WinError 4551\]|0x800711c7|could not execute process',
+    re.IGNORECASE,
+)
+_EXECUTED_TEST_FAILURE_RE = re.compile(
+    r'test result: FAILED\.\s+\d+ passed;\s+[1-9]\d* failed|'
+    r'={3,}\s*FAILURES\s*={3,}|'
+    r'\bFAILED\s*\([^)]*failures=[1-9]|'
+    r'(?:^|\n)(?:E\s+)?AssertionError\b|'
+    r'(?:^|\n)---\s+FAIL:\s|'
+    r'(?:^|\n)\s*not ok\s+\d',
+)
+
+
+def application_control_limitation(output):
+    """Explain Windows Smart App Control / Application Control binary refusal (os error 4551) without blaming the sandbox.
+
+    Returns an explicit `HOST_APPLICATION_CONTROL_BLOCKED:` receipt note when Windows refused to launch a newly
+    compiled test binary before test assertions ran, else None. Not in `SANDBOX_LIMITS`, so Tare does not ask to
+    leave the sandbox for a host OS policy decision.
+    """
+    text = str(output or '')
+    if not (_APP_CONTROL_POLICY_RE.search(text) and _APP_CONTROL_CODE_RE.search(text)):
+        return None
+    if _EXECUTED_TEST_FAILURE_RE.search(text):
+        return None
+    return (
+        'HOST_APPLICATION_CONTROL_BLOCKED: Windows Application Control (Smart App Control, os error 4551) '
+        'blocked execution of a newly built binary ("An Application Control policy has blocked this file"). '
+        'This is a host OS policy decision rather than a sandbox restriction or a failing test assertion, '
+        'so rerunning outside the sandbox is not requested automatically. Rerun the check or review Windows '
+        'Application Control settings.'
+    )
+
+
 def verification_limitation(value):
     """A check the sandbox stopped (MXC's loopback socket pair hang, or pytest tests that each failed on a
-    connection or a secret file the sandbox denied, in MXC or bubblewrap) is inconclusive, never a failing-code
-    verdict."""
+    connection or a secret file the sandbox denied, in MXC or bubblewrap), or that Windows Application Control
+    (Smart App Control, os error 4551) refused to launch, is inconclusive, never a failing-code verdict."""
     output = str(value.get('output') or '')
     backend = (value.get('process') or {}).get('confinement', {}).get('backend')
+    if value.get('returncode') and backend != 'linux-bwrap':
+        app_control = application_control_limitation(output)
+        if app_control:
+            return app_control
     if (value.get('returncode') and backend == 'windows-mxc'
             and all(part in output for part in ('asyncio', 'socket.py',
                 'in _fallback_socketpair', 'in accept', 'Timeout'))):
@@ -1403,10 +1446,13 @@ def protected_work_verifier(control, train_dir, *, descriptor, settings, outside
                         'process': process}
             limitation = checks_only and verification_limitation(observed)
             if limitation:
-                if always:
-                    return outside(declared, cwd=cwd, timeout=timeout, env=env)
-                raise ValueError('NATIVE_CANDIDATE_VERIFIER_SANDBOX_BLOCKED: no one can be asked in a Work run, so '
-                                 'this check was not run outside the sandbox: '+limitation[:400])
+                from .work_units import SANDBOX_LIMITS
+                if limitation.startswith(SANDBOX_LIMITS):
+                    if always:
+                        return outside(declared, cwd=cwd, timeout=timeout, env=env)
+                    raise ValueError('NATIVE_CANDIDATE_VERIFIER_SANDBOX_BLOCKED: no one can be asked in a Work run, so '
+                                     'this check was not run outside the sandbox: '+limitation[:400])
+                raise ValueError('NATIVE_CANDIDATE_VERIFIER_HOST_BLOCKED: '+limitation[:400])
             scopes = getattr(mediator, 'policy', None)
             blocked = checks_only and sandbox_blocked(observed,
                 (*scopes.read_only, *scopes.read_write) if scopes is not None else ())

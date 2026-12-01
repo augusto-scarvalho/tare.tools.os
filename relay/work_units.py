@@ -790,8 +790,12 @@ def run_checks(tree, commands, *, timeouts=None):
         outputs.append(f'$ {name} (exit {done.returncode})\n{check_output(done.stdout + done.stderr)}')
         if getattr(done, 'isolation', None):  # not sandboxed: no sandbox here, or run outside it by the user's choice
             statuses.append(f'{name}: {done.isolation}')
-        if getattr(done, 'execution_limitation', None):
-            statuses.append(f'{name}: {done.execution_limitation}')
+        limitation = getattr(done, 'execution_limitation', None)
+        if not limitation and done.returncode:
+            from .command_protection import application_control_limitation
+            limitation = application_control_limitation(done.stdout + done.stderr)
+        if limitation:
+            statuses.append(f'{name}: {limitation}')
             return Checked('inconclusive', receipt(), {**states, name: 'inconclusive'})
         states[name] = 'red' if done.returncode else 'green'
         if done.returncode:

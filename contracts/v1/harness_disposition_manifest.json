@@ -2071,8 +2071,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded experiment scheduling, evidence comparison and operator controls; execution ports remain in Kernel and Runtime.",
-      "size_bytes": 31387,
-      "sha256": "bab0b7a39f6ed1976833fb0ce9a1bbe51113ea6c9c145eec413ae6f0c34b2dff"
+      "size_bytes": 32762,
+      "sha256": "26b396490043043b353b3bc8a3be6ac2ede5ace7bb6ff61b240060855080262d"
     },
     {
       "name": "challenger_recovery.py",
@@ -2181,8 +2181,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 90334,
-      "sha256": "c3343ebdb9a441c8f48da5b6eb88c40f0543f9806598c1459f79e51b356748f6"
+      "size_bytes": 92558,
+      "sha256": "50be3b82d3f7592df4547e4acc20142fc962f98e69690f4b7cf486bd39e0f2f1"
     },
     {
       "name": "confined_actions.py",
@@ -2821,8 +2821,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 33170,
-      "sha256": "ef8201e353431d1d865e913094ba8f47e1101d1a3808423b7136431f385219c2"
+      "size_bytes": 33263,
+      "sha256": "b3787c7b2c3e460f9ca06212aa98ace13996d33d167f9261d5bdce61bbdc84a6"
     },
     {
       "name": "execution_team.py",
@@ -3261,8 +3261,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS composes existing native execution for operator-facing profiles and MCP.",
-      "size_bytes": 17842,
-      "sha256": "9e56915c5cbd3ed0ecc5fea605aba3f61eadb333e3d31a5aa370500e2f1bbdcd"
+      "size_bytes": 18452,
+      "sha256": "525a59f108c408213f66020dabd613e13f29f38bd31f987ca6c7db7ce6d0b376"
     },
     {
       "name": "native_messages.py",
@@ -3291,8 +3291,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "Native flows/TUI composition qualified in the post-Aider roadmap; provider and tactical loop owners remain Kernel and Runtime.",
-      "size_bytes": 47255,
-      "sha256": "86b010e58ce1cbd8d66cce2f2231908f84a02824e97b86842951d3b574bdbfd6"
+      "size_bytes": 48213,
+      "sha256": "5ace2a9db32930e3407b3b477c0d711fdd581f022b8b05d2963b5bfdaa519a19"
     },
     {
       "name": "native_product.py",
@@ -3371,8 +3371,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator-facing entry points; Runtime retains session execution.",
-      "size_bytes": 29504,
-      "sha256": "200a134ca05250e45952208960823b1d9565019a3b844ec8ba1428e85b3876f8"
+      "size_bytes": 29668,
+      "sha256": "40737fdf3e0a69d23a6b24e22b79f3a17fa7558aa18e487a06e9b37577f38d94"
     },
     {
       "name": "native_sessions.py",
@@ -3461,8 +3461,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 25628,
-      "sha256": "34829f5307ec4179b6cdd05ba90f4a5fb28ba9f1732f8860f55b0f283cd484b6"
+      "size_bytes": 27087,
+      "sha256": "fa1249857aff741857061e916367d9957f4201bf49645ec014e39e0affc2e5b1"
     },
     {
       "name": "opencode.py",
@@ -4421,8 +4421,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 186764,
-      "sha256": "6d62eab4d501efd1d91dba99e8532d3deb815634e114ec406bcf3e81cd4e26a4"
+      "size_bytes": 186986,
+      "sha256": "e04dba4ecccb223e56db711cde1d22eacf1f567a77eb92c1f4a447def82771f4"
     },
     {
       "name": "worker_wait.py",
