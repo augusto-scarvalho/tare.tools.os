@@ -107,10 +107,15 @@ private custody and the aggregate. The OS exposes the command in `tare_ops.py` a
 `telemetry_report.html`. Sessions saved by the retired managed Aider are still read, with no second collector or
 new service.
 
-The OS tests are in `tests/test_inference_telemetry.py`; the Kernel tests in
+The OS tests are in `tests/test_inference_telemetry.py`,
+`tests/test_native_work_telemetry.py`, `tests/test_work_call_attribution_report.py`,
+and `tests/test_flow05_attempt_outcome_linkage.py`; the Kernel tests in
 `tests/test_audit_exploration.py` and
 `tests/test_managed_prompt_cache.py`. Validation covers deduplication, unknowns,
-costs, weighted cache, failures, context privacy and escaped data in the HTML.
+costs (separating `provider_reported` charges from tariff estimates), weighted cache,
+failures, context privacy, attempt→result linkage across Work runs (`run.json`),
+native sessions (`outcome.json`), and delegated conversation units (`units/*/receipt.json`),
+and escaped data in the HTML.
 The browser view was checked with Edge/Playwright on desktop and mobile.
 
 No paid calls were made to implement or validate the panel; the real cache qualification
