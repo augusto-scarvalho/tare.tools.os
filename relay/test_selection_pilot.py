@@ -53,6 +53,8 @@ OBS_FIELDS = {'complete', 'omitted', 'seconds', 'full_seconds', 'selected_second
               'net_operational_savings', 'capture_seconds', 'recapture_seconds',
               'selection_seconds', 'execution_seconds', 'invalidation_seconds',
               'retry_seconds', 'correction_seconds', 'audit_seconds'}
+DELIVERY_COST_COMPONENTS = ('capture', 'recapture', 'selection', 'execution',
+                            'invalidation', 'retry', 'correction', 'audit')
 
 
 def _clock(now):
@@ -267,6 +269,30 @@ def _validate(s):
     return _bounded(s, PILOT_LIMIT)
 
 
+def delivery_cost(observations):
+    """Aggregate the eight Q-04 delivery-cost phases without coercing unknowns to zero."""
+    components = {}
+    coverage = {}
+    for name in DELIVERY_COST_COMPONENTS:
+        key = f'{name}_seconds'
+        values = [o.get(key) for o in observations]
+        if values and all(v is not None for v in values):
+            components[name] = sum(values)
+            coverage[name] = 'OBSERVED'
+        else:
+            components[name] = None
+            coverage[name] = 'UNKNOWN'
+    complete = all(v is not None for v in components.values())
+    return {
+        'components_seconds': components,
+        'total_seconds': sum(components.values()) if complete else None,
+        'coverage': coverage,
+        'baseline_comparable': False,
+        'status': 'OBSERVED_WITHOUT_COMPARABLE_BASELINE' if complete else 'UNKNOWN',
+        'net_operational_savings': None,
+    }
+
+
 def summarize(s):
     result = {k: s.get(k) for k in ('id', 'root', 'status', 'mode', 'created_at',
               'deadline', 'runs', 'max_runs', 'decision', 'reason', 'finalized_at')}
@@ -282,6 +308,7 @@ def summarize(s):
                                      else None)
     result['reason_codes'] = sorted({code for o in s['observations']
                                      for code in o.get('reason_codes', [])})
+    result['delivery_cost'] = delivery_cost(s['observations'])
     # seconds is the total; phase timings are breakdowns, never added again.
     result.update(command_digest=s['command_digest'], net_savings=None,
                   authority='full configured check remains authoritative')
@@ -481,6 +508,22 @@ def usage_rows(root=None, *, now=None):
               'tare test-selection review --decision keep-full')
     deadline = datetime.fromtimestamp(s['deadline'],timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
     seconds = lambda v: 'Unknown' if v is None else f'{v:.3f} s'
+    cost = summary['delivery_cost']
+    observed_parts = [f"{name} {cost['components_seconds'][name]:.3f} s"
+                      for name in DELIVERY_COST_COMPONENTS
+                      if cost['components_seconds'][name] is not None]
+    unknown_parts = [name for name in DELIVERY_COST_COMPONENTS
+                     if cost['components_seconds'][name] is None]
+    extra_lines = [
+        f"Delivery cost: observed={', '.join(observed_parts) if observed_parts else 'none'}; "
+        f"unknown={', '.join(unknown_parts) if unknown_parts else 'none'}"
+    ]
+    if summary['reason_codes']:
+        shown = summary['reason_codes'][:8]
+        more = len(summary['reason_codes']) - len(shown)
+        extra_lines.append('Reasons: ' + ', '.join(shown) + (f' (+{more} more)' if more else ''))
+    if summary.get('example_omitted_test'):
+        extra_lines.append(f"Example omitted test: {summary['example_omitted_test']}")
     body = (f"Project: {s['root']}\nStatus: {s['status']}; decision: {s['decision'] or 'pending'}\n"
             f"Budget: {s['runs']}/5 checks or until {deadline}; review at any time.\n"
             f"Destination: {directory()}\nOwned bytes: {_bytes()}/{TOTAL_LIMIT}\n"
@@ -488,6 +531,7 @@ def usage_rows(root=None, *, now=None):
             f"full checks: {seconds(summary['full_seconds'])}; candidates: {seconds(summary['selected_seconds'])}\n"
             f"Confirmed omission runs: {summary['confirmed_omissions'] if summary['confirmed_omissions'] is not None else 'Unknown'}; "
             f"unassessed: {summary['unknown_omission_observations']}\n"
+            + '\n'.join(extra_lines) + '\n'
             "full configured check remains authoritative; net savings Unknown\n"
             "A green full check does not establish selection adequacy.\n"
             f"Next action: {action}")

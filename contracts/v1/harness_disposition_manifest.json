@@ -4101,8 +4101,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 23599,
-      "sha256": "eff7bd11b4500e850aa2994e9ffa9f707011f43e6dd0bc52c0edbeebcd9a0b36"
+      "size_bytes": 25697,
+      "sha256": "3ee89bff98a997ea5278bdf0768f5cdecd3072992dca8ad3fab994ac1093b6c8"
     },
     {
       "name": "test_selection_runner.py",
