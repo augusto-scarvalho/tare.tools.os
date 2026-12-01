@@ -421,36 +421,53 @@ def _read_unit_result(usage_path):
 
 
 def _invocation_call_ids(session_dir, session_id, invocation_id, warnings):
-    """For multi-invocation sessions, bound attribution strictly to `invocation_id`'s journal slice.
+    """Prove exact per-invocation call boundaries from `native-agent.json` + `journal.jsonl`.
 
-    Returns `None` when the session has at most one recorded invocation (unambiguous single attempt),
-    a sorted list of exact `call_id`s when bounded by `native-agent.json` + `journal.jsonl`, or `[]`
-    (fail-closed, with a warning) if a resumed multi-invocation session lacks valid journal bounds.
+    Returns `("recorded", None)` when `native-agent.json` proves this session has a single invocation
+    matching `invocation_id`, `("recorded", sorted_call_ids)` when a multi-invocation session has valid
+    journal slice bounds, or `("unknown", None)` (fail-closed, with a warning) whenever the invocation
+    boundary cannot be proven — preserving session totals while leaving per-attempt attribution unknown.
     """
     state_path = session_dir / "native-agent.json"
     if state_path.is_symlink() or not state_path.is_file():
-        return None
-    state = _bounded_json_file(state_path)
+        warnings.append({"source": "native-agent.json", "reason": "invocation_state_missing"})
+        return "unknown", None
+    try:
+        state = _bounded_json_file(state_path)
+    except (OSError, ValueError) as err:
+        warnings.append({"source": "native-agent.json", "reason": type(err).__name__})
+        return "unknown", None
     if state is None:
-        return None
+        warnings.append({"source": "native-agent.json", "reason": "invocation_state_missing"})
+        return "unknown", None
+    if state.get("session_id") != session_id:
+        warnings.append({"source": "native-agent.json", "reason": "session_id_mismatch"})
+        return "unknown", None
     invocations = state.get("invocations")
-    if not isinstance(invocations, list) or len(invocations) <= 1:
-        return None
+    if not isinstance(invocations, list) or not invocations:
+        warnings.append({"source": "native-agent.json", "reason": "invocation_bounds_missing"})
+        return "unknown", None
+    if len(invocations) == 1:
+        only = invocations[0]
+        if isinstance(only, dict) and only.get("id") == invocation_id:
+            return "recorded", None
+        warnings.append({"source": "native-agent.json", "reason": "invocation_bounds_missing"})
+        return "unknown", None
     matched = [inv for inv in invocations if isinstance(inv, dict) and inv.get("id") == invocation_id]
     if len(matched) != 1:
         warnings.append({"source": "native-agent.json", "reason": "invocation_bounds_missing"})
-        return []
+        return "unknown", None
     start, end = matched[0].get("journal_start"), matched[0].get("journal_end")
     journal_path = session_dir / "journal.jsonl"
     if (type(start) is not int or type(end) is not int or start < 0 or end < start
             or journal_path.is_symlink() or not journal_path.is_file()
             or journal_path.stat().st_size > 32 * 1024 * 1024):
         warnings.append({"source": "journal.jsonl", "reason": "invocation_bounds_unreadable"})
-        return []
+        return "unknown", None
     lines = journal_path.read_text(encoding="utf-8").splitlines()
     if end > len(lines):
         warnings.append({"source": "journal.jsonl", "reason": "invocation_bounds_out_of_range"})
-        return []
+        return "unknown", None
     ids = set()
     for raw in lines[start:end]:
         entry = json.loads(raw)
@@ -459,7 +476,7 @@ def _invocation_call_ids(session_dir, session_id, invocation_id, warnings):
                 and event.get("kind") in {"model_requested", "context_summary_requested"}
                 and isinstance(event.get("call_id"), str) and event["call_id"]):
             ids.add(event["call_id"])
-    return sorted(ids)
+    return "recorded", sorted(ids)
 
 
 def _read_sibling_session_attempt(usage_path, session_id, warnings):
@@ -502,13 +519,17 @@ def _read_sibling_session_attempt(usage_path, session_id, warnings):
             "runtime_identity": runtime_id,
             "usage_coverage": coverage if any(v is not None for v in coverage.values()) else None,
             "unit_result": None,
+            "inference_link": "unknown",
             "invocation_call_ids": None,
         }
         try:
-            attempt["invocation_call_ids"] = _invocation_call_ids(usage_path.parent, session_id, invocation_id, warnings)
+            attempt["inference_link"], attempt["invocation_call_ids"] = _invocation_call_ids(
+                usage_path.parent, session_id, invocation_id, warnings
+            )
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
             warnings.append({"source": "journal.jsonl", "reason": type(err).__name__})
-            attempt["invocation_call_ids"] = []
+            attempt["inference_link"] = "unknown"
+            attempt["invocation_call_ids"] = None
         try:
             attempt["unit_result"] = _read_unit_result(usage_path)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
@@ -524,6 +545,16 @@ def link_session_attempts(records, session_attempts, warnings):
     by_session = {}
     for attempt in session_attempts:
         by_session.setdefault(attempt["session_id"], []).append(attempt)
+
+    def _unknown_usage():
+        return {
+            "calls": None,
+            "input_tokens": None,
+            "output_tokens": None,
+            "reported_cost_usd": None,
+            "estimated_cost_usd": None,
+            "unknown_cost_calls": None,
+        }
 
     def _usage(rows):
         s = summarize(rows)
@@ -548,6 +579,8 @@ def link_session_attempts(records, session_attempts, warnings):
             record["session_attempt_link"] = "contradictory"
             continue
         attempt = candidates[0]
+        if attempt.get("inference_link") != "recorded":
+            continue
         bounded_ids = attempt.get("invocation_call_ids")
         if bounded_ids is not None and record.get("call_id") not in bounded_ids:
             continue
@@ -565,8 +598,16 @@ def link_session_attempts(records, session_attempts, warnings):
         linked_calls += 1
 
     for attempt in session_attempts:
-        selected = [r for r in records if r.get("session_attempt_id") == attempt["attempt_id"]]
-        attempt["inference_usage"] = _usage(selected)
+        candidates = by_session.get(attempt["session_id"]) or []
+        if attempt["status"] == "CONTRADICTORY" or len(candidates) != 1:
+            attempt["inference_link"] = "contradictory"
+            attempt["inference_usage"] = _unknown_usage()
+        elif attempt.get("inference_link") != "recorded":
+            attempt["inference_link"] = "unknown"
+            attempt["inference_usage"] = _unknown_usage()
+        else:
+            selected = [r for r in records if r.get("session_attempt_id") == attempt["attempt_id"]]
+            attempt["inference_usage"] = _usage(selected)
 
     by_status = {}
     unit_verified = 0
@@ -660,7 +701,8 @@ def collect(sources, *, include_work_metadata=False):
                                     "attempt_id": aid, "session_id": sid, "invocation_id": attempt["invocation_id"],
                                     "role": None, "status": "CONTRADICTORY", "failure_code": None,
                                     "model_calls": None, "elapsed_ms": None, "runtime_identity": None,
-                                    "usage_coverage": None, "unit_result": None, "invocation_call_ids": None,
+                                    "usage_coverage": None, "unit_result": None,
+                                    "inference_link": "contradictory", "invocation_call_ids": None,
                                 }
                             else:
                                 session_attempts_map[aid] = attempt

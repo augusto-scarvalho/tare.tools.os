@@ -181,9 +181,11 @@ def test_composes_frugal_assurance_stalled_revisions_and_contract_oracles(tmp_pa
         },
     )
     report = ts.scan_session(custody)
-    codes = {f['code'] for f in report['findings']}
-    assert 'STALLED_AUDIT_REVISIONS' in codes
-    assert 'CONTRACT_ORACLE_VIOLATION' in codes
+    by_code = {f['code']: f for f in report['findings']}
+    assert 'STALLED_AUDIT_REVISIONS' in by_code
+    assert 'CONTRACT_ORACLE_VIOLATION' in by_code
+    assert by_code['STALLED_AUDIT_REVISIONS']['evidence']['repeated_revisions'] == 1
+    assert by_code['STALLED_AUDIT_REVISIONS']['evidence']['repeated_halts'] == 0
 
 
 def test_cohort_scan_usage_rows_and_cli(tmp_path, capsys):
