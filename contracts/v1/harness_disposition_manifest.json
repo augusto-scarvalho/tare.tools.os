@@ -2871,8 +2871,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 34707,
-      "sha256": "6df2da7f6477edafc6e18fec1863dad136e20a683589e926edf2d9fddf3fddb6"
+      "size_bytes": 37269,
+      "sha256": "c26aa56431d8c610079f0a53af747dd87b4cfda7146720f1d31723925df80945"
     },
     {
       "name": "fleet.py",
@@ -3091,8 +3091,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS projects recorded activity; Runtime and Kernel retain execution ownership.",
-      "size_bytes": 22499,
-      "sha256": "4435549da3a7b19b343d0268fb2c12376640f0a0cbb03adabc41ba6012a70373"
+      "size_bytes": 26996,
+      "sha256": "b4af625395e3b870372bb94ceda23188b47ecc73ea7ada9f7bb42096e3044e7a"
     },
     {
       "name": "native_agent.py",
