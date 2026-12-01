@@ -132,6 +132,20 @@ def render(action, result):
         from .landing_policy import SAME_VENDOR_AUDIT
         from .work_audit import route_reason
 
+        decision = receipt.get('route_decision')
+        if isinstance(decision, dict):
+            selected_route = decision.get('selected')
+            if isinstance(selected_route, dict) and selected_route.get('deployment_id'):
+                proto = selected_route.get('protocol') or selected_route.get('runner') or 'unknown'
+                loc = (decision.get('policy_filter') or {}).get('locality')
+                why_route = decision.get('reason') or ''
+                parts = [f"{selected_route['deployment_id']} ({proto})"]
+                if loc:
+                    parts.append(f'locality={loc}')
+                if why_route:
+                    parts.append(str(why_route))
+                lines.append('Route decision: ' + ' · '.join(parts))
+
         def reason(row):  # a route saved before the vendor rule reads as the rule names it now
             named = route_reason(row)
             return named+(' · '+SAME_VENDOR_AUDIT if named == 'SAME_VENDOR_NOT_INDEPENDENT' else '')

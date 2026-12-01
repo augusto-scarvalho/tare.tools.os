@@ -25,7 +25,85 @@ from . import native_limits
 from .work_units import UNATTENDED_SECONDS  # a candidate check's ceiling: nobody can be asked in a Work run
 
 RUN_SCHEMA = "tare.tools/work-run/1"
+ROUTE_DECISION_SCHEMA = "tare.tools/route-decision/1"
 AGENT_ID = "tare-run"
+
+
+def _route_locality(deployment):
+    """Classify local vs remote without DNS lookup or persisting endpoint URLs."""
+    if not isinstance(deployment, dict):
+        return 'unknown'
+    try:
+        from .challenger import local as is_local_route
+        if isinstance(deployment.get('native_profile'), dict) and deployment['native_profile'].get('endpoint'):
+            return 'local' if is_local_route(deployment) else 'remote'
+    except (ValueError, KeyError, TypeError):
+        pass
+    if str(deployment.get('endpoint_domain') or '').startswith('local-') or deployment.get('cost_tier') == 'free':
+        return 'local'
+    return 'remote'
+
+
+def _route_decision(*, work_id, run_id, requested, deployment, audit_policy=None, adaptive=None):
+    """Persisted RouteDecision (`tare.tools/route-decision/1`) for one Work attempt.
+
+    Descriptive and auditable only; authority is NONE. Never records endpoints, headers, or credentials.
+    """
+    from .execution_scope import current as current_scope
+    scope = current_scope()
+    profile = deployment.get('native_profile') if isinstance(deployment, dict) else None
+    selection = deployment.get('native_selection') if isinstance(deployment, dict) else None
+    raw_candidates = selection.get('candidates') if isinstance(selection, dict) and isinstance(selection.get('candidates'), list) else []
+    candidates = [
+        {
+            'deployment': _review_scalar(c.get('deployment') or c.get('selected_deployment')),
+            'eligible': bool(c.get('eligible')) if 'eligible' in c else None,
+            'reason': _review_scalar(c.get('reason')),
+            'cost_tier': _review_scalar(c.get('cost_tier')),
+        }
+        for c in raw_candidates[:16]
+        if isinstance(c, dict)
+    ]
+    if isinstance(adaptive, dict) and adaptive.get('applied'):
+        reason = 'GUARDED_JOINT_ROUTE'
+    elif isinstance(selection, dict) and _review_scalar(selection.get('reason')):
+        reason = _review_scalar(selection.get('reason'))
+    else:
+        reason = 'EXPLICIT_DEPLOYMENT'
+    audit_summary = None
+    if isinstance(audit_policy, dict):
+        audit_summary = {
+            'status': _review_scalar(audit_policy.get('status')),
+            'mode': _review_scalar(audit_policy.get('mode')),
+            'reason': _review_scalar(audit_policy.get('reason')),
+            'routes': [
+                r['deployment']['id']
+                for r in (audit_policy.get('routes') or [])
+                if isinstance(r, dict) and isinstance(r.get('deployment'), dict) and _review_scalar(r['deployment'].get('id'))
+            ],
+        }
+    return {
+        'schema': ROUTE_DECISION_SCHEMA,
+        'authority': 'NONE',
+        'work_id': work_id,
+        'attempt_id': run_id,
+        'requested': _review_scalar(requested) or 'local-qwen',
+        'policy_filter': {
+            'only': _review_scalar(getattr(scope, 'only', None)),
+            'locality': _route_locality(deployment),
+        },
+        'selected': {
+            'deployment_id': _review_scalar(deployment.get('id')) if isinstance(deployment, dict) else None,
+            'model': _review_scalar(deployment.get('model')) if isinstance(deployment, dict) else None,
+            'requested_model': _review_scalar(profile.get('model')) if isinstance(profile, dict) else None,
+            'protocol': _review_scalar(profile.get('protocol')) if isinstance(profile, dict) else None,
+            'runner': (_review_scalar(deployment.get('runner')) if isinstance(deployment, dict) else None) or 'native-http',
+            'cost_tier': _review_scalar(deployment.get('cost_tier')) if isinstance(deployment, dict) else None,
+        },
+        'reason': reason,
+        'candidates': candidates,
+        'auditor_policy': audit_summary,
+    }
 
 
 def _review_scalar(value):
@@ -419,6 +497,9 @@ def _run_work(work_id, *, deployment="local-qwen", repository_root=None, workspa
         if use_native_default:
             from relay.native_catalog import select
             from relay.native_work_host import stage_limits, compaction_limit
+            requested_route = (native_deployment.get('id')
+                               if native_deployment is not None and deployment == 'local-qwen'
+                               else deployment)
             native_deployment = native_deployment or select(deployment, role='implementer')
             if command_protection is not None:
                 from copy import deepcopy
@@ -435,6 +516,9 @@ def _run_work(work_id, *, deployment="local-qwen", repository_root=None, workspa
             audit_policy = prepare(native_deployment, audit_deployments,
                 os.environ.get('TARE_LANDING_AUDIT_MODE', 'optional'))
             receipt['audit_routing'] = audit_policy
+            receipt['route_decision'] = _route_decision(
+                work_id=work_id, run_id=run_id, requested=requested_route,
+                deployment=native_deployment, audit_policy=audit_policy)
             if audit_policy['status'] == 'BLOCKED':
                 raise ValueError('INDEPENDENT_AUDITOR_ROUTE_REQUIRED')
             for route in audit_policy['routes']:
@@ -492,6 +576,9 @@ def _run_work(work_id, *, deployment="local-qwen", repository_root=None, workspa
                     receipt['audit_routing'] = audit_policy
                     receipt['implementer_routing'] = {'reason': 'GUARDED_JOINT_ROUTE',
                         'deployment': native_deployment['id'], 'model': native_deployment['model']}
+                    receipt['route_decision'] = _route_decision(
+                        work_id=work_id, run_id=run_id, requested=requested_route,
+                        deployment=native_deployment, audit_policy=audit_policy, adaptive=observation)
                     receipt['effective_limits'].update(
                         plan=stage_limits(native_deployment, 'plan', limits=limits, unlimited=unlimited),
                         implementation=stage_limits(native_deployment, 'implement', limits=limits,
@@ -525,6 +612,7 @@ def _run_work(work_id, *, deployment="local-qwen", repository_root=None, workspa
                 'plan_custody': str((custody/'plan-audit').resolve()),
                 'workspace_parent': str(Path(workspace_parent or custody/'workspaces').resolve()),
                 'node': node, 'native_deployment': native_deployment, 'audit': audit_policy, 'wait_before_implement': wait_before_implement,
+                'route_decision': receipt.get('route_decision'),
                 'train_lease': None, 'effective_limits': receipt['effective_limits'],
                 'preparation_sessions': receipt.get('preparation_sessions', []),
                 'workflow_sha256': receipt['workflow_sha256'],

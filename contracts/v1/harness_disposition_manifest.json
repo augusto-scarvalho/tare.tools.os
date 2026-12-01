@@ -4271,8 +4271,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "Native flows/TUI composition qualified in the post-Aider roadmap; provider and tactical loop owners remain Kernel and Runtime.",
-      "size_bytes": 11693,
-      "sha256": "60f9a496e614664103410c3ee233a54a0fb4669b38b5d52e37b9767d132902f7"
+      "size_bytes": 12456,
+      "sha256": "fa99991e90be9a660b61ef8ef11c18a275861f944b1631c4904d47f88167fff0"
     },
     {
       "name": "work_context_reuse.py",
@@ -4391,14 +4391,14 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "Native flows/TUI composition qualified in the post-Aider roadmap; provider and tactical loop owners remain Kernel and Runtime.",
-      "size_bytes": 25434,
-      "sha256": "c16eeafb3d425d87bec4e706e3ff719c9334dea25b8a0e13d4d9375175691606"
+      "size_bytes": 25561,
+      "sha256": "9558348be48230389691f7f335b027741c6ff85cd3f1a7a7eb61e988c2532554"
     },
     {
       "name": "work_run.py",
       "path": "tare.tools.os/relay/work_run.py",
-      "size_bytes": 56206,
-      "sha256": "145659357990f202d51f6999c977952a5c3fea3a842a97dcd466ca89e82eefeb",
+      "size_bytes": 60751,
+      "sha256": "96eeb1fde31142ab993932924de1e2ee478eac3b21c1a262f15a41845660a4a3",
       "summary": "`tare run <WorkId>`: execute and settle one explicit Work through the existing train lifecycle.",
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",

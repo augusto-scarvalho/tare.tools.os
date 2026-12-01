@@ -51,7 +51,8 @@ def resume_settlement(work_id, receipt, stage, cancellation, *, repository_root=
     receipt.update(train_id=train_id, resumed_from=origin['run_id'], execution='native', deployment=None,
                    repository_root=str(root),
                    preparation_sessions=origin.get('preparation_sessions', []),
-                   effective_limits=origin.get('effective_limits'), audit_routing=origin.get('audit'))
+                   effective_limits=origin.get('effective_limits'), audit_routing=origin.get('audit'),
+                   **({'route_decision': origin['route_decision']} if isinstance(origin.get('route_decision'), dict) else {}))
     # Describe only the original frozen inputs, never today's catalog or Work.
     receipt.update(work_run._review_metadata(origin.get('node'), origin.get('native_deployment')))
     stage('recover', previous_train_status=state['status'])
