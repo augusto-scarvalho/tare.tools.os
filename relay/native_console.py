@@ -2289,8 +2289,21 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
         if text.lower() == '/status':
             self.record_input_history(text)
             self.query_one('#prompt', TextArea).clear()
-            if self.active and Path(self.active.root).resolve() == Path(selected.root).resolve():
-                self.say(json.dumps(self.last_result, ensure_ascii=False) if self.last_result else 'Execution has no final result yet.')
+            selected_root = Path(selected.root).resolve()
+            active_matches = bool(self.active and Path(self.active.root).resolve() == selected_root)
+            saved_root = (self.demand_state or {}).get('root') or self.entry_root
+            saved_matches = bool(
+                self.last_result is not None
+                and saved_root
+                and Path(saved_root).resolve() == selected_root
+                and (self.demand_id or self.assistant_session)
+            )
+            if active_matches and self.last_result is not None:
+                self.say(json.dumps(self.last_result, ensure_ascii=False))
+            elif saved_matches:
+                self.say(json.dumps(self.last_result, ensure_ascii=False))
+            elif active_matches and (self.busy or self.assistant_session or self.active.session or self.active.work):
+                self.say('Execution has no final result yet.')
             else:
                 self.say('No execution in this conversation/project yet. Select a saved session or Work to inspect it.')
             return
