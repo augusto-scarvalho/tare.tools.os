@@ -586,9 +586,7 @@ def save(value):
 
 def update(change):
     """Read, change and save the choices as one step under an OS file lock (released on a crash; a writer that does
-    not get it within two seconds fails): change(value) returns the value to save, or None to save nothing. The
-    writers of the routing profile take it (the /routes matrix, tare setup --auto and --auto-reset); the other
-    writers of this file (tare setup's other choices, the Setup panel) do not yet."""
+    not get it within two seconds fails): change(value) returns the value to save, or None to save nothing."""
     from contextlib import ExitStack
     from .conversation_permissions import decision_lock
     folder = store().parent/'environment-lock'
@@ -603,6 +601,48 @@ def update(change):
             raise ValueError(value['error'] + ' (tare setup --reset starts again)')
         changed = change(value)
         return value if changed is None else save(changed)
+
+
+def _apply_locked(value):
+    """Write side files (local-gateway.json, generic local profiles) and save `value` while holding environment-lock."""
+    gateways = (value.get('local_models') or {}).get('gateways') or []
+    if gateways:
+        from .native_installation import storage_root
+        path = storage_root()/'local-gateway.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'origin': gateways[0]['origin']}), encoding='utf-8')
+    for gateway in gateways:  # the first save after an older record: write out the choice it implied
+        gateway.setdefault('enabled', sorted(gateway.get('models') or []))
+    added, retired = write_generic(value)
+    return save(value), added, retired
+
+
+def apply_update(change, *, allow_corrupt=False):
+    """Read, transform via `change(current)`, and apply() under the shared cross-process OS file lock.
+
+    Preserves concurrent edits (such as `/routes` saving `routing_profile`) made by other processes.
+    If `change(current)` returns None, nothing is written and `(current, [], [])` is returned.
+    When `allow_corrupt=True`, an unreadable saved file is passed to `change` as `{}` so explicit repair flows
+    (such as `SetupPanel` Save) can overwrite damaged settings under the lock.
+    """
+    from contextlib import ExitStack
+    from .conversation_permissions import decision_lock
+    folder = store().parent/'environment-lock'
+    folder.mkdir(parents=True, exist_ok=True)
+    with ExitStack() as held:
+        try:
+            held.enter_context(decision_lock(folder))
+        except ValueError:
+            raise ValueError(f'another writer is saving {store()}; nothing was saved, try again') from None
+        current = read()
+        if 'error' in current:
+            if not allow_corrupt:
+                raise ValueError(current['error'] + ' (tare setup --reset starts again)')
+            current = {}
+        changed = change(current)
+        if changed is None:
+            return current, [], []
+        return _apply_locked(changed) if apply is _APPLY_DEFAULT else apply(changed)
 
 
 # Shipped local profiles (Qwen, Swift...) name the gateway placeholder; once the machine names its gateways they are
@@ -1401,18 +1441,22 @@ def arrivals():
 
 
 def apply(value):
-    """Save the choices and what follows from them: the first gateway becomes this storage's local gateway (the
-    shipped local profiles resolve to it) and the generic local profiles follow what the gateways publish."""
-    gateways = (value.get('local_models') or {}).get('gateways') or []
-    if gateways:
-        from .native_installation import storage_root
-        path = storage_root()/'local-gateway.json'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({'origin': gateways[0]['origin']}), encoding='utf-8')
-    for gateway in gateways:  # the first save after an older record: write out the choice it implied
-        gateway.setdefault('enabled', sorted(gateway.get('models') or []))
-    added, retired = write_generic(value)
-    return save(value), added, retired
+    """Save the choices and what follows from them under the cross-process environment lock: the first gateway becomes
+    this storage's local gateway (the shipped local profiles resolve to it) and the generic local profiles follow what
+    the gateways publish."""
+    from contextlib import ExitStack
+    from .conversation_permissions import decision_lock
+    folder = store().parent/'environment-lock'
+    folder.mkdir(parents=True, exist_ok=True)
+    with ExitStack() as held:
+        try:
+            held.enter_context(decision_lock(folder))
+        except ValueError:
+            raise ValueError(f'another writer is saving {store()}; nothing was saved, try again') from None
+        return _apply_locked(value)
+
+
+_APPLY_DEFAULT = apply
 
 
 def store_credential(value, name, stream):
@@ -1495,7 +1539,16 @@ def main(argv=None):
         return _run_prove(args.prove, yes=args.yes, as_json=args.json)
     try:
         if args.reset:
-            store().unlink(missing_ok=True)
+            from contextlib import ExitStack
+            from .conversation_permissions import decision_lock
+            folder = store().parent/'environment-lock'
+            folder.mkdir(parents=True, exist_ok=True)
+            with ExitStack() as held:
+                try:
+                    held.enter_context(decision_lock(folder))
+                except ValueError:
+                    raise ValueError(f'another writer is saving {store()}; nothing was saved, try again') from None
+                store().unlink(missing_ok=True)
         value = read()
         if 'error' in value:
             raise ValueError(value['error'] + ' (tare setup --reset starts again)')
@@ -1508,28 +1561,51 @@ def main(argv=None):
         for role in shown:
             if role not in PROFILE_ROLES:
                 raise ValueError(f'Unknown role {role!r}: use ' + ', '.join(PROFILE_ROLES) + '.')
+        interactive_dialog = False
         if not changes and not args.reset and not args.json and not shown and not edits and not args.local_models:
             print(show(value, detect()))
             try:
                 if not sys.stdin.isatty():
                     raise EOFError
                 print()
-                value, changes = dialog(value), True
+                value, changes, interactive_dialog = dialog(value), True, True
             except EOFError:  # Windows reports NUL as a terminal: an empty read is no terminal either
                 print('\nNo terminal to ask in: pass --use, --no-use, --local-gateway or --credential.', file=sys.stderr)
                 return 2
         before = copy.deepcopy(value)
-        for spec in args.use:
-            value = choose(value, spec, True)
-        for spec in args.no_use:
-            value = choose(value, spec, False)
-        for spec in args.undecide:
-            value = choose(value, spec, None)
-        for url in args.local_gateway:
-            value = add_gateway(value, url)
+        # Perform network/stdin operations before acquiring the short-timeout cross-process file lock.
+        probed_gateways = []
+        probed_local_use = False
+        if args.local_gateway or args.refresh:
+            draft = copy.deepcopy(value)
+            before_origins = {origin(g['origin']) for g in (draft.get('local_models') or {}).get('gateways') or []}
+            for url in args.local_gateway:
+                draft = add_gateway(draft, url)
+                probed_local_use = True
+            if args.refresh:
+                for gateway in list((draft.get('local_models') or {}).get('gateways') or []):
+                    draft = add_gateway(draft, gateway['origin'])
+                    probed_local_use = True
+            if args.local_gateway or before_origins:
+                probed_gateways = copy.deepcopy((draft.get('local_models') or {}).get('gateways') or [])
+        credential_spec = None
+        if args.credential:
+            draft = store_credential(copy.deepcopy(value), args.credential, sys.stdin)
+            from .provider_quota import ADMIN_REPORTS
+            if args.credential not in ({report[0] for report in ADMIN_REPORTS.values()} | {'BENCHLM_API_KEY'}):
+                from .web_search import CREDENTIALS
+                credential_spec = ('search:' + CREDENTIALS[args.credential]
+                                   if args.credential in CREDENTIALS else f'api:{args.credential}')
         if args.refresh:
-            for gateway in list((value.get('local_models') or {}).get('gateways') or []):
-                value = add_gateway(value, gateway['origin'])
+            preview = copy.deepcopy(value)
+            for spec in args.use:
+                preview = choose(preview, spec, True)
+            for spec in args.no_use:
+                preview = choose(preview, spec, False)
+            for spec in args.undecide:
+                preview = choose(preview, spec, None)
+            if credential_spec:
+                preview = choose(preview, credential_spec, True)
             from datetime import datetime, timezone
             from .provider_prices import reading, refresh_reading
 
@@ -1539,39 +1615,65 @@ def main(argv=None):
                     f"the reading of {datetime.fromtimestamp(last['read_at'], timezone.utc).date()} stays."
                     if last else 'there is none yet.'), file=sys.stderr)
             try:  # the models.dev reference prices, if not read today; no model call, no key sent
-                refresh_reading(setup=value, failed=unread)  # with this command's --use / --no-use, not the saved ones
+                refresh_reading(setup=preview, failed=unread)  # with this command's --use / --no-use, not the saved ones
             except Exception as exc:
                 unread(f'{type(exc).__name__}: {str(exc)[:200]}')
             try:  # the benchmark signals behind each route's class, if not read today; no model call
                 from .model_signals import refresh_reading as refresh_signals
-                refresh_signals(setup=value)
+                refresh_signals(setup=preview)
             except Exception:  # optional: the last good reading stays, or none (each class is its line's own)
                 pass
-        if args.credential:
-            value = store_credential(value, args.credential, sys.stdin)
-        if args.old_models:
-            value = old_models(value, args.old_models == 'on')
-        if args.console_credit:
-            value = {k: v for k, v in value.items() if k != 'console_credit'}
-            if args.console_credit == 'on':  # off is the default: no entry at all
-                value['console_credit'] = {'use': True}
-        for key, text in (('price_kwh', args.energy_price), ('watts', args.local_watts)):
-            if text:
-                value = set_local_energy(value, key, text)
-        if args.meta_contributor:
-            value['model_data_use'] = {**(value.get('model_data_use') or {}),
-                                     'meta_contributor': args.meta_contributor == 'on'}
         if args.replace_older:
             moved = replace_older(replacements(value))
             print(f'Moved {len(moved)} route(s) to newer models.', file=sys.stderr)
-        if args.keep_older:
-            value = keep_older(value, replacements(value))
-        def auto(value):
+        def auto(cur):
             for spec in args.auto:
-                value = set_auto(value, spec)
-            return reset_auto(value, args.auto_reset) if args.auto_reset is not None else value
+                cur = set_auto(cur, spec)
+            return reset_auto(cur, args.auto_reset) if args.auto_reset is not None else cur
+        def apply_cli_edits(cur):
+            if interactive_dialog:
+                # Preserve any concurrent routing_profile saved while the interactive dialog ran.
+                live_profile = cur.get('routing_profile')
+                cur = copy.deepcopy(value)
+                if live_profile is not None and 'routing_profile' not in value:
+                    cur['routing_profile'] = live_profile
+            if probed_gateways:
+                lm = copy.deepcopy(cur.get('local_models') or {})
+                saved_gws = list(lm.get('gateways') or [])
+                for asked in probed_gateways:
+                    asked_origin = origin(asked['origin'])
+                    kept = keep_choice(copy.deepcopy(asked),
+                                       next((g for g in saved_gws if origin(g['origin']) == asked_origin), None))
+                    saved_gws = [g for g in saved_gws if origin(g['origin']) != asked_origin] + [kept]
+                lm['gateways'] = saved_gws
+                if probed_local_use:
+                    lm['use'] = True
+                cur = {**cur, 'local_models': lm}
+            for spec in args.use:
+                cur = choose(cur, spec, True)
+            for spec in args.no_use:
+                cur = choose(cur, spec, False)
+            for spec in args.undecide:
+                cur = choose(cur, spec, None)
+            if credential_spec:
+                cur = choose(cur, credential_spec, True)
+            if args.old_models:
+                cur = old_models(cur, args.old_models == 'on')
+            if args.console_credit:
+                cur = {k: v for k, v in cur.items() if k != 'console_credit'}
+                if args.console_credit == 'on':  # off is the default: no entry at all
+                    cur['console_credit'] = {'use': True}
+            for key, text in (('price_kwh', args.energy_price), ('watts', args.local_watts)):
+                if text:
+                    cur = set_local_energy(cur, key, text)
+            if args.meta_contributor:
+                cur = {**cur, 'model_data_use': {**(cur.get('model_data_use') or {}),
+                                                 'meta_contributor': args.meta_contributor == 'on'}}
+            if args.keep_older:
+                cur = keep_older(cur, replacements(cur))
+            return auto(cur)
         if changes:
-            value, added, retired = apply(auto(value))
+            value, added, retired = apply_update(apply_cli_edits)
             if added or retired:
                 print(f'Generic local profiles: {len(added)} added, {len(retired)} retired.', file=sys.stderr)
             if found := new_models(before, value):
