@@ -83,6 +83,31 @@ def safe(value, limit):
     return ''.join(c for c in text if c in '\n\t' or ord(c) >= 32 and ord(c) != 127)[:limit]
 
 
+def _safe_paths(raw):
+    if not isinstance(raw, list):
+        return []
+    out, seen = [], set()
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        cleaned = safe(item, 512).replace('\\', '/')
+        while cleaned.startswith('./'):
+            cleaned = cleaned[2:]
+        if not cleaned or not cleaned.strip() or '\n' in cleaned or '\t' in cleaned:
+            continue
+        if cleaned.startswith('/') or (len(cleaned) >= 2 and cleaned[1] == ':'):
+            continue
+        parts = cleaned.split('/')
+        if any(part in {'', '.', '..', '.git'} for part in parts):
+            continue
+        if cleaned not in seen:
+            seen.add(cleaned)
+            out.append(cleaned)
+            if len(out) >= 200:
+                break
+    return out
+
+
 def activity_view(value):
     """Accept a small presentation record, never a model or raw journal event."""
     if (not isinstance(value, dict) or value.get('kind') != 'tool-activity'
@@ -127,6 +152,23 @@ def activity_view(value):
     reason = ' '.join(safe(value['reason'], 256).split()) if isinstance(value.get('reason'), str) else ''
     if value['state'] == 'refused' and reason:
         extra['reason'] = reason  # why the host refused, for the row's title
+    if 'changed_paths' in value:
+        changed = _safe_paths(value.get('changed_paths'))
+        if changed:
+            extra['changed_paths'] = changed
+            if 'deleted_paths' in value:
+                changed_set = set(changed)
+                deleted = [p for p in _safe_paths(value.get('deleted_paths')) if p in changed_set]
+                if deleted:
+                    extra['deleted_paths'] = deleted
+    if isinstance(value.get('command'), str) and value['command'].strip():
+        cmd = ' '.join(safe(value['command'], 240).split())
+        if cmd:
+            extra['command'] = cmd
+    if isinstance(value.get('handle'), str) and value['handle'].strip():
+        handle = ' '.join(safe(value['handle'], 128).split())
+        if handle:
+            extra['handle'] = handle
     return {'kind': 'tool-activity', 'id': value['id'], 'operation': value['operation'],
             'state': value['state'], 'target': safe(value.get('target', ''), 2048),
             'detail': safe(value.get('detail', ''), 8000), 'duration_ms': duration,
@@ -197,6 +239,14 @@ def readable_output(output):
                        ('exit_code', 'Exit code'), ('reason', 'Reason'), ('error_type', 'Error')]:
         if key in output:
             lines.append(f'{label}: {output[key]}')
+    changed = _safe_paths(output.get('changed_paths')) if 'changed_paths' in output else []
+    if changed:
+        shown = ', '.join(changed[:6])
+        more = len(changed) - 6
+        suffix = (f' (+{more} more)' if more > 0 else '') + (' (truncated)' if output.get('changed_paths_truncated') else '')
+        lines.append('Changed files: ' + shown + suffix)
+    elif isinstance(output.get('changed_paths_unavailable'), str) and output['changed_paths_unavailable']:
+        lines.append('Changed files: unavailable (' + safe(output['changed_paths_unavailable'], 80) + ')')
     body = output.get('text', output.get('output'))
     if isinstance(body, str):
         return '\n'.join(lines+([''] if lines else [])+[body])
@@ -250,6 +300,8 @@ class ActivityJournal:
         self.source, self.narrate = source, narrate
         self.rows, self.started = {}, {}
         self.deletions = set()
+        self.attributed_handles = set()
+        self._handles_loaded = False
         self.omitted = self.observation_failures = 0
 
     def snapshot(self):
@@ -306,7 +358,7 @@ class ActivityJournal:
             target = args.get('path', args.get('name', args.get('query', args.get('handle', ''))))
             if call['name'] in {'backlog_read', 'backlog_record'}:
                 target = args.get('work_id', args.get('record', {}).get('work_id', ''))
-            if call['name'] == 'terminal_start':
+            if call['name'] in {'terminal_start', 'command'}:
                 target = ' '.join(str(arg) for arg in args.get('argv', []))
             if call['name'] == 'explore' and isinstance(args.get('investigations'), list):
                 asked = [str(item.get('question', ''))[:80] for item in args['investigations'] if isinstance(item, dict)]
@@ -367,6 +419,36 @@ class ActivityJournal:
                 reason = output.get('reason') or output.get('error_type')
                 if isinstance(reason, str):
                     previous = {**previous, 'reason': reason}
+            if previous['operation'] in {'command', 'terminal_start', 'terminal_read', 'terminal_stop'} and isinstance(output, dict):
+                changed = _safe_paths(output.get('changed_paths'))
+                handle = output.get('handle') if isinstance(output.get('handle'), str) and output['handle'].strip() else None
+                if handle and not self._handles_loaded and self.journal is not None:
+                    self._handles_loaded = True
+                    try:
+                        for saved in self.snapshot().records:
+                            if saved.sequence >= record.sequence:
+                                break
+                            ev = saved.event()
+                            if ev.get('kind') == 'effect_returned':
+                                prev_out = json.loads(ev['result']['output_json'])
+                                if (isinstance(prev_out, dict) and isinstance(prev_out.get('handle'), str)
+                                        and _safe_paths(prev_out.get('changed_paths'))):
+                                    self.attributed_handles.add(prev_out['handle'].strip())
+                    except Exception:
+                        pass
+                already_attributed = bool(handle and handle.strip() in self.attributed_handles)
+                if changed and not already_attributed:
+                    if handle:
+                        self.attributed_handles.add(handle.strip())
+                    changed_set = set(changed)
+                    deleted = [p for p in _safe_paths(output.get('deleted_paths')) if p in changed_set]
+                    cmd_raw = output.get('command') if isinstance(output.get('command'), str) and output['command'].strip() else (
+                        previous.get('target', '') if previous['operation'] in {'command', 'terminal_start'} else '')
+                    cmd_label = ' '.join(safe(cmd_raw, 240).split())
+                    previous = {**previous, 'changed_paths': changed,
+                                **({'deleted_paths': deleted} if deleted else {}),
+                                **({'command': cmd_label} if cmd_label else {}),
+                                **({'handle': handle} if handle else {})}
             self.publish({**previous, 'state': result['status'], 'detail': detail,
                           'duration_ms': round((self.clock()-began)*1000, 3) if began is not None else None,
                           'receipt': f'{record.sequence} · {record.sha256}', 'truncated': len(detail) > 8000})
