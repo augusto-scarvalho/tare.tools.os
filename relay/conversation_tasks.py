@@ -596,9 +596,8 @@ def assess_intent(root, state, intent):
     from .turn_engine import judges
     texts = [r.event()['text'] for r in NativeJournal(Path(root)/'journal.jsonl').snapshot().records
              if r.event()['kind'] == 'user_message'] if (Path(root)/'journal.jsonl').exists() else []
-    initial = state.get('instruction', '')
-    from .console_entry import ASSISTANT_CONTEXT
-    if initial.startswith(ASSISTANT_CONTEXT): initial = initial[len(ASSISTANT_CONTEXT):]
+    from .console_entry import strip_assistant_context
+    initial = strip_assistant_context(state.get('instruction', ''))
     # Preserve the human request rather than judging a suffix of mixed history.
     # Host consent annotations are context, never another user request.
     task = current(load(root))

@@ -89,6 +89,13 @@ def make(value, role, pattern, want, cells, sources, grants=frozenset(), *, reso
                for _, routes in cells for r, _ in routes):
             value = env.set_auto(value, f'{role}:{pattern}=off')
             parsed_profile = None
+    elif want == 'on' and isinstance(rule, tuple) and rule != (None, None, None, '*'):
+        # When a broader "off" (such as *@*) turns this whole scope off, store one broad "on" for the scope so new
+        # model lines arriving on it later also read on, rather than one entry per current line.
+        if (any(r.get('id') not in grants for _, routes in cells for r, _ in routes)
+                and reads(value, role, {}, rule, parsed=current_parsed()) == 'off'):
+            value = env.set_auto(value, f'{role}:{pattern}=on')
+            parsed_profile = None
     for name, routes in cells:
         if '@' in name and reads(value, role, {}, rule_fn(name), parsed=current_parsed()) != want:
             value = env.set_auto(value, f'{role}:{name}={want}')
@@ -225,7 +232,7 @@ class RouteMatrix(Vertical):
     RouteMatrix .matrix-note { height: auto; color: $text-muted; }
     RouteMatrix #matrix-legend { max-height: 2; overflow-y: auto; }
     RouteMatrix #matrix-extra-label { max-height: 3; overflow-y: auto; }
-    RouteMatrix OptionList { height: auto; max-height: 3; }
+    RouteMatrix #matrix-extra { height: auto; max-height: 3; }
     RouteMatrix #matrix-status { height: 3; overflow-y: auto; }
     RouteMatrix #matrix-bulk { width: 1fr; min-width: 12; }
     RouteMatrix #matrix-reload { display: none; }
@@ -233,7 +240,7 @@ class RouteMatrix(Vertical):
     RouteMatrix.narrow #matrix-search { width: 18; }
     RouteMatrix.narrow #matrix-legend { max-height: 2; }
     RouteMatrix.narrow #matrix-extra-label { max-height: 2; }
-    RouteMatrix.narrow OptionList { max-height: 3; border: none; padding: 0; }
+    RouteMatrix.narrow #matrix-extra { max-height: 3; border: none; padding: 0; }
     RouteMatrix.narrow #matrix-status { height: 2; }
     RouteMatrix.narrow .panel-actions { margin: 0; }
     '''
@@ -480,7 +487,7 @@ class RouteMatrix(Vertical):
         label = self.query_one('#matrix-extra-label', Static)
         label.update('\n'.join(lines))
         label.display = bool(lines)
-        extra = self.query_one(OptionList)
+        extra = self.query_one('#matrix-extra', OptionList)
         extra.clear_options()
         extra.add_options([Text(f'{side:<3}  {text}' if self._rule(text) else
                                 f'{side:<3}  {text!r} (cannot be read; ignored)') for side, text in self.extra])

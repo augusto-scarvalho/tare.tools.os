@@ -121,7 +121,8 @@ def configured(value, settings=None):
 
 
 def route_command(args):
-    from .environment import apply, read
+    import copy
+    from .environment import apply_update, read
     from .native_catalog import LOCAL, bundled, select
     value = bundled(args.name) if args.reset and args.name in LOCAL else select(args.name)
     if not is_route(value):
@@ -133,6 +134,7 @@ def route_command(args):
     if changed:
         routes = dict(settings.get('openrouter_routes') or {})
         model = value['native_profile']['model']
+        new_route = None
         if args.reset:
             if args.provider or args.quantization or args.allow_fallbacks:
                 raise ValueError('Use --reset alone to restore the shipped route.')
@@ -142,13 +144,23 @@ def route_command(args):
                 raise ValueError('Name the endpoint with --provider; repeat it for an explicit fallback list.')
             parameters = json.loads(value['native_profile'].get('parameters_json') or '{}')
             required = ('tools', 'tool_choice', 'reasoning_effort' if parameters.get('reasoning', {}).get('effort') else 'reasoning')
-            routes[model] = inspect_route(model, validate_route({'providers': args.provider, 'quantizations': args.quantization,
-                                                                'allow_fallbacks': args.allow_fallbacks}), required)
-        settings['openrouter_routes'] = routes
+            new_route = inspect_route(model, validate_route({'providers': args.provider, 'quantizations': args.quantization,
+                                                             'allow_fallbacks': args.allow_fallbacks}), required)
+            routes[model] = new_route
+        preview = {**settings, 'openrouter_routes': routes}
         from .native_generation import deployment_profile
-        candidate = configured(value, settings)
+        candidate = configured(value, preview)
         deployment_profile(candidate, candidate['native_profile']['model'])
-        apply(settings)
+        def merge(current):
+            merged = copy.deepcopy(current)
+            live_routes = dict(merged.get('openrouter_routes') or {})
+            if args.reset:
+                live_routes.pop(model, None)
+            else:
+                live_routes[model] = copy.deepcopy(new_route)
+            merged['openrouter_routes'] = live_routes
+            return merged
+        apply_update(merge)
         value = select(args.name)
     return {'deployment': args.name, **details(value), 'scope': 'New selections only; saved sessions retain their route.',
             'availability': 'UNVERIFIED; settings were not sent to a model.', 'inference_calls': 0}
