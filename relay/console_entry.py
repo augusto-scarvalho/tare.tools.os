@@ -17,14 +17,16 @@ from .native_limits import resolve
 
 
 FLOWS = {'session', 'explore', 'plan', 'research', 'clarify'}
+ASSISTANT_CONTEXT_HEADER = 'You are the assistant in the tare.tools terminal UI (TUI).'
+ASSISTANT_CONTEXT_MARKER = '\n\nOperator message:\n'
 ASSISTANT_CONTEXT = (
-    'You are the assistant in the tare.tools terminal UI (TUI). The selected folder is the operator\'s '
+    ASSISTANT_CONTEXT_HEADER + ' The selected folder is the operator\'s '
     'workspace; it may contain ordinary files and several projects and need not be a Git repository. '
     'Respond to the operator directly and use your admitted file tools when the request needs them. '
     'Do not require a Work ID, a graph or a flow to help with ordinary tasks. Respect scoped project '
     'instructions before changing files. Graphs and flows are optional helpers, not prerequisites. '
     'Ordinary chat coordinates separate planning and execution through its admitted tools; '
-    'a read-only coordinator can start work and the host asks inline for worker permissions when needed. '
+    'a read-only coordinator can start work and Tare asks inline for implementer permission when needed. '
     'Use product_help for the installed Tare contract; project file tools inspect the selected project. '
     'The UI sends ordinary messages to this persistent native session. Enter sends; Shift+Enter or Ctrl+J inserts '
     'a newline. Typing / opens completion; arrows choose, Tab/Enter complete, Esc closes it. '
@@ -35,7 +37,26 @@ ASSISTANT_CONTEXT = (
     'folder and starts a separate conversation; saved conversations remain available for their folder. '
     'New conversation starts fresh. F2 shows workspace settings on small terminals. '
     'Describe only capabilities actually admitted to this session; do not claim unrestricted shell '
-    'or network access. Answer in the operator\'s language.\n\nOperator message:\n')
+    'or network access. Answer in the operator\'s language.' + ASSISTANT_CONTEXT_MARKER)
+
+
+def has_assistant_context(text):
+    """True when `text` starts with the current or an older TUI assistant prefix."""
+    return isinstance(text, str) and (
+        text.startswith(ASSISTANT_CONTEXT)
+        or (text.startswith(ASSISTANT_CONTEXT_HEADER) and ASSISTANT_CONTEXT_MARKER in text)
+    )
+
+
+def strip_assistant_context(text):
+    """Remove the current or an older TUI assistant prefix, preserving the operator text."""
+    if not isinstance(text, str):
+        return ''
+    if text.startswith(ASSISTANT_CONTEXT):
+        return text[len(ASSISTANT_CONTEXT):]
+    if text.startswith(ASSISTANT_CONTEXT_HEADER) and ASSISTANT_CONTEXT_MARKER in text:
+        return text.split(ASSISTANT_CONTEXT_MARKER, 1)[1]
+    return text
 # (command, argument hint, description): shared by help and console completion.
 COMMANDS = (('/new', '', 'Save this conversation and start a new one'),
             ('/recheck', '', 'Retry saved candidate checks and independent audit; keep the implementation'),

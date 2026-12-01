@@ -609,12 +609,10 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                     skill_project = None
                 selected_ids = list(config.get('managed_skills') or ())
                 if config.get('auto_skills'):
-                    from .console_entry import ASSISTANT_CONTEXT
+                    from .console_entry import strip_assistant_context
                     from .skill_selector import select_skills
                     sel_role = None if state.get('conversation_role') == 'coordinator' else effective_role
-                    sel_query = instruction if isinstance(instruction, str) else ''
-                    if sel_query.startswith(ASSISTANT_CONTEXT):
-                        sel_query = sel_query[len(ASSISTANT_CONTEXT):]
+                    sel_query = strip_assistant_context(instruction if isinstance(instruction, str) else '')
                     receipt = select_skills(
                         sel_query,
                         project=skill_project,
@@ -655,8 +653,8 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
             if resume and not state.get('conversation'):
                 # Upgrade only saved TUI conversations, preserving their system/profile
                 # identity and original journal. Work sessions keep explicit delivery.
-                from .console_entry import ASSISTANT_CONTEXT
-                if not state['instruction'].startswith(ASSISTANT_CONTEXT):
+                from .console_entry import has_assistant_context
+                if not has_assistant_context(state['instruction']):
                     raise ValueError('Only a saved TUI conversation can adopt conversation mode.')
             state['conversation'] = True
         if any(root.resolve().is_relative_to(Path(p)) for p in config['repositories'].values()):
@@ -1155,7 +1153,7 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                                     'do not silently retry a guessed path.'},
                 **({'execution': {'coordinator': 'read_and_delegate',
                     'delivery': ['demand', 'delegate_plan', 'implement'],
-                    'worker_permission': 'The host asks inline at execution; coordinator write scopes do not block planning.',
+                    'worker_permission': 'Tare asks inline for implementer permission at execution; coordinator write scopes do not block planning.',
                     'product_contract': 'Use product_help for Tare features, permissions and backlog setup; file tools inspect the project.'}}
                    if state.get('coordinator_execution_facts') else {'writable': config['writable']}),
                 'verifiers': config['verifiers'],
