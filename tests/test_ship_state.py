@@ -704,3 +704,101 @@ def test_cross_repo_adopt_without_wait_and_revive_keep_target_repo_and_never_tou
     assert subprocess.check_output(['git', '-C', str(local_repo), 'rev-parse', 'HEAD'], text=True).strip() == head_before
     assert subprocess.check_output(['git', '-C', str(local_repo), 'status', '--porcelain'], text=True) == status_before
     assert len(gh_seen) >= 4
+
+
+def test_after_merge_cancelled_and_query_error_stay_inconclusive_without_clearing_or_reverting(tmp_path, monkeypatch):
+    """Regression (#340): only confirmed success clears pending after-merge alerts/revert proposals;
+    cancelled workflows and query failures stay inconclusive without firing reverts or becoming no_runs."""
+    repo, _ = _init_git_repo(tmp_path, branch='feat/after-merge-safety')
+    subprocess.run(['git', '-C', str(repo), 'remote', 'set-url', 'origin', 'https://github.com/me/demo.git'], check=True)
+    tare_dir = repo / '.tare'
+    tare_dir.mkdir()
+    (tare_dir / 'ship.toml').write_text('[after_merge]\nwatch = ["release.yml"]\n', encoding='utf-8')
+
+    merge_sha = 'cafebabe1234567890abcdef1234567890abcdef'
+    existing_proposal = ship_state.build_revert_proposal(
+        repo='me/demo', base='main', number=44, merge_commit=merge_sha,
+        failed_runs=[{'databaseId': 810, 'attempt': 1, 'workflowName': 'Release Pipeline', 'conclusion': 'failure', 'url': 'https://gh/810'}],
+        receipts=['810-1.json'], merge_method='MERGE',
+    )
+    ship_state.record_ship('me/demo#44', {
+        'repo': 'me/demo', 'number': 44, 'branch': 'feat/after-merge-safety', 'base': 'main',
+        'state': 'MERGED', 'merge_commit': merge_sha, 'revert_proposal': existing_proposal,
+        'after_merge': {'merge_commit': merge_sha, 'base': 'main', 'status': 'red', 'runs': [], 'deployed': False},
+    })
+    ci_watch.pr_alert(
+        'me/demo', 44,
+        {'headRefName': 'main', 'url': 'https://github.com/me/demo/pull/44', 'title': 'Release PR'},
+        'after-merge red on main (revert proposal needs approval)',
+        ['Release Pipeline: failure'], None,
+        kind=ship_state.after_merge_alert_kind(44), workflow='after-merge',
+    )
+    alert_key = 'me/demo|after-merge#44|main'
+    assert alert_key in dict(ci_watch.alert_entries())
+
+    mode = {'run_list': 'cancelled'}
+
+    def fake_gh(args, cwd):
+        if args[:2] == ['workflow', 'list']:
+            return json.dumps([
+                {'id': 11, 'name': 'CI', 'path': '.github/workflows/ci.yml'},
+                {'id': 22, 'name': 'Release Pipeline', 'path': '.github/workflows/release.yml'},
+            ])
+        if args[:2] == ['run', 'list']:
+            if mode['run_list'] == 'cancelled':
+                return json.dumps([
+                    {'databaseId': 811, 'attempt': 1, 'status': 'completed', 'conclusion': 'success',
+                     'workflowName': 'CI', 'workflowDatabaseId': 11, 'url': 'https://gh/811'},
+                    {'databaseId': 812, 'attempt': 1, 'status': 'completed', 'conclusion': 'cancelled',
+                     'workflowName': 'Release Pipeline', 'workflowDatabaseId': 22, 'url': 'https://gh/812'},
+                ])
+            if mode['run_list'] == 'query_error':
+                raise subprocess.CalledProcessError(1, ['gh', 'run', 'list'], stderr='HTTP 502 Bad Gateway')
+            if mode['run_list'] == 'success':
+                return json.dumps([
+                    {'databaseId': 811, 'attempt': 1, 'status': 'completed', 'conclusion': 'success',
+                     'workflowName': 'CI', 'workflowDatabaseId': 11, 'url': 'https://gh/811'},
+                    {'databaseId': 812, 'attempt': 2, 'status': 'completed', 'conclusion': 'success',
+                     'workflowName': 'Release Pipeline', 'workflowDatabaseId': 22, 'url': 'https://gh/812'},
+                ])
+        raise AssertionError(f'Unexpected gh call: {args}')
+
+    monkeypatch.setattr(ci_watch, 'gh', fake_gh)
+
+    # 1a. Cancelled declared workflow stays inconclusive and preserves pending alert + revert proposal.
+    rec_cancelled = ship_state.watch_after_merge(repo, 'me/demo', 44, merge_sha, base='main', sleep=lambda _: None)
+    assert rec_cancelled['after_merge']['status'] == 'inconclusive'
+    assert rec_cancelled['revert_proposal'] == existing_proposal
+    assert alert_key in dict(ci_watch.alert_entries())
+
+    # 1b. Cancelled declared workflow with no prior alert stays inconclusive without firing a revert proposal.
+    rec_fresh_cancelled = ship_state.watch_after_merge(repo, 'me/demo', 45, merge_sha, base='main', sleep=lambda _: None)
+    assert rec_fresh_cancelled['after_merge']['status'] == 'inconclusive'
+    assert rec_fresh_cancelled['revert_proposal'] is None
+    assert 'me/demo|after-merge#45|main' not in dict(ci_watch.alert_entries())
+
+    # 2. Query failure with no declared workflows stays inconclusive (NOT no_runs), never fires or clears reverts.
+    mode['run_list'] = 'query_error'
+    rec_query_err_fresh = ship_state.watch_after_merge(
+        repo, 'me/demo', 46, merge_sha, base='main', watch_workflows=[],
+        every=1, limit=2, grace_rounds=1, sleep=lambda _: None,
+    )
+    assert rec_query_err_fresh['after_merge']['status'] == 'inconclusive'
+    assert 'HTTP 502 Bad Gateway' in rec_query_err_fresh['after_merge']['query_error']
+    assert rec_query_err_fresh['revert_proposal'] is None
+    assert 'me/demo|after-merge#46|main' not in dict(ci_watch.alert_entries())
+
+    rec_query_err_pending = ship_state.watch_after_merge(
+        repo, 'me/demo', 44, merge_sha, base='main', watch_workflows=[],
+        every=1, limit=2, grace_rounds=1, sleep=lambda _: None,
+    )
+    assert rec_query_err_pending['after_merge']['status'] == 'inconclusive'
+    assert rec_query_err_pending['revert_proposal'] == existing_proposal
+    assert alert_key in dict(ci_watch.alert_entries())
+
+    # 3. Control: confirmed success marks green and clears the pending alert + revert proposal.
+    mode['run_list'] = 'success'
+    rec_green = ship_state.watch_after_merge(repo, 'me/demo', 44, merge_sha, base='main', sleep=lambda _: None)
+    assert rec_green['after_merge']['status'] == 'green'
+    assert rec_green['revert_proposal'] is None
+    assert alert_key not in dict(ci_watch.alert_entries())

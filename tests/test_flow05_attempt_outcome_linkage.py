@@ -108,10 +108,15 @@ def test_work_run_call_rows_carry_direct_attempt_outcome_and_settlement_fields(t
     assert row["work_settlement_confirmed"] is True
 
 
+def _single_state(session_id, invocation_id):
+    return {"session_id": session_id, "invocations": [{"id": invocation_id}]}
+
+
 def test_native_session_and_delegated_unit_link_attempt_to_result_without_leaking_text(tmp_path):
     unit_dir = tmp_path / "conv-1" / "units" / "unit-abc"
     sess_dir = unit_dir / "session-1"
     save(sess_dir / "usage.json", {**usage(native_call("s-unit/model/1")), "session_id": "s-unit"})
+    save(sess_dir / "native-agent.json", _single_state("s-unit", "inv-uuid-1"))
     save(sess_dir / "outcome.json", _outcome(session_id="s-unit", invocation_id="inv-uuid-1"))
     save(
         unit_dir / "receipt.json",
@@ -192,8 +197,10 @@ def test_malformed_mismatched_and_contradictory_session_outcomes_fail_safely_wit
     d3a = tmp_path / "dup_a"
     d3b = tmp_path / "dup_b"
     save(d3a / "usage.json", {**usage(native_call("s3/model/1")), "session_id": "s3"})
+    save(d3a / "native-agent.json", _single_state("s3", "inv-3"))
     save(d3a / "outcome.json", _outcome(session_id="s3", invocation_id="inv-3", status="PROPOSED"))
     save(d3b / "usage.json", {**usage(native_call("s3/model/1")), "session_id": "s3"})
+    save(d3b / "native-agent.json", _single_state("s3", "inv-3"))
     save(d3b / "outcome.json", _outcome(session_id="s3", invocation_id="inv-3", status="BLOCKED"))
 
     report = collect([tmp_path])
@@ -263,15 +270,42 @@ def test_resumed_multi_invocation_session_attributes_only_latest_invocation_call
     assert by_call["s-res/model/2"]["session_attempt_link"] == "recorded"
     assert by_call["s-res/model/2"]["attempt_id"] == "s-res:inv-2"
     attempt, = report["session_attempts"]
+    assert attempt["inference_link"] == "recorded"
     assert attempt["invocation_call_ids"] == ["s-res/model/2"]
     assert attempt["inference_usage"]["calls"] == 1
     assert attempt["inference_usage"]["estimated_cost_usd"] == "0.25"
+    assert report["summary"]["calls"] == 2
+    assert report["summary"]["estimated_cost_usd"] == "0.50"
+
+    # Regression (#361): removing native-agent.json removes proof of invocation boundaries;
+    # preserve session totals while leaving per-attempt attribution unknown (never charge old calls to inv-2).
+    (sess_dir / "native-agent.json").unlink()
+    report_missing = collect([tmp_path])
+    assert report_missing["summary"]["calls"] == 2
+    assert report_missing["summary"]["estimated_cost_usd"] == "0.50"
+    by_call_missing = {r["call_id"]: r for r in report_missing["rows"]}
+    assert "session_attempt_link" not in by_call_missing["s-res/model/1"]
+    assert "session_attempt_link" not in by_call_missing["s-res/model/2"]
+    attempt_missing, = report_missing["session_attempts"]
+    assert attempt_missing["inference_link"] == "unknown"
+    assert attempt_missing["invocation_call_ids"] is None
+    assert attempt_missing["inference_usage"] == {
+        "calls": None,
+        "input_tokens": None,
+        "output_tokens": None,
+        "reported_cost_usd": None,
+        "estimated_cost_usd": None,
+        "unknown_cost_calls": None,
+    }
+    assert report_missing["attempt_summary"]["linked_calls"] == 0
+    assert {"source": "native-agent.json", "reason": "invocation_state_missing"} in report_missing["warnings"]
 
 
 def test_rejected_unit_result_verdict_overrides_rung_verified(tmp_path):
     unit_dir = tmp_path / "conv-2" / "units" / "unit-rej"
     sess_dir = unit_dir / "session-1"
     save(sess_dir / "usage.json", {**usage(native_call("s-rej/model/1")), "session_id": "s-rej"})
+    save(sess_dir / "native-agent.json", _single_state("s-rej", "inv-rej"))
     save(sess_dir / "outcome.json", _outcome(session_id="s-rej", invocation_id="inv-rej"))
     save(
         unit_dir / "receipt.json",

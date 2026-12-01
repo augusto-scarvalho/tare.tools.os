@@ -222,6 +222,7 @@ def _scan_unit_audit_friction(custody: Path) -> tuple[dict[str, int], list[str]]
     stats = {
         'units_executed': 0,
         'stalled_revisions': 0,
+        'repeated_revisions': 0,
         'repeated_halts': 0,
         'inconclusive_zero_findings': 0,
     }
@@ -283,7 +284,7 @@ def _scan_unit_audit_friction(custody: Path) -> tuple[dict[str, int], list[str]]
         prev_claims: set[str] | None = None
         prev_count: int | None = None
         stall_streak = 0
-        for run in runs:
+        for idx, run in enumerate(runs):
             audit = run.get('audit') if isinstance(run.get('audit'), dict) else None
             is_revise = (
                 (run.get('verdict') == 'NOT_REVIEWED' and run.get('reason') == AUDIT_REFUSED)
@@ -309,7 +310,9 @@ def _scan_unit_audit_friction(custody: Path) -> tuple[dict[str, int], list[str]]
                 or (prev_claims is not None and bool(prev_claims & claims))
             )
             if repeated and not strict_progress:
-                stats['repeated_halts'] += 1
+                stats['repeated_revisions'] += 1
+                if idx == len(runs) - 1:
+                    stats['repeated_halts'] += 1
             prev_claims = claims
             prev_count = fcount
 
@@ -610,19 +613,22 @@ def scan_session(
     unit_stats, unit_warnings = _scan_unit_audit_friction(custody)
     warnings.extend(unit_warnings)
     stalled = unit_stats['stalled_revisions']
+    repeated_rev = unit_stats['repeated_revisions']
     halts = unit_stats['repeated_halts']
     inconc_zero = unit_stats['inconclusive_zero_findings']
-    if stalled > 0 or halts > 0 or inconc_zero > 0:
+    if stalled > 0 or repeated_rev > 0 or halts > 0 or inconc_zero > 0:
         findings.append(_finding(
             'STALLED_AUDIT_REVISIONS',
             category='failure_pattern',
             severity='medium',
             message=(
                 f'Audit convergence friction: stalled_revisions={stalled}, '
-                f'repeated_halts={halts}, inconclusive_zero_findings={inconc_zero}.'
+                f'repeated_revisions={repeated_rev}, repeated_halts={halts}, '
+                f'inconclusive_zero_findings={inconc_zero}.'
             ),
             evidence={
                 'stalled_revisions': stalled,
+                'repeated_revisions': repeated_rev,
                 'repeated_halts': halts,
                 'inconclusive_zero_findings': inconc_zero,
             },

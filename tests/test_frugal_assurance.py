@@ -274,3 +274,88 @@ def test_frugal_assurance_counts_untruncated_multi_run_receipt_progress(tmp_path
     assert summary['units_executed'] == 5
     assert summary['units_applied'] == 1
     assert summary['finite_closure_ok'] is True
+
+
+def test_frugal_assurance_separates_repeated_revisions_from_effective_halts(tmp_path):
+    """Regression (#345): an escalated unit that applies on attempt 3 counts repeated_revisions=1, repeated_halts=0,
+    while a genuinely blocked unit (control) counts repeated_revisions=1, repeated_halts=1."""
+    sessions_root = tmp_path / 'agent-sessions'
+
+    # 1. Escalated-and-applied case: two repeated REVISE runs on cheap, guard permits escalation, 3rd run applies.
+    s_esc = sessions_root / 'sess-escalated'
+    s_esc.mkdir(parents=True)
+    unit_esc = {'key': 'u-esc-apply', 'target_paths': ['app.py'], 'needs': 'cheap'}
+    r1 = {**_revise(['missing edge guard'], route='cheap-r'), 'effective_needs': 'cheap'}
+    r2 = {**_revise(['missing edge guard'], route='cheap-r', repeated_flags=[True]), 'effective_needs': 'cheap'}
+    work_units.record(s_esc, unit_esc, r1)
+    work_units.record(s_esc, unit_esc, r2)
+    hint_esc = work_units.audit_escalation_hint(s_esc, unit_esc)
+    assert hint_esc is not None and hint_esc['can_upgrade_class'] is True and hint_esc['to_needs'] == 'middling'
+    work_units.check_failures(s_esc, unit_esc, conversation=True, allow_escalation=True)
+    work_units.record(s_esc, unit_esc, {'verdict': 'VERIFIED', 'applied': True, 'route': 'mid-r', 'effective_needs': 'middling'})
+
+    for idx, payload in enumerate((
+        {
+            'unit': {'key': 'u-esc-apply'}, 'started': 1000,
+            'rungs': [{'route': 'cheap-r', 'audit': {'verdict': 'REVISE', 'findings': [{'claim': 'missing edge guard'}]}}],
+            'result': {'applied': False, 'verdict': 'NOT_REVIEWED', 'reason': work_units.AUDIT_REFUSED},
+        },
+        {
+            'unit': {'key': 'u-esc-apply'}, 'started': 1010,
+            'rungs': [{'route': 'cheap-r', 'audit': {'verdict': 'REVISE', 'findings': [{'claim': 'missing edge guard', 'repeated': True}]}}],
+            'result': {'applied': False, 'verdict': 'NOT_REVIEWED', 'reason': work_units.AUDIT_REFUSED},
+        },
+        {
+            'unit': {'key': 'u-esc-apply'}, 'started': 1020,
+            'audit_escalated': {'from_needs': 'cheap', 'to_needs': 'middling', 'stalled_revisions': 2, 'skipped_routes': ['cheap-r']},
+            'rungs': [{'route': 'mid-r', 'audit': {'verdict': 'ACCEPT', 'findings': []}}],
+            'result': {'applied': True, 'verdict': 'VERIFIED'},
+        },
+    ), start=1):
+        d = s_esc / 'units' / f'u-esc-{idx:02d}'
+        d.mkdir(parents=True)
+        (d / 'receipt.json').write_text(json.dumps(payload), encoding='utf-8')
+
+    esc_summary = frugal_assurance.summarize_custody(s_esc)
+    assert esc_summary['repeated_revisions'] == 1
+    assert esc_summary['repeated_halts'] == 0
+    assert esc_summary['escalations_triggered'] == 1
+    assert esc_summary['units_applied'] == 1
+
+    # 2. Control (real block): two repeated REVISE runs at frontier -> cannot upgrade -> guard raises GuardRefusal.
+    s_halt = sessions_root / 'sess-halted'
+    s_halt.mkdir(parents=True)
+    unit_halt = {'key': 'u-real-halt', 'target_paths': ['core.py'], 'needs': 'frontier'}
+    work_units.record(s_halt, unit_halt, {**_revise(['unfixed invariant'], route='front-r'), 'effective_needs': 'frontier'})
+    work_units.record(s_halt, unit_halt, {**_revise(['unfixed invariant'], route='front-r', repeated_flags=[True]), 'effective_needs': 'frontier'})
+    hint_halt = work_units.audit_escalation_hint(s_halt, unit_halt)
+    assert hint_halt is not None and hint_halt['can_upgrade_class'] is False
+    with pytest.raises(work_units.GuardRefusal, match='same defect again'):
+        work_units.check_failures(s_halt, unit_halt, conversation=True, allow_escalation=False)
+
+    for idx, payload in enumerate((
+        {
+            'unit': {'key': 'u-real-halt'}, 'started': 2000,
+            'rungs': [{'route': 'front-r', 'audit': {'verdict': 'REVISE', 'findings': [{'claim': 'unfixed invariant'}]}}],
+            'result': {'applied': False, 'verdict': 'NOT_REVIEWED', 'reason': work_units.AUDIT_REFUSED},
+        },
+        {
+            'unit': {'key': 'u-real-halt'}, 'started': 2010,
+            'rungs': [{'route': 'front-r', 'audit': {'verdict': 'REVISE', 'findings': [{'claim': 'unfixed invariant', 'repeated': True}]}}],
+            'result': {'applied': False, 'verdict': 'NOT_REVIEWED', 'reason': work_units.AUDIT_REFUSED},
+        },
+    ), start=1):
+        d = s_halt / 'units' / f'u-halt-{idx:02d}'
+        d.mkdir(parents=True)
+        (d / 'receipt.json').write_text(json.dumps(payload), encoding='utf-8')
+
+    halt_summary = frugal_assurance.summarize_custody(s_halt)
+    assert halt_summary['repeated_revisions'] == 1
+    assert halt_summary['repeated_halts'] == 1
+    assert halt_summary['units_applied'] == 0
+
+    agg = frugal_assurance.summarize_storage(tmp_path)
+    assert agg['sessions_examined'] == 2
+    assert agg['repeated_revisions'] == 2
+    assert agg['repeated_halts'] == 1
+    assert agg['units_applied'] == 1

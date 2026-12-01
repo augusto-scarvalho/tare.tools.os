@@ -97,6 +97,7 @@ def _unit_audit_and_closure_stats(custody: Path):
 
     progressed = 0
     stalled = 0
+    repeated_revisions = 0
     repeated_halts = 0
     max_refusals = 0
 
@@ -105,7 +106,7 @@ def _unit_audit_and_closure_stats(custody: Path):
         prev_count: int | None = None
         streak = 0
         stall_streak = 0
-        for run in runs:
+        for idx, run in enumerate(runs):
             audit = run.get('audit') if isinstance(run.get('audit'), dict) else None
             is_revise = (
                 (run.get('verdict') == 'NOT_REVIEWED' and run.get('reason') == AUDIT_REFUSED)
@@ -139,7 +140,10 @@ def _unit_audit_and_closure_stats(custody: Path):
                 or (prev_claims is not None and bool(prev_claims & claims))
             )
             if repeated and not strict_progress:
-                repeated_halts += 1
+                repeated_revisions += 1
+                # Count an effective halt only when the unit stopped here without escalating/continuing.
+                if idx == len(runs) - 1:
+                    repeated_halts += 1
             prev_claims = claims
             prev_count = fcount
 
@@ -149,15 +153,16 @@ def _unit_audit_and_closure_stats(custody: Path):
         for unit_key, entry in (ledger.get('units') or {}).items():
             if unit_key in per_unit_runs or not isinstance(entry, dict):
                 continue
-            for run in entry.get('history') or ():
-                if not isinstance(run, dict):
-                    continue
+            history = [r for r in (entry.get('history') or ()) if isinstance(r, dict)]
+            for idx, run in enumerate(history):
                 if run.get('progressed') is True:
                     progressed += 1
                 if (run.get('stalled_revisions') or 0) >= 2:
                     stalled += 1
                 if run.get('repeated') is True and not run.get('progressed'):
-                    repeated_halts += 1
+                    repeated_revisions += 1
+                    if idx == len(history) - 1 and entry.get('state') != 'APPLIED':
+                        repeated_halts += 1
                 ref = run.get('refusals')
                 if isinstance(ref, int) and ref > max_refusals:
                     max_refusals = ref
@@ -165,6 +170,7 @@ def _unit_audit_and_closure_stats(custody: Path):
     stats.update({
         'progressed_revisions': progressed,
         'stalled_revisions': stalled,
+        'repeated_revisions': repeated_revisions,
         'repeated_halts': repeated_halts,
         'max_consecutive_refusals': max_refusals,
         'finite_closure_ok': max_refusals <= MAX_PROGRESSING_REFUSALS,
@@ -243,7 +249,7 @@ def summarize_storage(storage: str | Path | None = None, *, limit: int = 20) -> 
         'units_executed', 'units_applied', 'audits_total', 'accepted', 'revised',
         'inconclusive', 'inconclusive_zero_findings', 'confirmed_defects_total',
         'escalations_triggered', 'progressed_revisions', 'stalled_revisions',
-        'repeated_halts', 'audit_usage_sessions_observed', 'audit_calls', 'audit_unpriced_calls',
+        'repeated_revisions', 'repeated_halts', 'audit_usage_sessions_observed', 'audit_calls', 'audit_unpriced_calls',
     )
     totals = {k: sum(s[k] for s in per_session) for k in sum_keys}
     total_ms = round(sum(s['audit_operation_ms'] for s in per_session), 2)

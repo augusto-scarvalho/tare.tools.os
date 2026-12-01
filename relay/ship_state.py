@@ -382,6 +382,9 @@ def after_merge_alert_kind(number):
     return f'after-merge#{int(number)}' if number is not None else 'after-merge'
 
 
+_CONFIRMED_SUCCESS = frozenset({'success'})
+
+
 def watch_after_merge(repo_dir, repo, number, merge_commit, *, base='main', watch_workflows=None,
                       session=None, every=30, limit=1800, grace_rounds=2, sleep=time.sleep,
                       url='', title='', branch='', merge_method=None, on_beat=None):
@@ -451,44 +454,59 @@ def watch_after_merge(repo_dir, repo, number, merge_commit, *, base='main', watc
 
     rounds = 0
     max_rounds = max(1, int(limit / every) + 1) if (limit is not None and every and every > 0) else 60
+    query_error = None
     while True:
         rounds += 1
         if on_beat is not None:
             on_beat()
         try:
-            runs = _merge_commit_runs(repo_dir, merge_commit, repo)
-        except (OSError, subprocess.SubprocessError, ValueError):
-            runs = []
-
-        # Record untrusted triage receipts for every newly observed failed run attempt (deduplicated).
-        for run in runs:
-            if run.get('status') == 'completed' and run.get('conclusion') in cw.FAILED:
-                run_attempt = cw.attempt(run)
-                if run_attempt not in recorded_receipts:
-                    _, target = cw.record_failure_receipt(
-                        repo, repo_dir or '.', run, pr=number, head_sha=merge_commit,
-                    )
-                    recorded_receipts.add(run_attempt)
-                    new_receipts.append(target.name)
-
-        missing = [w for w in watched if not any(_matches_workflow(r, w, workflow_paths) for r in runs)]
-        all_completed = all(r.get('status') == 'completed' for r in runs)
-        failed = [r for r in runs if r.get('status') == 'completed' and r.get('conclusion') in cw.FAILED]
-
-        if runs:
-            empty_rounds = 0
-            if all_completed and not missing:
-                status = 'red' if failed else 'green'
-                break
+            polled = _merge_commit_runs(repo_dir, merge_commit, repo)
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            detail = (getattr(exc, 'stderr', '') or str(exc) or type(exc).__name__).strip()
+            query_error = ' '.join(detail.split())[:240]
         else:
-            empty_rounds += 1
-            if not watched and empty_rounds >= max(1, grace_rounds):
-                status = 'no_runs'
-                break
+            runs = polled
+            query_error = None
+            # Record untrusted triage receipts for every newly observed failed run attempt (deduplicated).
+            for run in runs:
+                if run.get('status') == 'completed' and run.get('conclusion') in cw.FAILED:
+                    run_attempt = cw.attempt(run)
+                    if run_attempt not in recorded_receipts:
+                        _, target = cw.record_failure_receipt(
+                            repo, repo_dir or '.', run, pr=number, head_sha=merge_commit,
+                        )
+                        recorded_receipts.add(run_attempt)
+                        new_receipts.append(target.name)
+
+            missing = [w for w in watched if not any(_matches_workflow(r, w, workflow_paths) for r in runs)]
+            all_completed = all(r.get('status') == 'completed' for r in runs)
+            failed = [r for r in runs if r.get('status') == 'completed' and r.get('conclusion') in cw.FAILED]
+
+            if runs:
+                empty_rounds = 0
+                if all_completed and not missing:
+                    if failed:
+                        status = 'red'
+                    elif all(r.get('conclusion') in _CONFIRMED_SUCCESS for r in runs):
+                        status = 'green'
+                    else:
+                        status = 'inconclusive'
+                    break
+            else:
+                empty_rounds += 1
+                if not watched and empty_rounds >= max(1, grace_rounds):
+                    status = 'no_runs'
+                    break
 
         elapsed = time.monotonic() - started
         if (limit is not None and elapsed >= limit) or rounds >= max_rounds:
-            status = 'red' if failed else 'timed_out'
+            failed = [r for r in runs if r.get('status') == 'completed' and r.get('conclusion') in cw.FAILED]
+            if failed:
+                status = 'red'
+            elif query_error is not None:
+                status = 'inconclusive'
+            else:
+                status = 'timed_out'
             break
         sleep(every)
 
@@ -502,6 +520,7 @@ def watch_after_merge(repo_dir, repo, number, merge_commit, *, base='main', watc
         'runs': _run_summaries(runs),
         'deployed': False,
         'updated_at': int(time.time()),
+        **({'query_error': query_error} if query_error else {}),
     }
     updates = {
         'repo': repo,
@@ -561,6 +580,19 @@ def watch_after_merge(repo_dir, repo, number, merge_commit, *, base='main', watc
         cw.update(lambda alerts: alerts.pop(f"{repo}|{alert_kind}|{base or 'main'}", None))
         updates['revert_proposal'] = None
         updates['reason'] = f"After-merge checks green on {base or 'main'} ({merge_commit[:8]})."
+    elif status == 'inconclusive':
+        if query_error:
+            updates['reason'] = (
+                f"After-merge watch inconclusive on {base or 'main'} ({merge_commit[:8]}): "
+                f"failed to query workflow runs ({query_error})."
+            )
+        else:
+            non_ok = [
+                f"{r.get('workflowName') or 'CI'}: {r.get('conclusion') or 'unknown'}"
+                for r in runs if r.get('conclusion') not in _CONFIRMED_SUCCESS
+            ]
+            detail = ', '.join(non_ok) if non_ok else 'unconfirmed workflow conclusion'
+            updates['reason'] = f"After-merge watch inconclusive on {base or 'main'} ({merge_commit[:8]}): {detail}."
     elif status == 'timed_out':
         missing_note = f" Missing declared workflow(s): {', '.join(missing)}." if missing else ''
         updates['reason'] = f"After-merge watch timed out on {base or 'main'} ({merge_commit[:8]}).{missing_note}"

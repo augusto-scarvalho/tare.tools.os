@@ -3961,8 +3961,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns durable Ship state under the alerts lock, idempotent PR resume, CLI dispatch, and TUI flow recovery.",
-      "size_bytes": 50448,
-      "sha256": "5cd9b217fcd20b5944e6df219d7c3e9ce65253fd7e063dc6fc682df67f6758f5"
+      "size_bytes": 52030,
+      "sha256": "cef5c8ceab3e99eb77973ee20deb9994c5abba1d558c287d0ec2a0ced53f070b"
     },
     {
       "name": "ship_triage.py",
@@ -4501,8 +4501,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "Read-only failure/shortcut/process-violation projection over recorded custody without a parallel telemetry store.",
-      "size_bytes": 35306,
-      "sha256": "6e1eaa4dfc1ac5025fd54bb309d763e6add186043c60c31453852f00ca9a3e80"
+      "size_bytes": 35628,
+      "sha256": "6732a8cd5315a2828683af68612f0d5dfc4aceb9777723e69d0b044d6598a4d4"
     }
   ]
 }
