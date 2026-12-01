@@ -1138,3 +1138,180 @@ def test_matrix_agrees_with_saved_lists_web_helper_and_owner_auditors(pool, tmp_
         seen_aud.add(ok)
         assert (aud_rows[name] == 'usable') == ok, ('owner_auditor', name)
     assert seen_aud == {True, False}
+
+
+def test_setup_refresh_preserves_concurrent_gateway_and_model_disable_between_query_and_save(pool, tmp_path, monkeypatch):
+    """Regression for #359: concurrent gateway addition or model disable while Setup queries servers must survive."""
+    from textual.widgets import Checkbox, TabbedContent
+    from relay.console_setup import SetupPanel
+
+    gw_a = 'http://127.0.0.1:18081'
+    gw_b = 'http://127.0.0.1:18082'
+    replies = {
+        gw_a: ['m1', 'm2'],
+        gw_b: ['b1'],
+    }
+    in_refresh = {'active': False, 'injected': False}
+
+    def fake_ask(url):
+        base = environment.origin(url)
+        if in_refresh['active'] and base == gw_a and not in_refresh['injected']:
+            in_refresh['injected'] = True
+            # Simulate another process writing between Setup's server query and its locked save.
+            assert environment.main(['--local-gateway', gw_b]) == 0
+            assert environment.main(['--no-use', 'local:m1']) == 0
+        return {
+            'origin': base,
+            'kind': 'openai',
+            'models': list(replies[base]),
+            'observed': '2026-12-01T12:00:00+00:00',
+        }
+
+    monkeypatch.setattr(environment, 'ask_gateway', fake_ask)
+    assert environment.main(['--local-gateway', gw_a]) == 0
+
+    async def scenario():
+        app = WorkConsole(tmp_path, backend=FakeBackend(), initial_mode='assistant')
+        async with app.run_test(size=(120, 40)) as pilot:
+            await app.workers.wait_for_complete()
+            assert app.dispatch_conversation_command('/setup', '')
+            await pilot.pause()
+            panel = app.screen
+            assert isinstance(panel, SetupPanel)
+            panel.query_one('#setup-tabs', TabbedContent).active = 'setup-local'
+            await pilot.pause()
+            boxes = {panel.model_boxes[b.id]: b for b in panel.query('#setup-models Checkbox')}
+            assert boxes[(gw_a, 'm1')].value is True and boxes[(gw_a, 'm2')].value is True
+            # User explicitly unticks m2 (unsaved) while leaving m1 untouched.
+            boxes[(gw_a, 'm2')].value = False
+            replies[gw_a] = ['m1', 'm2', 'm3']
+            in_refresh['active'] = True
+            panel.query_one('#setup-models-refresh', Button).press()
+            for _ in range(120):
+                await pilot.pause(0.05)
+                msg = str(panel.query_one('#setup-status', Static).render())
+                if '1 new model(s) found' in msg:
+                    break
+            else:
+                raise AssertionError(f'Refresh did not finish: {msg!r}')
+            after_boxes = {panel.model_boxes[b.id]: b.value for b in panel.query('#setup-models Checkbox')}
+            assert after_boxes == {
+                (gw_a, 'm1'): False,
+                (gw_a, 'm2'): False,
+                (gw_a, 'm3'): False,
+                (gw_b, 'b1'): True,
+            }
+
+    asyncio.run(scenario())
+    assert in_refresh['injected'] is True
+    gateways = environment.read()['local_models']['gateways']
+    assert [g['origin'] for g in gateways] == [gw_a, gw_b]
+    assert gateways[0]['models'] == ['m1', 'm2', 'm3']
+    assert gateways[0]['enabled'] == []  # concurrent disable of m1 AND unsaved untick of m2 both survived; m3 off
+    assert gateways[1]['models'] == ['b1']
+    assert gateways[1]['enabled'] == ['b1']
+
+
+def test_setup_save_cli_and_fleet_preserve_concurrent_local_models_between_query_and_save(pool, tmp_path, monkeypatch):
+    """Delta merge across SetupPanel Save, CLI --refresh/--local-gateway, and fleet.remember()."""
+    from textual.widgets import Input, TabbedContent
+    from relay import fleet
+    from relay.console_setup import SetupPanel
+
+    gw_a = 'http://127.0.0.1:18091'
+    gw_b = 'http://127.0.0.1:18092'
+    gw_c = 'http://127.0.0.1:18093'
+    gw_d = 'http://127.0.0.1:18094'
+    replies = {
+        gw_a: ['m1', 'm2'],
+        gw_b: ['b1'],
+        gw_c: ['c1'],
+        gw_d: ['d1'],
+    }
+    hook = {'fn': None}
+
+    def fake_ask(url):
+        base = environment.origin(url)
+        fn = hook['fn']
+        if fn is not None:
+            hook['fn'] = None
+            fn(base)
+        return {
+            'origin': base,
+            'kind': 'openai',
+            'models': list(replies[base]),
+            'observed': '2026-12-01T12:00:00+00:00',
+        }
+
+    monkeypatch.setattr(environment, 'ask_gateway', fake_ask)
+    assert environment.main(['--local-gateway', gw_a]) == 0
+
+    # 1. SetupPanel Save probing new gw_c while another process adds gw_b and disables m1 on gw_a.
+    async def run_save():
+        app = WorkConsole(tmp_path, backend=FakeBackend(), initial_mode='assistant')
+        async with app.run_test(size=(120, 40)) as pilot:
+            await app.workers.wait_for_complete()
+            assert app.dispatch_conversation_command('/setup', '')
+            await pilot.pause()
+            panel = app.screen
+            assert isinstance(panel, SetupPanel)
+            panel.query_one('#setup-tabs', TabbedContent).active = 'setup-local'
+            panel.query_one('#setup-gateway', Input).value = gw_c
+            hook['fn'] = lambda base: (
+                base == gw_c
+                and environment.main(['--local-gateway', gw_b]) == 0
+                and environment.main(['--no-use', 'local:m1']) == 0
+            )
+            panel.query_one('#setup-save', Button).press()
+            for _ in range(120):
+                await pilot.pause(0.05)
+                if 'Saved.' in str(panel.query_one('#setup-status', Static).render()):
+                    break
+            else:
+                raise AssertionError('SetupPanel Save did not finish')
+
+    asyncio.run(run_save())
+    gws = environment.read()['local_models']['gateways']
+    assert [g['origin'] for g in gws] == [gw_a, gw_b, gw_c]
+    assert gws[0]['enabled'] == ['m2']
+    assert gws[1]['enabled'] == ['b1']
+    assert gws[2]['enabled'] == ['c1']
+
+    # 2. CLI --local-gateway gw_d while another process refreshes gw_a (adding m3) and disables m2 on gw_a.
+    def concurrent_during_add(base):
+        assert base == gw_d
+        replies[gw_a] = ['m1', 'm2', 'm3']
+        assert environment.main(['--refresh']) == 0
+        assert environment.main(['--no-use', 'local:m2']) == 0
+
+    hook['fn'] = concurrent_during_add
+    assert environment.main(['--local-gateway', gw_d]) == 0
+    gws = environment.read()['local_models']['gateways']
+    assert [g['origin'] for g in gws] == [gw_a, gw_b, gw_c, gw_d]
+    assert gws[0]['models'] == ['m1', 'm2', 'm3']
+    assert gws[0]['enabled'] == []  # neither stale models nor stale enabled clobbered gw_a
+
+    # 3. CLI --refresh while another process re-enables m3 on gw_a and keeps gateway order intact.
+    replies[gw_a] = ['m1', 'm2', 'm3', 'm4']
+    hook['fn'] = lambda base: base == gw_a and environment.main(['--use', 'local:m3']) == 0
+    assert environment.main(['--refresh']) == 0
+    gws = environment.read()['local_models']['gateways']
+    assert [g['origin'] for g in gws] == [gw_a, gw_b, gw_c, gw_d]
+    assert gws[0]['models'] == ['m1', 'm2', 'm3', 'm4']
+    assert gws[0]['enabled'] == ['m3']  # concurrent enable survived; newly published m4 stays off
+
+    # 4. fleet.remember() while another process disables m3 AND discovers/leaves disabled fleet-concurrent.
+    replies[gw_a] = ['m1', 'm2', 'm3', 'm4', 'fleet-concurrent', 'fleet-new']
+    def concurrent_during_fleet(base):
+        assert base == gw_a
+        assert environment.main(['--no-use', 'local:m3']) == 0
+        # Another process discovers fleet-concurrent (off by default) before remember() acquires the lock.
+        saved_models = list(replies[gw_a])
+        replies[gw_a] = ['m1', 'm2', 'm3', 'm4', 'fleet-concurrent']
+        assert environment.main(['--refresh']) == 0
+        replies[gw_a] = saved_models
+    hook['fn'] = concurrent_during_fleet
+    fleet.remember(gw_a, added=['fleet-concurrent', 'fleet-new'])
+    gws = environment.read()['local_models']['gateways']
+    assert [g['origin'] for g in gws] == [gw_a, gw_b, gw_c, gw_d]
+    assert gws[0]['enabled'] == ['fleet-new']  # m3 and already-discovered fleet-concurrent stay disabled

@@ -688,6 +688,35 @@ def keep_choice(asked, old=None):
     return asked
 
 
+def merge_gateways(current, probed, *, add_missing=False, enable_use=False):
+    """Merge freshly probed gateway records into live `current['local_models']` under the lock.
+
+    Preserves gateways added concurrently by other writers, preserves each existing gateway's live `enabled`
+    selection via `keep_choice()`, and updates existing gateways in place so gateway 0 keeps its position.
+    """
+    merged = copy.deepcopy(current)
+    if not probed:
+        return merged
+    lm = copy.deepcopy(merged.get('local_models') or {})
+    saved_gws = list(lm.get('gateways') or [])
+    changed = False
+    for asked in probed:
+        asked_origin = origin(asked['origin'])
+        idx = next((i for i, g in enumerate(saved_gws) if origin(g['origin']) == asked_origin), None)
+        if idx is not None:
+            saved_gws[idx] = keep_choice(copy.deepcopy(asked), saved_gws[idx])
+            changed = True
+        elif add_missing:
+            saved_gws.append(keep_choice(copy.deepcopy(asked), None))
+            changed = True
+    if changed:
+        lm['gateways'] = saved_gws
+        if enable_use:
+            lm['use'] = True
+        merged['local_models'] = lm
+    return merged
+
+
 def new_models(before, value):
     """[(origin, model)] a saved gateway publishes now that it did not publish in `before` (a value) and that is
     off; a gateway that is new in `value` has none, it starts with every model in use."""
@@ -1574,20 +1603,20 @@ def main(argv=None):
                 return 2
         before = copy.deepcopy(value)
         # Perform network/stdin operations before acquiring the short-timeout cross-process file lock.
-        probed_gateways = []
-        probed_local_use = False
+        # Record only the gateways actually probed by this command so concurrent gateways/toggles survive merge.
+        added_gateways = []
+        refreshed_gateways = []
         if args.local_gateway or args.refresh:
-            draft = copy.deepcopy(value)
-            before_origins = {origin(g['origin']) for g in (draft.get('local_models') or {}).get('gateways') or []}
+            seen_added = set()
             for url in args.local_gateway:
-                draft = add_gateway(draft, url)
-                probed_local_use = True
+                asked = ask_gateway(url)
+                added_gateways = [g for g in added_gateways if g['origin'] != asked['origin']] + [asked]
+                seen_added.add(asked['origin'])
             if args.refresh:
-                for gateway in list((draft.get('local_models') or {}).get('gateways') or []):
-                    draft = add_gateway(draft, gateway['origin'])
-                    probed_local_use = True
-            if args.local_gateway or before_origins:
-                probed_gateways = copy.deepcopy((draft.get('local_models') or {}).get('gateways') or [])
+                for gateway in list((value.get('local_models') or {}).get('gateways') or []):
+                    gw_origin = origin(gateway['origin'])
+                    if gw_origin not in seen_added:
+                        refreshed_gateways.append(ask_gateway(gateway['origin']))
         credential_spec = None
         if args.credential:
             draft = store_credential(copy.deepcopy(value), args.credential, sys.stdin)
@@ -1637,18 +1666,10 @@ def main(argv=None):
                 cur = copy.deepcopy(value)
                 if live_profile is not None and 'routing_profile' not in value:
                     cur['routing_profile'] = live_profile
-            if probed_gateways:
-                lm = copy.deepcopy(cur.get('local_models') or {})
-                saved_gws = list(lm.get('gateways') or [])
-                for asked in probed_gateways:
-                    asked_origin = origin(asked['origin'])
-                    kept = keep_choice(copy.deepcopy(asked),
-                                       next((g for g in saved_gws if origin(g['origin']) == asked_origin), None))
-                    saved_gws = [g for g in saved_gws if origin(g['origin']) != asked_origin] + [kept]
-                lm['gateways'] = saved_gws
-                if probed_local_use:
-                    lm['use'] = True
-                cur = {**cur, 'local_models': lm}
+            if refreshed_gateways:
+                cur = merge_gateways(cur, refreshed_gateways, add_missing=False, enable_use=False)
+            if added_gateways:
+                cur = merge_gateways(cur, added_gateways, add_missing=True, enable_use=True)
             for spec in args.use:
                 cur = choose(cur, spec, True)
             for spec in args.no_use:
