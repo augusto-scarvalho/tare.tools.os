@@ -23,6 +23,8 @@ from textual.widgets.option_list import Option
 SCHEMA = 'tare.tools/console-files-pane/1'
 FILE = 'files-pane.json'
 FILE_OPERATIONS = {'read', 'edit', 'rename', 'folder_read'}
+COMMAND_OPERATIONS = {'command', 'terminal_start', 'terminal_read', 'terminal_stop'}
+COMMAND_LABEL_MAX = 28
 FAILED = {'failed', 'refused', 'unknown', 'unconfirmed', 'not_started'}
 LIST_LIMIT = 100_000
 STATUS_LIMIT = 5000
@@ -68,6 +70,7 @@ class Touch:
     failed: bool = False
     reason: str = ''
     role: str = ''
+    command: str = ''  # exact command that changed the file (from kernel changed_paths)
     outside: bool = False  # a granted folder outside the project
 
     @property
@@ -82,32 +85,86 @@ def role_label(row):
     return ROLES.get(phase, 'expl' if phase.startswith('Explore ') else phase)
 
 
+def command_label(row):
+    raw = row.get('command')
+    if not (isinstance(raw, str) and raw.strip()) and row.get('operation') in {'command', 'terminal_start'}:
+        raw = row.get('target', '')
+    text = ' '.join(str(raw or '').split())
+    if not text:
+        return 'shell'
+    return text if len(text) <= COMMAND_LABEL_MAX else text[:COMMAND_LABEL_MAX - 1].rstrip() + '…'
+
+
+def _command_handle_key(row):
+    op = row.get('operation')
+    handle = row.get('handle') or (row.get('target') if op in {'terminal_read', 'terminal_stop'} else '')
+    if isinstance(handle, str) and handle.strip():
+        return ((row.get('source') or {}).get('session', ''), handle.strip())
+    return None
+
+
 def touches(history, *, turn_only):
     """One entry per file the agents read or edited, first touch first; an edit outranks a read and the latest row
     gives the state. A turn starts at the operator's message ('You: ...'): a resume without a message stays in the
     previous turn, and once the history no longer holds the last message, "this turn" is all it kept."""
     from .native_activity import restored
     rows = [restored(row) if isinstance(row, dict) else row for row in history]  # a reopened history is saved_history()
+    seen_handles = set()
     if turn_only:
         starts = [index for index, value in enumerate(rows) if isinstance(value, str) and value.startswith('You: ')]
-        rows = rows[starts[-1]+1:] if starts else rows
+        if starts:
+            for prior in rows[:starts[-1]]:
+                if (isinstance(prior, dict) and prior.get('kind') == 'tool-activity'
+                        and prior.get('operation') in COMMAND_OPERATIONS
+                        and isinstance(prior.get('changed_paths'), list) and prior['changed_paths']):
+                    key = _command_handle_key(prior)
+                    if key is not None:
+                        seen_handles.add(key)
+            rows = rows[starts[-1]+1:]
     found = {}
     for row in rows:
-        if not isinstance(row, dict) or row.get('kind') != 'tool-activity' or row.get('operation') not in FILE_OPERATIONS:
+        if not isinstance(row, dict) or row.get('kind') != 'tool-activity':
             continue
-        path = ' '.join(str(row.get('target', '')).split())
-        if not path:
+        op = row.get('operation')
+        if op in COMMAND_OPERATIONS:
+            changed = row.get('changed_paths')
+            if not isinstance(changed, list) or not changed:
+                continue
+            handle_key = _command_handle_key(row)
+            if handle_key is not None:
+                if handle_key in seen_handles:
+                    continue
+                seen_handles.add(handle_key)
+            deleted_set = set(row.get('deleted_paths') or ())
+            cmd = command_label(row)
+            for item in changed:
+                if not isinstance(item, str) or not item or not item.strip():
+                    continue
+                found[item] = Touch(
+                    item, edited=True,
+                    proposed=bool(row.get('source')),
+                    deleted=item in deleted_set,
+                    running=False, failed=row.get('state') in FAILED,
+                    reason=str(row.get('reason') or ''),
+                    role=role_label(row),
+                    command=cmd,
+                    outside=False)
             continue
-        if row['operation'] == 'rename' and ' -> ' in path:
-            src, dst = (part.strip() for part in path.split(' -> ', 1))
-            entries = [(p, is_src) for p, is_src in ((src, True), (dst, False)) if p]
+        if op not in FILE_OPERATIONS:
+            continue
+        path = str(row.get('target', '')).replace('\r', '').replace('\n', '')
+        if not path.strip():
+            continue
+        if op == 'rename' and ' -> ' in path:
+            src, dst = path.split(' -> ', 1)
+            entries = [(p, is_src) for p, is_src in ((src, True), (dst, False)) if p.strip()]
         else:
             entries = [(path, False)]
-        edit = row['operation'] in {'edit', 'rename'}
+        edit = op in {'edit', 'rename'}
         for item, moved_from in entries:
             before = found.get(item, Touch(item))
             deleted = ((row.get('state') == 'succeeded' if moved_from else False)
-                       if row['operation'] == 'rename'
+                       if op == 'rename'
                        else (edit and 'Deleted file.' in str(row.get('detail', '')) or (before.deleted and not edit)))
             found[item] = Touch(
                 item, edited=before.edited or edit,
@@ -116,7 +173,8 @@ def touches(history, *, turn_only):
                 running=row.get('state') == 'running', failed=row.get('state') in FAILED,
                 reason=str(row.get('reason') or ''),
                 role=before.role if before.edited and not edit else role_label(row),  # who edited it, else who read it
-                outside=row['operation'] == 'folder_read')
+                command=before.command if before.edited and not edit else '',
+                outside=op == 'folder_read')
     return list(found.values())
 
 
@@ -359,7 +417,8 @@ def summary_text(found, *, turn_only, capped=False):
 
 def label(touch, width, edited_style='yellow', status=None):
     counted = (status or {}).get('numstat', {}).get(touch.path) if touch.edited else None
-    suffix = (f' +{counted[0]} −{counted[1]}' if counted else '')+(' · '+touch.role if touch.role else '')
+    meta = ' · '.join(part for part in (touch.role, touch.command) if part)
+    suffix = (f' +{counted[0]} −{counted[1]}' if counted else '')+(' · '+meta if meta else '')
     room = max(8, width-4-len(suffix))
     path = touch.path if len(touch.path) <= room else '…'+touch.path[-(room-1):]
     text = Text(glyph(touch, status)+' ', style='bold' if touch.edited else '')

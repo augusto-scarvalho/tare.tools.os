@@ -87,7 +87,7 @@ def describe_for_blind(refs, source_root, deployment, text, *, custody=None, on_
         return refs, text
     import tempfile
     from uuid import uuid4
-    from .console_entry import ASSISTANT_CONTEXT
+    from .console_entry import strip_assistant_context
     from .native_activity import activity_view
     from .turn_engine import clip, describe_files
     store = NativeAttachmentStore(source_root)
@@ -144,9 +144,7 @@ def describe_for_blind(refs, source_root, deployment, text, *, custody=None, on_
                 pass
 
         import inspect
-        question = text or ''
-        if question.startswith(ASSISTANT_CONTEXT):
-            question = question[len(ASSISTANT_CONTEXT):]
+        question = strip_assistant_context(text or '')
         params = inspect.signature(describe_files).parameters
         has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
         kwargs = {}

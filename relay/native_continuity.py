@@ -98,17 +98,14 @@ def _history(state, events, queued):
 
 
 def preview(source, project, *, terminal_connection=None):
-    from .console_entry import ASSISTANT_CONTEXT
+    from .console_entry import strip_assistant_context
     from compute_plane.native_checkpoint import operational_checkpoint
     root = regular(Path(source).resolve())
     with custody_lock(root):
         state, events, queued, identity = _snapshot(root, project, terminal_connection)
         checkpoints = [json.loads(operational_checkpoint(NativeJournal(p/'journal.jsonl').snapshot())) for p in chain(root)]
         checkpoint = checkpoints[-1]
-        objective = state.get('continuation', {}).get('user_context', state['instruction']).removeprefix(ASSISTANT_CONTEXT)
-        marker = '\n\nOperator message:\n'
-        if objective.startswith('You are the assistant in the tare.tools terminal UI (TUI).') and marker in objective:
-            objective = objective.split(marker, 1)[1]  # Older TUI instruction versions use the same boundary.
+        objective = strip_assistant_context(state.get('continuation', {}).get('user_context', state['instruction']))
         messages = [e['text'] for e in events if e['kind'] == 'user_message'] + [m['text'] for m in queued]
         facts = [row for item in checkpoints for row in item.get('observations', [])]
         sources = [row for item in checkpoints for row in item.get('read_sources', [])]
