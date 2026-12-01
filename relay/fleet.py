@@ -35,19 +35,20 @@ def remember(origin, added=()):
     fleet; the ones that are new here are in use at once (the user added them), while any other model the node
     started publishing meanwhile stays off like every discovery."""
     import copy
-    from .environment import apply_update, read, refresh_gateway
+    from .environment import apply_update, ask_gateway, keep_choice, read
     value = read()
     gateways = (value.get('local_models') or {}).get('gateways') or []
     if 'error' not in value and gateways and gateways[0]['origin'].rstrip('/') == origin:
-        before = set(gateways[0].get('models') or [])
-        gateway = refresh_gateway(copy.deepcopy(value))['local_models']['gateways'][0]
-        gateway['enabled'] = sorted(set(gateway['enabled']) | (set(gateway['models']) - before) & set(added))
+        asked = ask_gateway(gateways[0]['origin'])
         def merge(current):
             live_gws = list((current.get('local_models') or {}).get('gateways') or [])
             if not live_gws or live_gws[0]['origin'].rstrip('/') != origin:
-                return current
+                return None
             merged = copy.deepcopy(current)
-            merged['local_models']['gateways'][0] = copy.deepcopy(gateway)
+            live_before = set(live_gws[0].get('models') or [])
+            updated = keep_choice(copy.deepcopy(asked), live_gws[0])
+            updated['enabled'] = sorted(set(updated['enabled']) | (set(updated['models']) - live_before) & set(added))
+            merged['local_models']['gateways'][0] = updated
             return merged
         apply_update(merge)
 

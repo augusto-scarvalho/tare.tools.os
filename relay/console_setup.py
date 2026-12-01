@@ -52,6 +52,7 @@ class SetupPanel(SupportPanel):
         from .environment import detect, read, replacements
         self.value, self.found = read(), detect()
         value = {} if 'error' in self.value else self.value
+        self.initial_local_use = (value.get('local_models') or {}).get('use')
         self.credentials = dict(self.found['api_providers'])
         self.credentials['TYPESAFE_API_KEY'] = (self.found.get('decision_models') or {}).get('jev', 'absent')
         self.credentials.update({env: credential_where(self.found, env) for env in CREDENTIALS})
@@ -154,17 +155,25 @@ class SetupPanel(SupportPanel):
         """A checkbox per model each saved gateway publishes (ticked: Tare uses it); self.model_boxes maps its id back."""
         from .environment import in_use
         self.model_boxes = {}
+        self.model_initial = {}
         for gateway in (value.get('local_models') or {}).get('gateways') or []:
             yield Static(gateway['origin'], classes='setup-note', markup=False)
+            used = in_use(gateway)
             for model in gateway.get('models') or []:
                 id = f'setup-model-{len(self.model_boxes)}'
+                checked = model in used
                 self.model_boxes[id] = (gateway['origin'], model)
-                yield Checkbox(Content(model), value=model in in_use(gateway), id=id)  # Content: ids are not markup
+                self.model_initial[(gateway['origin'], model)] = checked
+                yield Checkbox(Content(model), value=checked, id=id)  # Content: ids are not markup
         if not self.model_boxes:
             yield Static('No models yet. Save a server address above.', classes='setup-note')
 
     def ticks(self):
         return [(*self.model_boxes[box.id], box.value) for box in self.query('#setup-models Checkbox')]
+
+    def tick_deltas(self):
+        return [(gw, model, on) for gw, model, on in self.ticks()
+                if on != self.model_initial.get((gw, model))]
 
     async def show_models(self, value):
         box = self.query_one('#setup-models', Vertical)
@@ -361,26 +370,45 @@ class SetupPanel(SupportPanel):
                 self.checks.discard(env)
                 if self.is_mounted:event.button.disabled=False
         elif action=='setup-save':
-            from .environment import add_gateway,apply_update,set_model
-            value=self.chosen();url=self.query_one('#setup-gateway',Input).value.strip();ticks=self.ticks()
-            owned_keys=('local_models','clis','api_providers','decision_models','search_providers',
+            from .environment import apply_update,ask_gateway,merge_gateways,origin,read,set_model
+            value=self.chosen();url=self.query_one('#setup-gateway',Input).value.strip();deltas=self.tick_deltas()
+            local_use=CHOICE[self.query_one('#setup-local_models',Select).value]
+            local_use_changed=local_use!=self.initial_local_use
+            owned_keys=('clis','api_providers','decision_models','search_providers',
                         'old_models','setup_complete','model_data_use')
             def save():
-                known=[g['origin'] for g in (value.get('local_models') or {}).get('gateways') or []]
+                before=read();before={} if 'error' in before else before
+                known={origin(g['origin']) for g in (before.get('local_models') or {}).get('gateways') or []}
+                probed=[]
+                if local_use is not False and url:
+                    try:
+                        normalized=origin(url)
+                    except ValueError:
+                        normalized=None
+                    if normalized is None or normalized not in known:
+                        probed=[ask_gateway(url)]
                 selected=copy.deepcopy(value)
-                for origin,model,on in ticks:set_model(selected,model,on,origin)  # the same function as tare setup --use local:MODEL
-                if (value.get('local_models') or {}).get('use') is not False and url and url.rstrip('/') not in known:
-                    selected=add_gateway(selected,url)
                 def merge(current):
-                    # Preserve concurrent sections owned outside SetupPanel (e.g. routing_profile, proven).
+                    # Preserve concurrent sections outside SetupPanel (routing_profile, proven) and merge
+                    # local_models deltas against live state so concurrent gateways/model toggles survive.
                     merged=copy.deepcopy(current)
                     for k in owned_keys:
                         if k in selected:merged[k]=copy.deepcopy(selected[k])
                         else:merged.pop(k,None)
+                    lm=copy.deepcopy(merged.get('local_models') or {})
+                    if local_use_changed:
+                        if local_use is None:lm.pop('use',None)
+                        else:lm['use']=local_use
+                    if lm:merged['local_models']=lm
+                    else:merged.pop('local_models',None)
+                    if probed:
+                        merged=merge_gateways(merged,probed,add_missing=True,enable_use=True)
+                    for gw_origin,model,on in deltas:set_model(merged,model,on,gw_origin)
                     return merged
                 return apply_update(merge,allow_corrupt=True)
             try:
                 self.value,_,_=await asyncio.to_thread(save)
+                self.initial_local_use=(self.value.get('local_models') or {}).get('use')
                 message='Saved.'
             except ValueError as exc:
                 message=(str(exc) if 'another writer is saving' in str(exc)
@@ -391,20 +419,17 @@ class SetupPanel(SupportPanel):
                 self.query_one('#setup-status',Static).update(message)
                 if message=='Saved.':await self.show_models(self.value)  # a server saved just now shows its models
         elif action=='setup-models-refresh':
-            from .environment import add_gateway,apply_update,new_models,read,set_model
-            ticks=self.ticks()
+            from .environment import apply_update,ask_gateway,merge_gateways,new_models,read,set_model
+            deltas=self.tick_deltas()
             def ask():
-                value=read();value={} if 'error' in value else value
-                for origin,model,on in ticks:set_model(value,model,on,origin)  # unsaved ticks survive the refresh
-                before=copy.deepcopy(value)
-                for gateway in list((value.get('local_models') or {}).get('gateways') or []):
-                    value=add_gateway(value,gateway['origin'])
-                refreshed_lm=copy.deepcopy(value.get('local_models') or {})
+                before=read()
+                if 'error' in before:raise ValueError(before['error'])
+                probed=[ask_gateway(gw['origin']) for gw in list((before.get('local_models') or {}).get('gateways') or [])]
                 def merge(current):
-                    merged=copy.deepcopy(current)
-                    merged['local_models']=copy.deepcopy(refreshed_lm)
+                    merged=merge_gateways(current,probed,add_missing=False,enable_use=False)
+                    for gw_origin,model,on in deltas:set_model(merged,model,on,gw_origin)  # unsaved ticks survive the refresh
                     return merged
-                saved,_,_=apply_update(merge,allow_corrupt=True)
+                saved,_,_=apply_update(merge)
                 return saved,new_models(before,saved)
             try:
                 self.value,found=await asyncio.to_thread(ask)
