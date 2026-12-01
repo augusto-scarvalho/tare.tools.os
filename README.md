@@ -92,7 +92,7 @@ tare.tools.os/
 ├── satellites/
 │   ├── tare.tools.kernel/        (@ bfbe01f) # Execution boundaries, journals, terminal sessions
 │   ├── tare.tools.agent-runtime/ (@ f5e9b39) # Bounded agent loop
-│   ├── tare.tools.specgraph/     (@ 6202fc2) # Project specification and code graph
+│   ├── tare.tools.specgraph/     (@ ec7f75b) # Project specification and code graph
 │   ├── tare.tools.backlog-graph/ (@ 1488178) # Task graph with compare-and-swap updates
 │   └── tare.tools.library/       (@ 10baa05) # Technical library and knowledge records
 └── scripts/                                  # Release, CI and maintenance tools
