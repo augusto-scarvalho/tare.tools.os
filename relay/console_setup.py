@@ -361,27 +361,37 @@ class SetupPanel(SupportPanel):
                 self.checks.discard(env)
                 if self.is_mounted:event.button.disabled=False
         elif action=='setup-save':
-            from .environment import add_gateway,apply,set_model
+            from .environment import add_gateway,apply_update,set_model
             value=self.chosen();url=self.query_one('#setup-gateway',Input).value.strip();ticks=self.ticks()
+            owned_keys=('local_models','clis','api_providers','decision_models','search_providers',
+                        'old_models','setup_complete','model_data_use')
             def save():
                 known=[g['origin'] for g in (value.get('local_models') or {}).get('gateways') or []]
-                selected=value
+                selected=copy.deepcopy(value)
                 for origin,model,on in ticks:set_model(selected,model,on,origin)  # the same function as tare setup --use local:MODEL
                 if (value.get('local_models') or {}).get('use') is not False and url and url.rstrip('/') not in known:
                     selected=add_gateway(selected,url)
-                return apply(selected)
+                def merge(current):
+                    # Preserve concurrent sections owned outside SetupPanel (e.g. routing_profile, proven).
+                    merged=copy.deepcopy(current)
+                    for k in owned_keys:
+                        if k in selected:merged[k]=copy.deepcopy(selected[k])
+                        else:merged.pop(k,None)
+                    return merged
+                return apply_update(merge,allow_corrupt=True)
             try:
                 self.value,_,_=await asyncio.to_thread(save)
                 message='Saved.'
-            except ValueError:
-                message='Could not save settings. Check the local server address and try again.'
+            except ValueError as exc:
+                message=(str(exc) if 'another writer is saving' in str(exc)
+                         else 'Could not save settings. Check the local server address and try again.')
             except OSError:
                 message='Could not write settings on this computer. Check disk space and file access, then try again.'
             if self.is_mounted:
                 self.query_one('#setup-status',Static).update(message)
                 if message=='Saved.':await self.show_models(self.value)  # a server saved just now shows its models
         elif action=='setup-models-refresh':
-            from .environment import add_gateway,apply,new_models,read,set_model
+            from .environment import add_gateway,apply_update,new_models,read,set_model
             ticks=self.ticks()
             def ask():
                 value=read();value={} if 'error' in value else value
@@ -389,7 +399,13 @@ class SetupPanel(SupportPanel):
                 before=copy.deepcopy(value)
                 for gateway in list((value.get('local_models') or {}).get('gateways') or []):
                     value=add_gateway(value,gateway['origin'])
-                return apply(value)[0],new_models(before,value)
+                refreshed_lm=copy.deepcopy(value.get('local_models') or {})
+                def merge(current):
+                    merged=copy.deepcopy(current)
+                    merged['local_models']=copy.deepcopy(refreshed_lm)
+                    return merged
+                saved,_,_=apply_update(merge,allow_corrupt=True)
+                return saved,new_models(before,saved)
             try:
                 self.value,found=await asyncio.to_thread(ask)
                 message=(f'{len(found)} new model(s) found. They are off until you tick them, then Save settings.'
@@ -409,10 +425,10 @@ class SetupPanel(SupportPanel):
                 self.query_one('#setup-status',Static).update('Reply test passed.' if result['ok'] else 'Reply test failed: '+result['reason'])
                 await self.refresh_status()
         elif action in ('setup-replace','setup-keep'):
-            from .environment import apply,keep_older,read,replace_older,replacements
+            from .environment import apply_update,keep_older,replace_older,replacements
             try:
                 if action=='setup-replace':await asyncio.to_thread(replace_older,replacements())
-                else:await asyncio.to_thread(apply,keep_older(read(),replacements()))
+                else:await asyncio.to_thread(apply_update,lambda cur:keep_older(cur,replacements(cur)))
                 message='Model choice saved for new conversations.'
             except (ValueError,OSError):message='Could not save the model choice. Refresh and try again.'
             if self.is_mounted:self.query_one('#setup-status',Static).update(message)

@@ -2471,8 +2471,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 47618,
-      "sha256": "ff939269e1deb0f653ba3ecb736126104a572c988d883cf19674d3ae847edb3d"
+      "size_bytes": 48208,
+      "sha256": "760406e9cf3d9f8d50a8dccd59c1ef5a1418678bac4d685a6d543ff777ea8d5a"
     },
     {
       "name": "console_routes.py",
@@ -2491,8 +2491,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 28961,
-      "sha256": "e8fbea435a4677bfe45f48f9735c3ce68d92db5b7fbfa3a7f646de97661908d8"
+      "size_bytes": 30012,
+      "sha256": "e8dc8d950c9ce7fdae6770c1523f7674a27a9e096d73ef6630bfe73ecdfb3fb3"
     },
     {
       "name": "console_ship.py",
@@ -2781,8 +2781,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 88714,
-      "sha256": "a1e60ca7d32939f42261d2847cac12f752d3007d3530de0efa392df262d1db6e"
+      "size_bytes": 93905,
+      "sha256": "a34bfb7c59699bf4b3c578465e021d0f631537c5c345442cd6710e7bf5f2a2b7"
     },
     {
       "name": "execution_permission_panel.py",
@@ -2881,8 +2881,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 7223,
-      "sha256": "1b58943f235fd3472c0be0c14674da6f8dbf3a1cee46e6a9e76f27a05d769772"
+      "size_bytes": 7635,
+      "sha256": "eff6ea773f06fdadc001a9b0107873f4230590634ed020def49fd8e30f147c7c"
     },
     {
       "name": "flow_activity.py",
@@ -3481,8 +3481,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 10586,
-      "sha256": "e150197e9223737f94629bf47b4a40ef3767d1ed20a046a93150cf02b9995290"
+      "size_bytes": 11055,
+      "sha256": "10e1ee22654327c5619a85f02937942fce3304f5890f54de39e4293b6dd7958f"
     },
     {
       "name": "order_console.py",
