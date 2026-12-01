@@ -365,7 +365,7 @@ def prepare_checks_proposal(root, payload):
 
 REPORT_SIGNAL_SPEC = {
     'report_signal': {
-        'description': 'Report a structured advisory signal to the host/user (read-only, at most 3 per session; '
+        'description': 'Report a structured advisory signal to Tare and the user (read-only, at most 3 per session; '
             'grants no write or shell authority and never reaches the auditor). '
             'Use kind="propose_checks" (with checks[]) to propose .tare/checks.json updates for user confirmation; '
             'kind="goal_drift" (with expected, discovered, optional proposed_objective/options) if repository facts '
