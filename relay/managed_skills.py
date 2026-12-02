@@ -711,24 +711,80 @@ def catalog_index_fingerprint(*, project=None, storage_root=None) -> str:
     return hashlib.sha256(payload.encode('utf-8')).hexdigest()
 
 
-def _procedure_summary(entry: dict) -> dict | None:
+def _procedure_summary(entry: dict, *, storage_root=None) -> dict | None:
     """Inert projection of a managed skill's optional declarative procedure binding and contract status."""
     binding = entry.get('procedure_binding')
     if not isinstance(binding, dict) or not binding.get('procedure_id'):
         return None
-    from . import pxl_procedure as _proc
+    from . import skill_procedure as _proc
+    pid = str(binding['procedure_id'])
+    sid = entry.get('skill_id')
     verification = binding.get('contract_verification')
-    status = _proc.evaluate_contract_status(
-        origin_git_head=entry.get('origin_git_head'),
-        snapshot_id=entry.get('snapshot_id'),
-        verification=verification if isinstance(verification, dict) else None,
-    )
+    current_spec_sha = None
+    spec_present = False
+    if isinstance(sid, str) and sid:
+        try:
+            spec = _proc.load_procedure_spec(sid, pid, storage_root=storage_root)
+            current_spec_sha = _proc.spec_sha256(spec)
+            spec_present = True
+        except ValueError:
+            spec_present = False
+    if not spec_present:
+        status = 'SPEC_MISSING'
+    else:
+        status = _proc.evaluate_contract_status(
+            origin_git_head=entry.get('origin_git_head'),
+            snapshot_id=entry.get('snapshot_id'),
+            verification=verification if isinstance(verification, dict) else None,
+            current_spec_sha256=current_spec_sha,
+        )
     return {
-        'procedure_id': str(binding['procedure_id']),
+        'procedure_id': pid,
+        'spec_sha256': current_spec_sha,
         'bound_at': binding.get('bound_at'),
         'contract_status': status,
         'contract_verification': deepcopy(verification) if isinstance(verification, dict) else None,
     }
+
+
+def import_skill_procedure(
+    skill_id: str,
+    spec_or_path,
+    *,
+    bind: bool = True,
+    verify: bool = False,
+    storage_root=None,
+    runtime_bin: str | None = None,
+    runner_cmd=None,
+    timeout_s: float = 30.0,
+) -> dict:
+    """Validate and store a pure-data local procedure spec for a managed skill, optionally binding and verifying it."""
+    from . import skill_procedure as _proc
+    sid = _validate_skill_id(skill_id)
+    store = load_store(storage_root=storage_root)
+    if sid not in store['skills']:
+        raise ValueError(f'Managed skill {sid!r} not found')
+    spec = (
+        _proc.validate_procedure_spec(spec_or_path)
+        if isinstance(spec_or_path, dict)
+        else _proc.load_procedure_spec_file(spec_or_path)
+    )
+    saved = _proc.save_procedure_spec(sid, spec, storage_root=storage_root)
+    view = bind_procedure(sid, saved['procedure_id'], storage_root=storage_root) if bind else effective_view(sid, storage_root=storage_root)
+    probe = None
+    if verify:
+        if not bind and (view.get('procedure') or {}).get('procedure_id') != saved['procedure_id']:
+            raise ValueError(f'Cannot verify unbound procedure {saved["procedure_id"]!r}; pass bind=True first')
+        ver = verify_skill_procedure(
+            sid,
+            storage_root=storage_root,
+            runtime_bin=runtime_bin,
+            runner_cmd=runner_cmd,
+            timeout_s=timeout_s,
+        )
+        view = effective_view(sid, storage_root=storage_root)
+        probe = ver['probe']
+    return {'saved': saved, 'view': view, 'probe': probe}
 
 
 def bind_procedure(
@@ -737,8 +793,8 @@ def bind_procedure(
     *,
     storage_root=None,
 ) -> dict:
-    """Bind or unbind a declarative host procedure (e.g. pxl.scene_edit/v1) on a managed skill."""
-    from . import pxl_procedure as _proc
+    """Bind or unbind a locally stored declarative host procedure on a managed skill."""
+    from . import skill_procedure as _proc
     sid = _validate_skill_id(skill_id)
     store = load_store(storage_root=storage_root)
     entry = store['skills'].get(sid)
@@ -748,10 +804,8 @@ def bind_procedure(
         entry.pop('procedure_binding', None)
     else:
         pid = str(procedure_id).strip()
-        if pid not in _proc.SUPPORTED_PROCEDURES:
-            raise ValueError(
-                f'Unsupported procedure {pid!r}; supported: {", ".join(_proc.SUPPORTED_PROCEDURES)}'
-            )
+        # Require a valid pure-data spec stored locally for this managed skill.
+        _proc.load_procedure_spec(sid, pid, storage_root=storage_root)
         existing = entry.get('procedure_binding')
         keep_ver = (
             deepcopy(existing.get('contract_verification'))
@@ -772,17 +826,17 @@ def verify_skill_procedure(
     skill_id: str,
     *,
     storage_root=None,
-    node_bin: str | None = None,
+    runtime_bin: str | None = None,
     runner_cmd=None,
     timeout_s: float = 30.0,
 ) -> dict:
-    """Explicitly run the deterministic CLI contract probe for a skill's bound procedure and persist its receipt.
+    """Explicitly run the deterministic CLI contract probe for a skill's bound local procedure and persist its receipt.
 
     Refuses to certify when the live origin directory has drifted from the adopted snapshot
-    (Git HEAD, SKILL.md, or captured bin/pxl.js digest), and reloads managed.json after
+    (Git HEAD, SKILL.md, or captured entrypoint digest), and reloads managed.json after
     probing so a concurrent unbind/update is never silently undone.
     """
-    from . import pxl_procedure as _proc
+    from . import skill_procedure as _proc
     from .vendor_skills import check_origin_drift
 
     sid = _validate_skill_id(skill_id)
@@ -794,8 +848,8 @@ def verify_skill_procedure(
     if not isinstance(binding, dict) or not binding.get('procedure_id'):
         raise ValueError(f'Managed skill {sid!r} has no bound procedure')
     pid = str(binding['procedure_id'])
-    if pid != _proc.PROCEDURE_ID:
-        raise ValueError(f'Unsupported procedure {pid!r}')
+    spec = _proc.load_procedure_spec(sid, pid, storage_root=storage_root)
+    expected_spec_sha = _proc.spec_sha256(spec)
     origin_path = entry.get('origin_path')
     if not origin_path:
         raise ValueError(f'Managed skill {sid!r} has no recorded origin_path')
@@ -816,25 +870,21 @@ def verify_skill_procedure(
             f'Live origin for {sid!r} does not match adopted snapshot {expected_snapshot[:8]} '
             f'({drift.get("status")}); run `tare skills update {sid} --from-origin --verify-procedure` first'
         )
+    entry_rel = spec['runner']['entrypoint']
     try:
-        live_entry_file = _proc._resolve_pxl_entrypoint(origin_path)
+        live_entry_file = _proc._resolve_confined_entrypoint(origin_path, entry_rel)
     except ValueError:
         live_entry_file = None
     if live_entry_file is not None:
         try:
             snap_manifest = _bundles.load_snapshot(expected_bundle, expected_snapshot, storage_root=storage_root, verify=True)
             entry_digest = next(
-                (fentry.get('sha256') for fentry in (snap_manifest.get('files') or ()) if fentry.get('path') == 'bin/pxl.js'),
+                (fentry.get('sha256') for fentry in (snap_manifest.get('files') or ()) if fentry.get('path') == entry_rel),
                 None,
             )
-            if not entry_digest:
+            if entry_digest is not None and _proc._sha256_file(live_entry_file) != entry_digest:
                 raise ValueError(
-                    f'Adopted snapshot {expected_snapshot[:8]} for {sid!r} does not include bin/pxl.js; '
-                    'capture the full skill bundle before verifying the procedure'
-                )
-            if _proc._sha256_file(live_entry_file) != entry_digest:
-                raise ValueError(
-                    f'Live origin bin/pxl.js for {sid!r} does not match adopted snapshot {expected_snapshot[:8]}; '
+                    f'Live origin {entry_rel} for {sid!r} does not match adopted snapshot {expected_snapshot[:8]}; '
                     f'run `tare skills update {sid} --from-origin --verify-procedure` first'
                 )
         except ValueError:
@@ -843,11 +893,12 @@ def verify_skill_procedure(
             raise ValueError(f'Unable to verify live origin against snapshot {expected_snapshot[:8]}: {exc}') from exc
 
     # Run the probe without holding a stale copy of managed.json across subprocess execution.
-    probe = _proc.probe_pxl_contract(
+    probe = _proc.probe_procedure_contract(
+        spec,
         origin_path,
         origin_git_head=expected_head,
         snapshot_id=expected_snapshot,
-        node_bin=node_bin,
+        runtime_bin=runtime_bin,
         runner_cmd=runner_cmd,
         timeout_s=timeout_s,
     )
@@ -862,10 +913,14 @@ def verify_skill_procedure(
         raise ValueError(f'Procedure binding for {sid!r} changed or was unbound while probe ran')
     if fresh_entry.get('snapshot_id') != expected_snapshot or fresh_entry.get('origin_git_head') != expected_head:
         raise ValueError(f'Managed skill {sid!r} updated while procedure probe ran; re-run verification')
+    # Refuse persisting if the local spec file changed concurrently while the probe ran.
+    if _proc.spec_sha256(_proc.load_procedure_spec(sid, pid, storage_root=storage_root)) != expected_spec_sha:
+        raise ValueError(f'Local procedure spec {pid!r} changed while probe ran; re-run verification')
 
     fresh_binding['contract_verification'] = {
         'schema': probe['schema'],
         'procedure_id': probe['procedure_id'],
+        'spec_sha256': probe['spec_sha256'],
         'status': probe['status'],
         'origin_git_head': probe['origin_git_head'],
         'snapshot_id': probe['snapshot_id'],
@@ -880,7 +935,7 @@ def verify_skill_procedure(
     _save_store(fresh_store, storage_root=storage_root)
     return {
         'skill_id': sid,
-        'procedure': _procedure_summary(fresh_entry),
+        'procedure': _procedure_summary(fresh_entry, storage_root=storage_root),
         'probe': probe,
     }
 
@@ -1146,7 +1201,7 @@ def effective_view(
         'rendered_diff': rendered_diff,
         'upstream_update': upstream,
         'origin_drift': origin_drift,
-        'procedure': _procedure_summary(entry),
+        'procedure': _procedure_summary(entry, storage_root=storage_root),
         'created_at': entry['created_at'],
         'updated_at': entry['updated_at'],
     }
@@ -1280,7 +1335,7 @@ def check_skill_updates(
         if local_status in {'local_changed', 'git_head_changed', 'upstream_snapshot'}:
             local_outdated += 1
 
-        proc_info = _procedure_summary(entry)
+        proc_info = _procedure_summary(entry, storage_root=storage_root)
         row = {
             'skill_id': sid,
             'snapshot_id': entry['snapshot_id'],
@@ -1646,7 +1701,11 @@ def format_effective(view: dict) -> str:
         ver = proc.get('contract_verification') or {}
         detail = f" — {ver['detail']}" if ver.get('detail') else ''
         lines.append(f"Procedure: {proc['procedure_id']} (contract={proc['contract_status']}{detail})")
-        if proc['contract_status'] in {'UNVERIFIED', 'UNVERIFIED_AFTER_UPDATE', 'INCOMPATIBLE'}:
+        if proc['contract_status'] == 'SPEC_MISSING':
+            lines.append(
+                f"  Import a local procedure spec with `tare skills procedure {view['skill_id']} --import-spec <file.json>`."
+            )
+        elif proc['contract_status'] in {'UNVERIFIED', 'UNVERIFIED_AFTER_UPDATE', 'INCOMPATIBLE'}:
             lines.append(f"  Run `tare skills procedure {view['skill_id']} --verify` to probe the CLI contract.")
     if view['parameters']:
         lines.append('Parameters:')

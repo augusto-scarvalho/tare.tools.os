@@ -1924,6 +1924,69 @@ def cli_env():
 VISION_SYSTEM = 'You describe images; you never change anything.'
 
 
+def _pack_vision_sheet(paths, dest: Path) -> Path | None:
+    """Pack 2+ local images into one labeled PNG sheet so view_file-only CLIs (AGY) open one image instead of N turns.
+
+    Small images (<= 512 px) are preserved crisp (nearest-neighbor upscaled up to 3x when tiny); large images are
+    downscaled smoothly (LANCZOS) so the combined sheet stays readable. Returns None on any load/Pillow error so the
+    caller falls back transparently to individual files.
+    """
+    if len(paths) < 2:
+        return None
+    try:
+        from PIL import Image, ImageDraw
+        loaded = []
+        for idx, raw_p in enumerate(paths, start=1):
+            p = Path(raw_p)
+            with Image.open(p) as im:
+                rgba = im.convert('RGBA')
+            w, h = rgba.size
+            if w <= 0 or h <= 0 or w * h > 25_000_000:
+                return None
+            if max(w, h) <= 256:
+                scale = max(1, min(3, 384 // max(w, h)))
+                if scale > 1:
+                    rgba = rgba.resize((w * scale, h * scale), Image.NEAREST)
+            elif max(w, h) > 960:
+                ratio = 960.0 / float(max(w, h))
+                rgba = rgba.resize((max(1, int(w * ratio)), max(1, int(h * ratio))), Image.LANCZOS)
+            loaded.append((f'[{idx}] {p.name}', rgba))
+        pad = 16
+        label_h = 22
+        cols = 2
+        rows = (len(loaded) + cols - 1) // cols
+        col_widths = [0] * cols
+        row_heights = [0] * rows
+        for idx, (_, im) in enumerate(loaded):
+            r, c = divmod(idx, cols)
+            col_widths[c] = max(col_widths[c], im.width)
+            row_heights[r] = max(row_heights[r], im.height + label_h)
+        total_w = pad + sum(w + pad for w in col_widths)
+        total_h = pad + sum(h + pad for h in row_heights)
+        canvas = Image.new('RGBA', (total_w, total_h), (24, 27, 32, 255))
+        draw = ImageDraw.Draw(canvas)
+        y = pad
+        for r in range(rows):
+            x = pad
+            for c in range(cols):
+                idx = r * cols + c
+                if idx < len(loaded):
+                    label, im = loaded[idx]
+                    draw.text((x, y + 3), label[:64], fill=(235, 240, 248, 255))
+                    draw.rectangle(
+                        [x - 1, y + label_h - 1, x + im.width, y + label_h + im.height],
+                        outline=(95, 110, 130, 255),
+                        width=1,
+                    )
+                    canvas.paste(im, (x, y + label_h))
+                x += col_widths[c] + pad
+            y += row_heights[r] + pad
+        canvas.save(dest, format='PNG')
+        return dest
+    except Exception:
+        return None
+
+
 def see(deployment, prompt, paths, timeout=240, *, system=VISION_SYSTEM, role='vision'):
     """One vendor CLI's plain-text answer about local images, read-only and toolless beyond viewing them.
 
@@ -1966,8 +2029,14 @@ def see(deployment, prompt, paths, timeout=240, *, system=VISION_SYSTEM, role='v
                              'mainAgent: true\nsubagent: false\n'  # the user's rules, skills and MCP stay out
                              'commandExecutionPolicy: "off"\n---\n' + system + '\n',
                              encoding='utf-8')
-            images = [str(shutil.copy(p, root/p.name)) for p in paths]
-            request = ('Open ' + ', '.join(images) + ' with view_file. ' + prompt) if images else prompt
+            sheet = _pack_vision_sheet(paths, root/'vision_sheet.png') if len(paths) > 1 else None
+            if sheet is not None:
+                labels = ', '.join(f'[{i}] {Path(p).name}' for i, p in enumerate(paths, start=1))
+                request = (f'Open {sheet} with view_file (one composite sheet containing {len(paths)} labeled images '
+                           f'in order: {labels}). ' + prompt)
+            else:
+                images = [str(shutil.copy(p, root/p.name)) for p in paths]
+                request = ('Open ' + ', '.join(images) + ' with view_file. ' + prompt) if images else prompt
             argv = [cli, '--add-dir', folder, '--agent', 'tare-vision', '--model', model, '--disable-slash-commands',
                     '--print-timeout', f'{timeout}s', '--output-format', 'stream-json', '--input-format', 'stream-json']
             out = subprocess.run(argv, input=(json.dumps({'event': 'user', 'message': {'content': request}}) + '\n')
