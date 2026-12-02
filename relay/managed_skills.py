@@ -711,6 +711,179 @@ def catalog_index_fingerprint(*, project=None, storage_root=None) -> str:
     return hashlib.sha256(payload.encode('utf-8')).hexdigest()
 
 
+def _procedure_summary(entry: dict) -> dict | None:
+    """Inert projection of a managed skill's optional declarative procedure binding and contract status."""
+    binding = entry.get('procedure_binding')
+    if not isinstance(binding, dict) or not binding.get('procedure_id'):
+        return None
+    from . import pxl_procedure as _proc
+    verification = binding.get('contract_verification')
+    status = _proc.evaluate_contract_status(
+        origin_git_head=entry.get('origin_git_head'),
+        snapshot_id=entry.get('snapshot_id'),
+        verification=verification if isinstance(verification, dict) else None,
+    )
+    return {
+        'procedure_id': str(binding['procedure_id']),
+        'bound_at': binding.get('bound_at'),
+        'contract_status': status,
+        'contract_verification': deepcopy(verification) if isinstance(verification, dict) else None,
+    }
+
+
+def bind_procedure(
+    skill_id: str,
+    procedure_id: str | None,
+    *,
+    storage_root=None,
+) -> dict:
+    """Bind or unbind a declarative host procedure (e.g. pxl.scene_edit/v1) on a managed skill."""
+    from . import pxl_procedure as _proc
+    sid = _validate_skill_id(skill_id)
+    store = load_store(storage_root=storage_root)
+    entry = store['skills'].get(sid)
+    if entry is None:
+        raise ValueError(f'Managed skill {sid!r} not found')
+    if procedure_id is None:
+        entry.pop('procedure_binding', None)
+    else:
+        pid = str(procedure_id).strip()
+        if pid not in _proc.SUPPORTED_PROCEDURES:
+            raise ValueError(
+                f'Unsupported procedure {pid!r}; supported: {", ".join(_proc.SUPPORTED_PROCEDURES)}'
+            )
+        existing = entry.get('procedure_binding')
+        keep_ver = (
+            deepcopy(existing.get('contract_verification'))
+            if isinstance(existing, dict) and existing.get('procedure_id') == pid
+            else None
+        )
+        entry['procedure_binding'] = {
+            'procedure_id': pid,
+            'bound_at': _now_iso(),
+            'contract_verification': keep_ver,
+        }
+    entry['updated_at'] = _now_iso()
+    _save_store(store, storage_root=storage_root)
+    return effective_view(sid, storage_root=storage_root)
+
+
+def verify_skill_procedure(
+    skill_id: str,
+    *,
+    storage_root=None,
+    node_bin: str | None = None,
+    runner_cmd=None,
+    timeout_s: float = 30.0,
+) -> dict:
+    """Explicitly run the deterministic CLI contract probe for a skill's bound procedure and persist its receipt.
+
+    Refuses to certify when the live origin directory has drifted from the adopted snapshot
+    (Git HEAD, SKILL.md, or captured bin/pxl.js digest), and reloads managed.json after
+    probing so a concurrent unbind/update is never silently undone.
+    """
+    from . import pxl_procedure as _proc
+    from .vendor_skills import check_origin_drift
+
+    sid = _validate_skill_id(skill_id)
+    store = load_store(storage_root=storage_root)
+    entry = store['skills'].get(sid)
+    if entry is None:
+        raise ValueError(f'Managed skill {sid!r} not found')
+    binding = entry.get('procedure_binding')
+    if not isinstance(binding, dict) or not binding.get('procedure_id'):
+        raise ValueError(f'Managed skill {sid!r} has no bound procedure')
+    pid = str(binding['procedure_id'])
+    if pid != _proc.PROCEDURE_ID:
+        raise ValueError(f'Unsupported procedure {pid!r}')
+    origin_path = entry.get('origin_path')
+    if not origin_path:
+        raise ValueError(f'Managed skill {sid!r} has no recorded origin_path')
+
+    expected_snapshot = entry['snapshot_id']
+    expected_head = entry.get('origin_git_head')
+    expected_bundle = entry['bundle_id']
+
+    # Refuse certifying an adopted snapshot when live origin no longer matches it.
+    drift = check_origin_drift(
+        origin_path,
+        entry['base_sha256'],
+        entry['base_text'],
+        base_git_head=expected_head,
+    )
+    if drift.get('available') or drift.get('status') in {'origin_missing', 'skill_md_missing', 'unreadable'}:
+        raise ValueError(
+            f'Live origin for {sid!r} does not match adopted snapshot {expected_snapshot[:8]} '
+            f'({drift.get("status")}); run `tare skills update {sid} --from-origin --verify-procedure` first'
+        )
+    try:
+        live_entry_file = _proc._resolve_pxl_entrypoint(origin_path)
+    except ValueError:
+        live_entry_file = None
+    if live_entry_file is not None:
+        try:
+            snap_manifest = _bundles.load_snapshot(expected_bundle, expected_snapshot, storage_root=storage_root, verify=True)
+            entry_digest = next(
+                (fentry.get('sha256') for fentry in (snap_manifest.get('files') or ()) if fentry.get('path') == 'bin/pxl.js'),
+                None,
+            )
+            if not entry_digest:
+                raise ValueError(
+                    f'Adopted snapshot {expected_snapshot[:8]} for {sid!r} does not include bin/pxl.js; '
+                    'capture the full skill bundle before verifying the procedure'
+                )
+            if _proc._sha256_file(live_entry_file) != entry_digest:
+                raise ValueError(
+                    f'Live origin bin/pxl.js for {sid!r} does not match adopted snapshot {expected_snapshot[:8]}; '
+                    f'run `tare skills update {sid} --from-origin --verify-procedure` first'
+                )
+        except ValueError:
+            raise
+        except OSError as exc:
+            raise ValueError(f'Unable to verify live origin against snapshot {expected_snapshot[:8]}: {exc}') from exc
+
+    # Run the probe without holding a stale copy of managed.json across subprocess execution.
+    probe = _proc.probe_pxl_contract(
+        origin_path,
+        origin_git_head=expected_head,
+        snapshot_id=expected_snapshot,
+        node_bin=node_bin,
+        runner_cmd=runner_cmd,
+        timeout_s=timeout_s,
+    )
+
+    # Reload live store before saving so concurrent unbind/update/remove is never overwritten.
+    fresh_store = load_store(storage_root=storage_root)
+    fresh_entry = fresh_store['skills'].get(sid)
+    if fresh_entry is None:
+        raise ValueError(f'Managed skill {sid!r} was removed while procedure probe ran')
+    fresh_binding = fresh_entry.get('procedure_binding')
+    if not isinstance(fresh_binding, dict) or fresh_binding.get('procedure_id') != pid:
+        raise ValueError(f'Procedure binding for {sid!r} changed or was unbound while probe ran')
+    if fresh_entry.get('snapshot_id') != expected_snapshot or fresh_entry.get('origin_git_head') != expected_head:
+        raise ValueError(f'Managed skill {sid!r} updated while procedure probe ran; re-run verification')
+
+    fresh_binding['contract_verification'] = {
+        'schema': probe['schema'],
+        'procedure_id': probe['procedure_id'],
+        'status': probe['status'],
+        'origin_git_head': probe['origin_git_head'],
+        'snapshot_id': probe['snapshot_id'],
+        'verified_at': probe['verified_at'],
+        'failed_step': probe['failed_step'],
+        'detail': probe['detail'],
+        'steps_passed': probe['steps_passed'],
+        'steps_total': probe['steps_total'],
+    }
+    fresh_entry['updated_at'] = _now_iso()
+    _save_store(fresh_store, storage_root=storage_root)
+    return {
+        'skill_id': sid,
+        'procedure': _procedure_summary(fresh_entry),
+        'probe': probe,
+    }
+
+
 def remove_managed(skill_id: str, *, storage_root=None) -> bool:
     """Remove a managed skill entry; historical inert snapshots and saved sessions stay untouched."""
     sid = _validate_skill_id(skill_id)
@@ -972,6 +1145,7 @@ def effective_view(
         'rendered_diff': rendered_diff,
         'upstream_update': upstream,
         'origin_drift': origin_drift,
+        'procedure': _procedure_summary(entry),
         'created_at': entry['created_at'],
         'updated_at': entry['updated_at'],
     }
@@ -1025,6 +1199,8 @@ def list_managed(*, project=None, role: str | None = None, storage_root=None) ->
             'origin_git_head': view['origin'].get('origin_git_head'),
             'origin_git_remote': view['origin'].get('origin_git_remote'),
             'latest_snapshot_id': view['upstream_update'].get('latest_snapshot_id'),
+            'procedure_id': (view.get('procedure') or {}).get('procedure_id'),
+            'procedure_contract_status': (view.get('procedure') or {}).get('contract_status'),
             'updated_at': view['updated_at'],
         })
     return rows
@@ -1103,6 +1279,7 @@ def check_skill_updates(
         if local_status in {'local_changed', 'git_head_changed', 'upstream_snapshot'}:
             local_outdated += 1
 
+        proc_info = _procedure_summary(entry)
         row = {
             'skill_id': sid,
             'snapshot_id': entry['snapshot_id'],
@@ -1113,6 +1290,8 @@ def check_skill_updates(
             'origin_git_remote': remote_url,
             'upstream_update_available': bool(upstream.get('available')),
             'latest_snapshot_id': upstream.get('latest_snapshot_id'),
+            'procedure_id': proc_info['procedure_id'] if proc_info else None,
+            'procedure_contract_status': proc_info['contract_status'] if proc_info else None,
         }
         if remote:
             if not remote_url:
@@ -1159,6 +1338,8 @@ def format_update_check(report: dict) -> str:
         parts = [f"local={it['local_status']}"]
         if it.get('local_git_head'):
             parts.append(f"head={it['local_git_head'][:8]}")
+        if it.get('procedure_id'):
+            parts.append(f"proc={it['procedure_id']}:{it.get('procedure_contract_status') or 'UNVERIFIED'}")
         if report.get('remote_checked'):
             rstat = it.get('remote_status', 'unchecked')
             if rstat == 'remote_ahead' and it.get('remote_git_head'):
@@ -1166,10 +1347,13 @@ def format_update_check(report: dict) -> str:
             else:
                 parts.append(f'remote={rstat}')
         lines.append(f"{it['skill_id']} ({it['snapshot_id'][:8]})  [{', '.join(parts)}]")
+        verify_flag = ' --verify-procedure' if it.get('procedure_id') else ''
         if it['local_status'] in {'local_changed', 'git_head_changed'}:
-            lines.append(f"  -> Run: tare skills update {it['skill_id']} --from-origin")
+            lines.append(f"  -> Run: tare skills update {it['skill_id']} --from-origin{verify_flag}")
         elif it['local_status'] == 'upstream_snapshot':
-            lines.append(f"  -> Run: tare skills update {it['skill_id']}")
+            lines.append(f"  -> Run: tare skills update {it['skill_id']}{verify_flag}")
+        elif it.get('procedure_id') and it.get('procedure_contract_status') in {'UNVERIFIED', 'UNVERIFIED_AFTER_UPDATE', 'INCOMPATIBLE'}:
+            lines.append(f"  -> Run: tare skills procedure {it['skill_id']} --verify")
         if report.get('remote_checked') and it.get('remote_status') == 'remote_ahead' and it.get('origin_path'):
             lines.append(
                 f"  -> Remote has newer commits: git -C \"{it['origin_path']}\" pull "
@@ -1456,6 +1640,13 @@ def format_effective(view: dict) -> str:
         lines.append(f"Minimum model class ({view['min_model_class_source']}): {view['min_model_class']}")
     if view.get('skip_plan_review'):
         lines.append(f"Plan review ({view['skip_plan_review_source']}): skipped for non-critical, non-code plans")
+    proc = view.get('procedure')
+    if proc:
+        ver = proc.get('contract_verification') or {}
+        detail = f" — {ver['detail']}" if ver.get('detail') else ''
+        lines.append(f"Procedure: {proc['procedure_id']} (contract={proc['contract_status']}{detail})")
+        if proc['contract_status'] in {'UNVERIFIED', 'UNVERIFIED_AFTER_UPDATE', 'INCOMPATIBLE'}:
+            lines.append(f"  Run `tare skills procedure {view['skill_id']} --verify` to probe the CLI contract.")
     if view['parameters']:
         lines.append('Parameters:')
         for pname, spec in view['parameters'].items():

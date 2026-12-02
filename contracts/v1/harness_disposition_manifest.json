@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 452,
+  "total_modules": 453,
   "modules": [
     {
       "name": "acceptances.py",
@@ -3031,8 +3031,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 65711,
-      "sha256": "30289b3a0d860a6b279fe9f798f4a195cf570e1ae7c64f746f7790b85142aafd"
+      "size_bytes": 74482,
+      "sha256": "b014a45a4644b6f3c1b488774df8b749d805a04817862fafd2c49afb4f820b35"
     },
     {
       "name": "model_choices.py",
@@ -3991,8 +3991,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 92532,
-      "sha256": "8991309b371059ceb727e616572a5d30f7286bdb8c850870c981256d876657c2"
+      "size_bytes": 95978,
+      "sha256": "edbc3839b55845f03ea7629818497bc77a667c916d5bfd243933a59f031c8678"
     },
     {
       "name": "skill_scanner.py",
@@ -4451,8 +4451,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 10879,
-      "sha256": "2db04f79464b279e7ba43f23ea4b33f92530655e18bc3fbe34c696e96cf5afd4"
+      "size_bytes": 11590,
+      "sha256": "edd2bb107f69c2ef88a20d272d3a240c0f76d6dc4cc3a74c18d099156bcb5356"
     },
     {
       "name": "workflow_ir.py",
@@ -4523,6 +4523,16 @@
       "rationale": "Read-only shadow replay and 8 KiB envelope admission qualification without granting automatic demotion authority.",
       "size_bytes": 26369,
       "sha256": "3dad38cccbe11f3806473be093cc022fe1a3dd198f13db598c021c473216d8ee"
+    },
+    {
+      "name": "pxl_procedure.py",
+      "path": "tare.tools.os/relay/pxl_procedure.py",
+      "summary": "Host-controlled declarative PXL scene-edit procedure over the Workflow layer and deterministic CLI contract probe (SKL-04 Slice 1)",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 67359,
+      "sha256": "6660afe8c28a862c8be4a6acb53a395760d8717c1fc7f1427fa9c30a6585f465"
     }
   ]
 }

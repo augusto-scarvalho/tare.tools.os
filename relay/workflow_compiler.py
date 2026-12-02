@@ -209,11 +209,23 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest='command', required=True)
     analyze = commands.add_parser('analyze', allow_abbrev=False,
-                                  help='Check the known recipe without executing it.')
-    analyze.add_argument('--plan', type=Path, help='Explicit work-recipe/1 JSON; otherwise the static recipe.')
+                                  help='Check the known Work recipe or a declarative procedure without executing it.')
+    src_group = analyze.add_mutually_exclusive_group()
+    src_group.add_argument('--plan', type=Path, help='Explicit work-recipe/1 JSON; otherwise the static recipe.')
+    src_group.add_argument('--procedure', help='Declarative host procedure id (e.g. pxl.scene_edit/v1).')
     analyze.add_argument('--format', choices=('text', 'json'), default='text')
     args = parser.parse_args(argv)
     try:
+        if args.procedure is not None:
+            from . import pxl_procedure as proc
+            compiled_proc = proc.compile_procedure(
+                proc.procedure_recipe(args.procedure),
+                capabilities=proc.procedure_capabilities(),
+                allowed_effects=proc.procedure_effects(),
+            )
+            print(json.dumps(compiled_proc, ensure_ascii=False, indent=2) if args.format == 'json'
+                  else proc.render_compiled_procedure(compiled_proc))
+            return 0
         if args.plan is None:
             plan = recipe()
         else:
