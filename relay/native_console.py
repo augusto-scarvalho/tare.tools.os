@@ -2454,7 +2454,9 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
                                       and session_is_conversation_flow(selection, args)),
             }
             while not completion.done() and self._detached_session != selection.session:
-                grace = self.QUIT_KILL_GRACE_SECONDS if self.close_after_run else self.CANCEL_KILL_GRACE_SECONDS
+                grace = (getattr(self, 'QUIT_KILL_GRACE_SECONDS', WorkConsole.QUIT_KILL_GRACE_SECONDS)
+                         if getattr(self, 'close_after_run', False)
+                         else getattr(self, 'CANCEL_KILL_GRACE_SECONDS', WorkConsole.CANCEL_KILL_GRACE_SECONDS))
                 poll = min(1.0, max(0.05, grace / 4.0)) if self.cancel_requested else 1.0
                 await asyncio.wait({completion, wait_detach}, timeout=poll, return_when=asyncio.FIRST_COMPLETED)
                 if self._detached_session == selection.session:
@@ -2465,7 +2467,7 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
                         and self._cancel_process is self.process
                         and self._cancel_sent_at is not None
                         and (time.monotonic() - self._cancel_sent_at) >= grace):
-                    self._escalate_process_kill(self.process)
+                    WorkConsole._escalate_process_kill(self, self.process)
                 await self.refresh_messages(force=False)
                 self.refresh_command_permission()
                 if selection.mode == 'session' and self.selection().mode == 'assistant':
@@ -2598,11 +2600,13 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
             if self.process is not None and self.process.returncode is None:
                 # Do not unlock the UI while an unsuccessfully observed child can still edit.
                 self.backend.cancel(self.process)
-                grace = self.QUIT_KILL_GRACE_SECONDS if self.close_after_run else self.CANCEL_KILL_GRACE_SECONDS
+                grace = (getattr(self, 'QUIT_KILL_GRACE_SECONDS', WorkConsole.QUIT_KILL_GRACE_SECONDS)
+                         if getattr(self, 'close_after_run', False)
+                         else getattr(self, 'CANCEL_KILL_GRACE_SECONDS', WorkConsole.CANCEL_KILL_GRACE_SECONDS))
                 try:
                     await asyncio.wait_for(self.process.wait(), timeout=grace)
                 except asyncio.TimeoutError:
-                    self._escalate_process_kill(self.process)
+                    WorkConsole._escalate_process_kill(self, self.process)
                     await self.process.wait()
             if completion is not None:
                 if not completion.done():

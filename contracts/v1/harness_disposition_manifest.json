@@ -3181,8 +3181,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "Native flows/TUI composition qualified in the post-Aider roadmap; provider and tactical loop owners remain Kernel and Runtime.",
-      "size_bytes": 200603,
-      "sha256": "94b12f5a93d8ea032195e31d2b8f095d929f8fac836136495b7dacbaba82c322"
+      "size_bytes": 200971,
+      "sha256": "f5e889d7ff46d3e7b797b54af9baf248f08538201de5b5dc011d48af42021fb0"
     },
     {
       "name": "native_continuity.py",
@@ -3671,8 +3671,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 32581,
-      "sha256": "242b6702c4ce9c256f9f9d1fc4230ab2c0d1329fbe239a6b06b01dfe25dd645c"
+      "size_bytes": 32701,
+      "sha256": "2064dfea0bfe23cdaddd0527d78c7eb06c221e44faec59cfc11acb0e46e13312"
     },
     {
       "name": "push_preflight.py",

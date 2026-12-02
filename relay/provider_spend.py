@@ -95,13 +95,20 @@ def post(deployment, usage, session, now=None, since=None):
     calls = usage.get('calls') or []
     marker = Path(session)/'spend-posted.json'
     done, seen = _read_spend_marker(marker)
-    pending = [c for c in calls[done:] if not (isinstance(c, dict) and c.get('call_id') in seen)]
+    remaining_seen = set(seen)
+    pending = []
+    for c in calls[done:]:
+        cid = c.get('call_id') if isinstance(c, dict) else None
+        if isinstance(cid, str) and cid and cid in remaining_seen:
+            remaining_seen.discard(cid)
+            continue
+        pending.append(c)
     posted = record(deployment, pending, now, since=since)
-    if len(calls) != done:
-        for c in pending:
-            if isinstance(c, dict) and isinstance(c.get('call_id'), str) and c['call_id']:
-                seen.add(c['call_id'])
-        marker.write_text(json.dumps({'calls': len(calls), **({'call_ids': sorted(seen)} if seen else {})}), encoding='utf-8')
+    if len(calls) != done or remaining_seen != seen:
+        marker.write_text(
+            json.dumps({'calls': len(calls), **({'call_ids': sorted(remaining_seen)} if remaining_seen else {})}),
+            encoding='utf-8',
+        )
         if len(calls) > done and type(since) in (int, float):
             try:  # the energy is only shown; whatever goes wrong here never touches the session
                 record_energy(deployment, since, time.time() if now is None else now)
