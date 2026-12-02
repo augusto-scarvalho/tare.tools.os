@@ -279,6 +279,7 @@ def generate_text(deployment, requested_model, prompt, timeout, *, attempt_dir=N
         counter_protocol=deployment.get('native_counter_protocol', 'server-template-tokenize'))
     receipt["profile_digest"] = adapter.profile_digest
     from relay.native_spend import compose, settings
+    from relay import provider_spend
     from compute_plane.native_usage import normalize_usage, price_usage, UsageContract
     spend_policy, tariff = settings(deployment)
     if spend_policy and spend_journal is None:
@@ -296,10 +297,14 @@ def generate_text(deployment, requested_model, prompt, timeout, *, attempt_dir=N
     try:
         if control.should_stop():
             raise ModelFailure("CONTROL_STOPPED")
+        if provider_spend.daily_cap_exceeded(deployment):
+            raise ModelFailure("DAILY_SPEND_CAP", not_started=True)
         count = model.count(request, control)
         receipt["count"] = count
         if control.should_stop():
             raise ModelFailure("CONTROL_STOPPED")
+        if provider_spend.daily_cap_exceeded(deployment):
+            raise ModelFailure("DAILY_SPEND_CAP", not_started=True)
         estimated = (deployment.get('native_counter_protocol') == 'utf8-envelope-estimate-v1'
                      and count['status'] == 'estimated')
         if count["status"] != "observed" and not estimated:

@@ -501,6 +501,7 @@ def usage_limited(deployment, now=None):
     found = []
     if keys:
         from .provider_quota import balance_spent, headroom_clears, spent_until
+        from .provider_spend import daily_cap_exceeded
         # Match the writer's seven-day bound. Invalid cached metadata is unknown, like an
         # unreadable record; synthesizing now + grace here would renew its block forever.
         for key in keys:
@@ -509,8 +510,9 @@ def usage_limited(deployment, now=None):
                     and math.isfinite(entry['until']) and now < entry['until'] <= now + 7*86400
                     and not headroom_clears(key, entry, now)):
                 found.append(entry['until'])
-        # a subscription's window read at zero, or an API account's known balance, spent: each answers only its kind
-        found += [read for read in (spent_until(deployment, now), balance_spent(deployment, now)) if read]
+        # a subscription's window read at zero, an API account's known balance, or the machine daily USD cap
+        found += [read for read in (spent_until(deployment, now), balance_spent(deployment, now),
+                                    daily_cap_exceeded(deployment, now)) if read]
     return max(found) if found else None
 
 
@@ -547,9 +549,14 @@ def available(name, probe=True):
         seconds = (min(86400, max(0, round(delay)))
                    if math.isfinite(delay) and delay <= 7*86400 else USAGE_LIMIT_DEFAULT_SECONDS)
         from .provider_quota import balance_spent
-        from .provider_spend import account
+        from .provider_spend import account, daily_cap_exceeded, daily_cap_status
+        daily_hit = daily_cap_exceeded(deployment, now)
+        daily_info = daily_cap_status(now) if daily_hit else None
         return None, Unavailable(
             f"{usage_account(deployment)} usage limit reached; retry in {seconds}s" if usage_account(deployment) else
+            f"daily API spend cap reached (US$ {daily_info['spent_usd']:.2f} / US$ {daily_info['limit_usd']:.2f} UTC today); "
+            f"resets in {seconds}s or adjust with tare quota --daily-cap"
+            if daily_info else
             f"{account(deployment)} has no balance left; it is used again once tare quota (/quota) shows one"
             if balance_spent(deployment) else
             f"{account(deployment)} refused a call for lack of credit; retry in {seconds}s",
@@ -1838,7 +1845,7 @@ def images_in(messages):
             ] if isinstance(content, list) else []
 
 
-def describe_images(urls, emit):
+def describe_images(urls, emit, *, cancelled=None):
     with tempfile.TemporaryDirectory(prefix='tare-serve-images-') as folder:
         paths = []
         for index, url in enumerate(urls[:4]):
@@ -1846,14 +1853,17 @@ def describe_images(urls, emit):
             if found:
                 paths.append(Path(folder)/f'image-{index + 1}.{found.group(1)}')
                 paths[-1].write_bytes(base64.b64decode(found.group(2)))
-        return describe_files(paths, emit)
+        return describe_files(paths, emit, cancelled=cancelled)
 
 
-def describe_files(paths, emit, *, question=None, on_vision=None):
+def describe_files(paths, emit, *, question=None, on_vision=None, cancelled=None):
     """Text for a model that cannot see: the first vision route that describes the image files."""
     if not paths:
         return ''
+    if cancelled is not None and cancelled():
+        raise InterruptedError('VISION_CANCELLED')
     emit(f'\n> `image` {len(paths)} attached')
+    import inspect
     from . import native_catalog
     from .execution_scope import refusal
     prompt = IMAGE_PROMPT
@@ -1873,7 +1883,15 @@ def describe_files(paths, emit, *, question=None, on_vision=None):
         deployments, selection = ranked('vision')
         names = {row['selected_deployment']: row['catalog'] for row in selection['candidates'] if row.get('eligible')}
         candidates = [(names[value['id']], value, None) for value in deployments]
+    see_params = inspect.signature(see).parameters
+    see_accepts_cancel = (
+        'cancelled' in see_params
+        or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in see_params.values())
+    )
     for name, deployment, why in candidates:
+        if cancelled is not None and cancelled():
+            emit(' ✗ cancelled\n')
+            raise InterruptedError('VISION_CANCELLED')
         if deployment is None or (why := refusal('vision', deployment, name)):
             failures.append(f'{name}: {why}')
             continue
@@ -1881,11 +1899,18 @@ def describe_files(paths, emit, *, question=None, on_vision=None):
         if on_vision is not None:
             on_vision({'phase': 'start', 'route': name, 'deployment': deployment, 'count': len(paths)})
         try:
-            text = see(deployment, prompt, paths)
+            extra = {'cancelled': cancelled} if (cancelled is not None and see_accepts_cancel) else {}
+            text = see(deployment, prompt, paths, **extra)
             if on_vision is not None:
                 on_vision({'phase': 'finish', 'route': name, 'deployment': deployment, 'ok': True,
                            'duration_ms': round((time.monotonic() - started) * 1000, 1)})
             break
+        except InterruptedError:
+            if on_vision is not None:
+                on_vision({'phase': 'finish', 'route': name, 'deployment': deployment, 'ok': False,
+                           'duration_ms': round((time.monotonic() - started) * 1000, 1), 'reason': 'cancelled'})
+            emit(' ✗ cancelled\n')
+            raise
         except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
             if on_vision is not None:
                 on_vision({'phase': 'finish', 'route': name, 'deployment': deployment, 'ok': False,
@@ -1921,16 +1946,129 @@ def cli_env():
     return env
 
 
+def _kill_subprocess_tree(proc):
+    """Best-effort termination of a subprocess and any child processes it spawned."""
+    if proc.poll() is not None:
+        return
+    pid = getattr(proc, 'pid', None)
+    if isinstance(pid, int) and pid > 0:
+        if os.name == 'nt':
+            try:
+                subprocess.run(
+                    ['taskkill', '/PID', str(pid), '/T', '/F'],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+        else:
+            from .console_backend import _kill_posix_tree
+            _kill_posix_tree(pid)
+    if proc.poll() is None:
+        try:
+            proc.kill()
+        except (OSError, ProcessLookupError):
+            pass
+
+
+def _run_cancellable_subprocess(argv, *, input_bytes, cwd, timeout, env, cancelled=None):
+    """Run one CLI subprocess while polling `cancelled`; falls back to subprocess.run when `cancelled` is None."""
+    if cancelled is None:
+        return subprocess.run(argv, input=input_bytes, cwd=cwd, capture_output=True, timeout=timeout, env=env)
+    if cancelled():
+        raise InterruptedError('VISION_CANCELLED')
+    options = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
+    proc = subprocess.Popen(
+        argv,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=cwd,
+        env=env,
+        **options,
+    )
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+
+    def _drain(stream, bucket):
+        try:
+            bucket.append(stream.read())
+        except OSError:
+            pass
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, out_chunks), daemon=True)
+    t_err = threading.Thread(target=_drain, args=(proc.stderr, err_chunks), daemon=True)
+    t_out.start()
+    t_err.start()
+
+    def _feed():
+        try:
+            if input_bytes:
+                proc.stdin.write(input_bytes)
+            proc.stdin.close()
+        except OSError:
+            pass
+
+    t_in = threading.Thread(target=_feed, daemon=True)
+    t_in.start()
+
+    deadline = time.monotonic() + float(timeout) if timeout is not None else None
+    try:
+        while True:
+            if cancelled():
+                _kill_subprocess_tree(proc)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+                t_out.join(timeout=1.0)
+                t_err.join(timeout=1.0)
+                t_in.join(timeout=0.5)
+                raise InterruptedError('VISION_CANCELLED')
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                _kill_subprocess_tree(proc)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+                t_out.join(timeout=1.0)
+                t_err.join(timeout=1.0)
+                t_in.join(timeout=0.5)
+                raise subprocess.TimeoutExpired(argv, timeout, b''.join(out_chunks), b''.join(err_chunks))
+            wait_step = 0.05 if remaining is None else min(0.05, remaining)
+            try:
+                proc.wait(timeout=wait_step)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+    except BaseException:
+        if proc.poll() is None:
+            _kill_subprocess_tree(proc)
+        raise
+
+    t_in.join(timeout=1.0)
+    t_out.join(timeout=2.0)
+    t_err.join(timeout=2.0)
+    return subprocess.CompletedProcess(argv, proc.returncode, b''.join(out_chunks), b''.join(err_chunks))
+
+
 VISION_SYSTEM = 'You describe images; you never change anything.'
 
 
-def see(deployment, prompt, paths, timeout=240, *, system=VISION_SYSTEM, role='vision'):
+def see(deployment, prompt, paths, timeout=240, *, system=VISION_SYSTEM, role='vision', cancelled=None):
     """One vendor CLI's plain-text answer about local images, read-only and toolless beyond viewing them.
 
     Codex takes images with -i; Claude takes them as base64 blocks in stream-json input; the AGY CLI accepts only
     text blocks, so a view_file-only agent opens them from a folder added to its workspace."""
     from .execution_scope import admit
     admit(deployment, role)  # the routing profile's backstop: this call starts no session
+    if cancelled is not None and cancelled():
+        raise InterruptedError('VISION_CANCELLED')
     cli, model = deployment['native_cli']['executable'], deployment['native_profile']['model']
     endpoint = deployment['native_profile']['endpoint']
     with tempfile.TemporaryDirectory(prefix='tare-vision-') as folder:
@@ -1941,8 +2079,10 @@ def see(deployment, prompt, paths, timeout=240, *, system=VISION_SYSTEM, role='v
             argv = [cli, 'exec', *codex_isolation(route_effort(deployment)), '-m', model, '-s', 'read-only',
                     '--skip-git-repo-check', '--ephemeral',
                     '-o', str(answer), '-', *(a for p in paths for a in ('-i', str(p)))]  # -i is variadic
-            subprocess.run(argv, input=full_prompt.encode('utf-8'), cwd=folder, capture_output=True, timeout=timeout,
-                           env=cli_env())
+            _run_cancellable_subprocess(
+                argv, input_bytes=full_prompt.encode('utf-8'), cwd=folder, timeout=timeout,
+                env=cli_env(), cancelled=cancelled,
+            )
             text = answer.read_text(encoding='utf-8').strip() if answer.exists() else ''
         elif endpoint == 'cli://claude':
             blocks = [{'type': 'image', 'source': {'type': 'base64', 'data': base64.b64encode(p.read_bytes()).decode(),
@@ -1952,8 +2092,10 @@ def see(deployment, prompt, paths, timeout=240, *, system=VISION_SYSTEM, role='v
                     '{"mcpServers":{}}', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence',
                     '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
                     '--system-prompt', system]  # not Claude Code's prompt, with tools it cannot use
-            out = subprocess.run(argv, input=(json.dumps(message) + '\n').encode(), cwd=folder, capture_output=True,
-                                 timeout=timeout, env=cli_env())
+            out = _run_cancellable_subprocess(
+                argv, input_bytes=(json.dumps(message) + '\n').encode(), cwd=folder, timeout=timeout,
+                env=cli_env(), cancelled=cancelled,
+            )
             rows = [json.loads(line) for line in out.stdout.decode('utf-8', 'replace').splitlines()
                     if line.startswith('{')]
             result = next((r for r in rows if r.get('type') == 'result'), {})
@@ -1970,8 +2112,10 @@ def see(deployment, prompt, paths, timeout=240, *, system=VISION_SYSTEM, role='v
             request = ('Open ' + ', '.join(images) + ' with view_file. ' + prompt) if images else prompt
             argv = [cli, '--add-dir', folder, '--agent', 'tare-vision', '--model', model, '--disable-slash-commands',
                     '--print-timeout', f'{timeout}s', '--output-format', 'stream-json', '--input-format', 'stream-json']
-            out = subprocess.run(argv, input=(json.dumps({'event': 'user', 'message': {'content': request}}) + '\n')
-                                 .encode(), cwd=folder, capture_output=True, timeout=timeout + 30, env=cli_env())
+            out = _run_cancellable_subprocess(
+                argv, input_bytes=(json.dumps({'event': 'user', 'message': {'content': request}}) + '\n').encode(),
+                cwd=folder, timeout=timeout + 30, env=cli_env(), cancelled=cancelled,
+            )
             rows = [json.loads(line) for line in out.stdout.decode('utf-8', 'replace').splitlines()
                     if line.startswith('{')]
             result = next((r for r in rows if r.get('event') == 'result'), {}).get('result', {})

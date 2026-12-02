@@ -75,7 +75,7 @@ def prepare(directory, refs, *, source_root=None):
     return refs
 
 
-def describe_for_blind(refs, source_root, deployment, text, *, custody=None, on_activity=None):
+def describe_for_blind(refs, source_root, deployment, text, *, custody=None, on_activity=None, cancelled=None):
     """Images the deployment cannot see are described by the turn engine's vision routes instead of sent:
     (the references it still receives, its text with the description appended within the 16 KiB bound).
     When `custody` is given, the original image snapshots are still preserved under `<custody>/attachments/` for
@@ -85,6 +85,8 @@ def describe_for_blind(refs, source_root, deployment, text, *, custody=None, on_
     blind = [ref for ref in refs if ref.media_type in IMAGE_TYPES and ref.media_type not in seen]
     if not blind or source_root is None:
         return refs, text
+    if cancelled is not None and cancelled():
+        raise InterruptedError('VISION_CANCELLED')
     import tempfile
     from uuid import uuid4
     from .console_entry import strip_assistant_context
@@ -152,6 +154,8 @@ def describe_for_blind(refs, source_root, deployment, text, *, custody=None, on_
             kwargs['question'] = question
         if has_varkw or 'on_vision' in params:
             kwargs['on_vision'] = _vision_event
+        if cancelled is not None and (has_varkw or 'cancelled' in params):
+            kwargs['cancelled'] = cancelled
         note = describe_files(paths, lambda progress: None, **kwargs)
     if preserved_notes:
         note = note + f"\n[Original image(s) preserved in session attachments: {', '.join(preserved_notes)}]"

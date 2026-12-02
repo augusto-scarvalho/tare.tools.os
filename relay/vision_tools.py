@@ -222,7 +222,8 @@ class VisionTools:
     def __getattr__(self, name):
         return getattr(self.tools, name)
 
-    def _run_vision(self, raw: bytes, media_type: str, question: str):
+    def _run_vision(self, raw: bytes, media_type: str, question: str, *, cancelled=None):
+        import inspect
         from .turn_engine import describe_files
         ext = EXT_BY_MEDIA[media_type]
         route_used = None
@@ -234,10 +235,13 @@ class VisionTools:
                 succeeded = True
                 route_used = str(ev.get('route') or 'vision')
 
+        params = inspect.signature(describe_files).parameters
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        extra = {'cancelled': cancelled} if (cancelled is not None and (has_varkw or 'cancelled' in params)) else {}
         with tempfile.TemporaryDirectory(prefix='tare-inspect-image-') as folder:
             target = Path(folder) / f'image{ext}'
             target.write_bytes(raw)
-            text = describe_files([target], lambda _p: None, question=question, on_vision=_on_vision)
+            text = describe_files([target], lambda _p: None, question=question, on_vision=_on_vision, **extra)
         return succeeded, route_used, text.strip()
 
     def execute(self, request, control):
@@ -281,7 +285,7 @@ class VisionTools:
 
             from .native_activity import safe as _safe_text
             from .turn_engine import clip
-            succeeded, route_used, text = self._run_vision(raw, media_type, question)
+            succeeded, route_used, text = self._run_vision(raw, media_type, question, cancelled=control.should_stop)
             cleaned_text = _safe_text(text, len(text))
             observation = clip(cleaned_text, MAX_OBSERVATION_BYTES)
             while len(encode(observation).encode('utf-8')) > MAX_OBSERVATION_BYTES and observation:
@@ -309,5 +313,7 @@ class VisionTools:
             })
             _save_records(self.custody, records)
             return EffectResult(request.effect_id, 'succeeded', encode(output))
+        except InterruptedError:
+            return EffectResult(request.effect_id, 'refused', encode({'reason': 'CONTROL_STOPPED'}))
         except (ValueError, OSError, KeyError, TypeError) as exc:
             return EffectResult(request.effect_id, 'refused', encode({'reason': str(exc)[:300]}))
