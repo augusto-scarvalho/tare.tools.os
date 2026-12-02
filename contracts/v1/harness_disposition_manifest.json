@@ -3031,8 +3031,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 74504,
-      "sha256": "d8097a4b4bd500dbf2eab55bed8eb60ebd7ab4ed17123b94ca3ce78af916a04d"
+      "size_bytes": 77145,
+      "sha256": "ae36d5d9184d59810a384d590907b4968c50925f09bab84eea152267df89aea4"
     },
     {
       "name": "model_choices.py",
@@ -3991,8 +3991,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 95978,
-      "sha256": "edbc3839b55845f03ea7629818497bc77a667c916d5bfd243933a59f031c8678"
+      "size_bytes": 99533,
+      "sha256": "b849c1136195e4803772abe3813bb6bd668365bd70d764944e9c53e445463216"
     },
     {
       "name": "skill_scanner.py",
@@ -4161,8 +4161,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns the product turn coordination shared by its frontends; the agent loop stays in the runtime.",
-      "size_bytes": 141838,
-      "sha256": "bcc6aca2bf7ada991138c6060640f06f16618f84481bb260163c2533a4a83024"
+      "size_bytes": 144947,
+      "sha256": "e18880a6fdbdae96691579d216674784554f5b4c0f6317a3bb11e8493f2decc7"
     },
     {
       "name": "vendor_models.py",
@@ -4451,8 +4451,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 17624,
-      "sha256": "c4e9c1e367a0b5004a04d82956dc0734d3119a8c1c805643d5aeecd7a9274b04"
+      "size_bytes": 20209,
+      "sha256": "03e21de176caae6fe5509b70a75dc4f995510a9de4f893af2c8f8ef40c98b8b8"
     },
     {
       "name": "workflow_ir.py",
@@ -4525,14 +4525,14 @@
       "sha256": "e4bb6e7ea67c28ec3f3075843b95ae181ec52dc3bba0f4c66fbf327f101231ea"
     },
     {
-      "name": "pxl_procedure.py",
-      "path": "tare.tools.os/relay/pxl_procedure.py",
-      "summary": "Host-controlled declarative PXL scene-edit procedure over the Workflow layer and deterministic CLI contract probe (SKL-04 Slice 1)",
+      "name": "skill_procedure.py",
+      "path": "tare.tools.os/relay/skill_procedure.py",
+      "summary": "Agnostic host-controlled declarative skill procedure compiler, local pure-data spec store, CLI contract probe, and reducer-driven executor.",
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 84541,
-      "sha256": "7cc63c68c9dc641eef2a6960652754cad9dff7e03dd5f22daeb253dd5c8eed1b"
+      "size_bytes": 120125,
+      "sha256": "b2c8de04af8917885e91cc894a41606956d237f667e11d56a132c48533b493e5"
     }
   ]
 }

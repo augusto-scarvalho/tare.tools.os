@@ -1510,12 +1510,24 @@ def main(argv=None) -> int:
                           help='After updating, run the deterministic CLI contract probe for any bound procedure')
     p_update.add_argument('--json', action='store_true', dest='as_json')
 
-    p_proc = sub.add_parser('procedure', help='Show, bind, unbind, or verify a host-controlled procedure on a managed skill')
-    p_proc.add_argument('skill_id', help='Managed skill id')
+    p_proc = sub.add_parser(
+        'procedure',
+        help='Show, import, list, bind, unbind, or verify local pure-data procedures on a managed skill',
+    )
+    p_proc.add_argument('skill_id', nargs='?', help='Managed skill id (omit only with --list)')
     proc_mode = p_proc.add_mutually_exclusive_group()
-    proc_mode.add_argument('--bind', dest='procedure_id', help='Bind a supported declarative procedure (e.g. pxl.scene_edit/v1)')
-    proc_mode.add_argument('--unbind', action='store_true', help='Unbind any declarative procedure from this managed skill')
-    proc_mode.add_argument('--verify', action='store_true', help='Run deterministic CLI contract probe against the skill origin')
+    proc_mode.add_argument('--import-spec', type=Path, dest='spec_file',
+                           help='Import a local pure-data skill-procedure-spec/1 JSON file into local storage')
+    proc_mode.add_argument('--bind', dest='procedure_id',
+                           help='Bind a locally stored declarative procedure id (e.g. tool.task/v1)')
+    proc_mode.add_argument('--unbind', action='store_true',
+                           help='Unbind any declarative procedure from this managed skill')
+    proc_mode.add_argument('--list', action='store_true', dest='list_specs',
+                           help='List locally stored procedure specs (for skill_id or all skills)')
+    p_proc.add_argument('--no-bind', action='store_true',
+                        help='With --import-spec: store the local spec without binding it yet')
+    p_proc.add_argument('--verify', action='store_true',
+                        help='Run deterministic CLI contract probe against the skill origin')
     p_proc.add_argument('--json', action='store_true', dest='as_json')
 
     p_remove = sub.add_parser('remove', help='Remove a managed skill config (inert snapshots stay intact)')
@@ -1777,14 +1789,59 @@ def main(argv=None) -> int:
                 return 2
             return 0
         if args.action == 'procedure':
+            from . import skill_procedure as _proc
+            if args.list_specs:
+                if args.verify or args.no_bind:
+                    raise ValueError('Do not combine --list with --verify or --no-bind')
+                rows = _proc.list_procedure_specs(skill_id=args.skill_id)
+                if args.as_json:
+                    print(json.dumps(rows, indent=2, ensure_ascii=False))
+                elif not rows:
+                    print('No local skill procedure specs stored yet.')
+                else:
+                    for row in rows:
+                        print(
+                            f"{row['skill_id']}  {row['procedure_id']}  "
+                            f"[{row['runtime']}:{row['entrypoint']}, sha={row['spec_sha256'][:12]}]  {row['title']}"
+                        )
+                return 0
+            if not args.skill_id:
+                raise ValueError('Specify a managed skill_id (or pass --list to list local procedure specs)')
             if args.unbind:
+                if args.verify or args.no_bind:
+                    raise ValueError('Do not combine --unbind with --verify or --no-bind')
                 view = managed.bind_procedure(args.skill_id, None)
                 print(json.dumps(view, indent=2, ensure_ascii=False) if args.as_json else managed.format_effective(view))
                 return 0
+            if args.spec_file is not None:
+                res = managed.import_skill_procedure(
+                    args.skill_id,
+                    args.spec_file,
+                    bind=not args.no_bind,
+                    verify=bool(args.verify),
+                )
+                if args.as_json:
+                    print(json.dumps(res, indent=2, ensure_ascii=False))
+                else:
+                    sv = res['saved']
+                    print(f"Imported local spec {sv['procedure_id']} for {sv['skill_id']} -> {sv['path']}")
+                    print(managed.format_effective(res['view']))
+                    if res['probe']:
+                        pr = res['probe']
+                        print(f"\nProcedure contract probe: {pr['status']} ({pr['steps_passed']}/{pr['steps_total']} checks)")
+                        for st in pr['steps']:
+                            mark = 'PASS' if st['ok'] else 'FAIL'
+                            print(f"  [{mark}] {st['name']} ({st['duration_ms']} ms): {st['detail']}")
+                if res['probe'] and res['probe']['status'] != 'COMPATIBLE':
+                    return 2
+                return 0
+            if args.no_bind:
+                raise ValueError('--no-bind is only valid together with --import-spec')
             if args.procedure_id is not None:
                 view = managed.bind_procedure(args.skill_id, args.procedure_id)
-                print(json.dumps(view, indent=2, ensure_ascii=False) if args.as_json else managed.format_effective(view))
-                return 0
+                if not args.verify:
+                    print(json.dumps(view, indent=2, ensure_ascii=False) if args.as_json else managed.format_effective(view))
+                    return 0
             if args.verify:
                 res = managed.verify_skill_procedure(args.skill_id)
                 pr = res['probe']
@@ -1799,10 +1856,19 @@ def main(argv=None) -> int:
                         print(f"Contract broken at step {pr['failed_step']}: {pr['detail']}")
                 return 0 if pr['status'] == 'COMPATIBLE' else 2
             view = managed.effective_view(args.skill_id)
+            local_specs = _proc.list_procedure_specs(skill_id=args.skill_id)
             if args.as_json:
-                print(json.dumps({'skill_id': args.skill_id, 'procedure': view.get('procedure')}, indent=2, ensure_ascii=False))
+                print(json.dumps({
+                    'skill_id': args.skill_id,
+                    'procedure': view.get('procedure'),
+                    'local_specs': local_specs,
+                }, indent=2, ensure_ascii=False))
             else:
                 print(managed.format_effective(view))
+                if local_specs:
+                    print('\nLocal procedure specs:')
+                    for row in local_specs:
+                        print(f"  - {row['procedure_id']} ({row['runtime']}:{row['entrypoint']}, sha={row['spec_sha256'][:12]})")
             return 0
         if args.action == 'remove':
             removed = managed.remove_managed(args.skill_id)
