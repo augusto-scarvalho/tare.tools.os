@@ -1506,7 +1506,17 @@ def main(argv=None) -> int:
     p_update.add_argument('--from-origin', action='store_true',
                           help='Re-capture the skill origin_path inertly first, then apply the update')
     p_update.add_argument('--keep-overlay', action='store_true', help='Keep existing global overlay over the new base')
+    p_update.add_argument('--verify-procedure', action='store_true',
+                          help='After updating, run the deterministic CLI contract probe for any bound procedure')
     p_update.add_argument('--json', action='store_true', dest='as_json')
+
+    p_proc = sub.add_parser('procedure', help='Show, bind, unbind, or verify a host-controlled procedure on a managed skill')
+    p_proc.add_argument('skill_id', help='Managed skill id')
+    proc_mode = p_proc.add_mutually_exclusive_group()
+    proc_mode.add_argument('--bind', dest='procedure_id', help='Bind a supported declarative procedure (e.g. pxl.scene_edit/v1)')
+    proc_mode.add_argument('--unbind', action='store_true', help='Unbind any declarative procedure from this managed skill')
+    proc_mode.add_argument('--verify', action='store_true', help='Run deterministic CLI contract probe against the skill origin')
+    p_proc.add_argument('--json', action='store_true', dest='as_json')
 
     p_remove = sub.add_parser('remove', help='Remove a managed skill config (inert snapshots stay intact)')
     p_remove.add_argument('skill_id', help='Managed skill id')
@@ -1667,6 +1677,8 @@ def main(argv=None) -> int:
                         flags.append('no-plan-audit')
                     if r['parameter_count']:
                         flags.append(f"{r['parameter_count']} params")
+                    if r.get('procedure_id'):
+                        flags.append(f"proc={r['procedure_id']}:{r.get('procedure_contract_status') or 'UNVERIFIED'}")
                     if r['upstream_update_available']:
                         flags.append(f"update->{r['latest_snapshot_id']}")
                     if r.get('origin_drift_available'):
@@ -1749,7 +1761,48 @@ def main(argv=None) -> int:
                 view = vendor_cat.sync_managed_from_origin(args.skill_id, keep_overlay=args.keep_overlay)
             else:
                 view = managed.apply_upstream_update(args.skill_id, args.snapshot, keep_overlay=args.keep_overlay)
-            print(json.dumps(view, indent=2, ensure_ascii=False) if args.as_json else managed.format_effective(view))
+            probe_result = None
+            if args.verify_procedure and view.get('procedure'):
+                probe_result = managed.verify_skill_procedure(args.skill_id)
+                view = managed.effective_view(args.skill_id)
+            if args.as_json:
+                out = {**view, 'procedure_probe': probe_result['probe']} if probe_result else view
+                print(json.dumps(out, indent=2, ensure_ascii=False))
+            else:
+                print(managed.format_effective(view))
+                if probe_result:
+                    pr = probe_result['probe']
+                    print(f"\nProcedure contract probe: {pr['status']} ({pr['steps_passed']}/{pr['steps_total']} passed) — {pr['detail']}")
+            if probe_result and probe_result['probe']['status'] != 'COMPATIBLE':
+                return 2
+            return 0
+        if args.action == 'procedure':
+            if args.unbind:
+                view = managed.bind_procedure(args.skill_id, None)
+                print(json.dumps(view, indent=2, ensure_ascii=False) if args.as_json else managed.format_effective(view))
+                return 0
+            if args.procedure_id is not None:
+                view = managed.bind_procedure(args.skill_id, args.procedure_id)
+                print(json.dumps(view, indent=2, ensure_ascii=False) if args.as_json else managed.format_effective(view))
+                return 0
+            if args.verify:
+                res = managed.verify_skill_procedure(args.skill_id)
+                pr = res['probe']
+                if args.as_json:
+                    print(json.dumps(res, indent=2, ensure_ascii=False))
+                else:
+                    print(f"Skill {res['skill_id']} procedure {pr['procedure_id']}: {pr['status']} ({pr['steps_passed']}/{pr['steps_total']} checks)")
+                    for st in pr['steps']:
+                        mark = 'PASS' if st['ok'] else 'FAIL'
+                        print(f"  [{mark}] {st['name']} ({st['duration_ms']} ms): {st['detail']}")
+                    if pr['status'] != 'COMPATIBLE':
+                        print(f"Contract broken at step {pr['failed_step']}: {pr['detail']}")
+                return 0 if pr['status'] == 'COMPATIBLE' else 2
+            view = managed.effective_view(args.skill_id)
+            if args.as_json:
+                print(json.dumps({'skill_id': args.skill_id, 'procedure': view.get('procedure')}, indent=2, ensure_ascii=False))
+            else:
+                print(managed.format_effective(view))
             return 0
         if args.action == 'remove':
             removed = managed.remove_managed(args.skill_id)
