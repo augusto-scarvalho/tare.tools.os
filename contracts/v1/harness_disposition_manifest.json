@@ -4521,8 +4521,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "Read-only shadow replay and 8 KiB envelope admission qualification without granting automatic demotion authority.",
-      "size_bytes": 26369,
-      "sha256": "3dad38cccbe11f3806473be093cc022fe1a3dd198f13db598c021c473216d8ee"
+      "size_bytes": 28055,
+      "sha256": "e4bb6e7ea67c28ec3f3075843b95ae181ec52dc3bba0f4c66fbf327f101231ea"
     },
     {
       "name": "pxl_procedure.py",
