@@ -381,3 +381,61 @@ def test_deriver_inventory_skips_windows_directory_junction(tmp_path):
         assert not any('secret_cli.py' in p or 'linked_ext' in p for p in pkt['inventory'])
     finally:
         junc.rmdir()
+
+
+def test_deriver_3tier_bfs_finds_deep_src_module_and_local_venv_and_blocks_cli_flags_probe_escape(tmp_path):
+    storage = tmp_path / 'storage'
+    skill_dir = tmp_path / 'deep-pkg'
+    skill_dir.mkdir()
+    (skill_dir / 'SKILL.md').write_text('---\nname: deep-pkg\ndescription: Deep namespace pkg\n---\nUse python -m org.ns.pkg.\n', encoding='utf-8')
+    (skill_dir / 'pyproject.toml').write_text('[project]\nname = "deep-pkg"\n', encoding='utf-8')
+    # Create noisy alphabetically-earlier directory that must NOT starve src/!
+    noisy = skill_dir / 'aaa_data'
+    noisy.mkdir()
+    for i in range(40):
+        (noisy / f'blob_{i:02d}.txt').write_text('noise\n', encoding='utf-8')
+    deep_cli = skill_dir / 'src' / 'org' / 'ns' / 'pkg' / 'cli.py'
+    deep_cli.parent.mkdir(parents=True)
+    deep_cli.write_text('def main(): pass\n', encoding='utf-8')
+    (deep_cli.parent / '__main__.py').write_text('from .cli import main\n', encoding='utf-8')
+    venv_py = skill_dir / '.venv' / ('Scripts' if __import__('os').name == 'nt' else 'bin') / ('python.exe' if __import__('os').name == 'nt' else 'python')
+    venv_py.parent.mkdir(parents=True)
+    venv_py.write_bytes(b'stub')
+
+    cap = bundles.capture_bundle(skill_dir, name='deep-pkg', storage_root=storage)
+    managed.adopt_snapshot(cap['bundle_id'], cap['snapshot_id'], skill_id='deep-pkg', storage_root=storage)
+
+    pkt = deriver.collect_skill_derivation_packet('deep-pkg', storage_root=storage)
+    assert pkt['local_venv'] == '.venv'
+    assert 'src/org/ns/pkg/cli.py' in pkt['inventory']
+    assert 'src/org/ns/pkg/cli.py' in [e['path'] for e in pkt['excerpts']]
+
+    # Probe cli_flags args allow strict JSON pointers ('/with/power') but refuse external/file paths.
+    ok_spec = _valid_candidate_spec()
+    ok_spec['runner'] = {'runtime': 'python_module', 'module': 'org.ns.pkg', 'runtime_source_dirs': ['src'], 'runtime_source_exts': ['.py'], 'venv': '.venv'}
+    ok_spec['steps']['plan'] = {
+        'instructions': 'emit flags', 'payload_format': 'cli_flags', 'payload_field': 'edits', 'payload_type': 'list',
+        'allowed_flags': {
+            '--set': {'arity': 2, 'description': 'set'},
+            '--output': {'arity': 1, 'description': 'output path'},
+        },
+    }
+    ok_spec['steps']['dry_run']['argv'] = ['edit', '{target_file}', '--dry', '{payload_flags}']
+    ok_spec['steps']['apply']['argv'] = ['edit', '{target_file}', '{payload_flags}']
+    ok_spec['contract_probe']['payload_content'] = json.dumps([{'flag': '--set', 'args': ['/with/power', '0.5']}])
+    ok_spec['contract_probe']['steps'][1]['argv'] = ['edit', '{fixture_file}', '--dry', '{payload_flags}']
+    ok_spec['contract_probe']['steps'][2]['argv'] = ['edit', '{fixture_file}', '{payload_flags}']
+    validated_ok = proc.validate_procedure_spec(ok_spec)
+    deriver._verify_probe_argv_confined(validated_ok)
+    deriver._verify_snapshot_runtime_integrity(validated_ok, pkt, storage_root=storage)
+
+    for bad_payload in (
+        [{'flag': '--set', 'args': ['C:/secret/file.json', '0.5']}],
+        [{'flag': '--set', 'args': ['/outside/target.json', '0.5']}],
+        [{'flag': '--set', 'args': ['sub/outside', '0.5']}],
+        [{'flag': '--output', 'args': ['/outside/target']}],
+    ):
+        bad_cli_arg = deepcopy(ok_spec)
+        bad_cli_arg['contract_probe']['payload_content'] = json.dumps(bad_payload)
+        with pytest.raises(ValueError, match='PROCEDURE_PROBE_PAYLOAD_PATH_REFUSED'):
+            deriver._verify_probe_argv_confined(proc.validate_procedure_spec(bad_cli_arg))
