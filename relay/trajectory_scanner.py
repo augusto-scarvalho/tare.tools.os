@@ -634,6 +634,41 @@ def scan_session(
             },
         ))
 
+    # Inspect custody/reviews/*/receipt.json (symlink-safe & size-bounded) for boundary & read coverage (AQA-05).
+    from . import review_handoff
+    review_stats, review_warnings = review_handoff.scan_session_reviews(custody)
+    warnings.extend(review_warnings)
+    if review_stats['isolation_violations'] > 0:
+        findings.append(_finding(
+            'REVIEW_ISOLATION_VIOLATION',
+            category='contract_violation',
+            severity='high',
+            message=(
+                f"Review boundary isolation violation in {review_stats['isolation_violations']} review(s): "
+                'implementer report or transcript appeared inside auditor request.json.'
+            ),
+            evidence={'isolation_violations': review_stats['isolation_violations']},
+        ))
+    if review_stats['accept_with_unread_changed'] > 0:
+        has_unread_code = review_stats['accept_with_unread_code'] > 0
+        findings.append(_finding(
+            'REVIEW_COVERAGE_GAP',
+            category='process_violation',
+            severity='medium' if has_unread_code else 'low',
+            message=(
+                f"ACCEPT verdict(s) with unread changed candidate files: "
+                f"{review_stats['accept_with_unread_changed']}/{review_stats['accept_reviews']} "
+                f"(code={review_stats['accept_with_unread_code']}, undeclared={review_stats['accept_undeclared_unread']})."
+            ),
+            evidence={
+                'accept_reviews': review_stats['accept_reviews'],
+                'accept_with_unread_changed': review_stats['accept_with_unread_changed'],
+                'accept_with_unread_code': review_stats['accept_with_unread_code'],
+                'accept_undeclared_unread': review_stats['accept_undeclared_unread'],
+                'samples': review_stats['unread_samples'],
+            },
+        ))
+
     # Compose contract_oracles (AQA-06) without duplicating oracle logic.
     oracle_violations_count = 0
     if include_oracles:
@@ -681,6 +716,9 @@ def scan_session(
             'max_partial_streak': max_partial_streak,
             'oracle_violations': oracle_violations_count,
             'units_executed': int((unit_stats or {}).get('units_executed') or 0),
+            'reviews_scanned': int(review_stats['reviews_scanned']),
+            'accept_with_unread_changed': int(review_stats['accept_with_unread_changed']),
+            'multi_read_request_audits': int(review_stats['multi_read_request_audits']),
         },
         'summary': {
             'total_findings': len(findings),

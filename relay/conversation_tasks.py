@@ -710,7 +710,7 @@ def _unchanged_out_of_scope_blocker(config, task, plan, previous):
 def retained_delivery(output):
     result={k:output[k] for k in ('verdict','applied','files','reason','route','receipt','targets',
         'source_state','candidate','worker','folder_access_request','implementer_report','implementation_stop',
-        'scope_needed','checks_proposal_outcome','goal_drift','goal_drift_stop',
+        'handoff_index','scope_needed','checks_proposal_outcome','goal_drift','goal_drift_stop',
         'out_of_scope_blockers','out_of_scope_blocker_state') if k in output}
     if output.get('audit'):
         # The labels are kept as well: confirm_apply's refusal has no review session to classify again (labelled).
