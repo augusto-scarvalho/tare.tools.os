@@ -209,30 +209,33 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest='command', required=True)
     analyze = commands.add_parser('analyze', allow_abbrev=False,
-                                  help='Check the known Work recipe or a declarative procedure without executing it.')
+                                  help='Check the known Work recipe or a local declarative skill procedure without executing it.')
     src_group = analyze.add_mutually_exclusive_group()
     src_group.add_argument('--plan', type=Path, help='Explicit work-recipe/1 JSON; otherwise the static recipe.')
-    src_group.add_argument('--procedure', help='Declarative host procedure id (e.g. pxl.scene_edit/v1).')
+    src_group.add_argument('--spec', type=Path, help='Local skill-procedure-spec/1 JSON file to compile and inspect.')
+    src_group.add_argument('--skill', dest='analyze_skill', help='Managed skill id whose local procedure spec to analyze.')
+    analyze.add_argument('--procedure', help='Procedure id stored under --skill (defaults to the bound procedure).')
     analyze.add_argument('--format', choices=('text', 'json'), default='text')
 
     run_proc = commands.add_parser('run-procedure', allow_abbrev=False,
-                                   help='Run or resume a declarative host procedure (e.g. pxl.scene_edit/v1).')
-    run_proc.add_argument('procedure_id', help='Declarative procedure id (e.g. pxl.scene_edit/v1).')
-    run_proc.add_argument('--workspace', type=Path, required=True, help='Workspace directory containing the target art file.')
-    run_proc.add_argument('--art', required=True, help='Relative path of the .px.js file inside --workspace.')
-    run_proc.add_argument('--scene', required=True, help='Target scene name inside --art.')
-    run_proc.add_argument('--prompt', required=True, help='Edit request for the scene.')
+                                   help='Run or resume an agnostic local declarative skill procedure.')
+    run_proc.add_argument('procedure_id', help='Declarative procedure id (e.g. tool.task/v1).')
+    run_proc.add_argument('--workspace', type=Path, required=True, help='Workspace directory containing --target.')
+    run_proc.add_argument('--target', required=True, help='Relative path of the target file inside --workspace.')
+    run_proc.add_argument('--prompt', required=True, help='Task / edit request for the target.')
     run_proc.add_argument('--run-dir', type=Path, required=True, help='State/evidence directory (must lie outside --workspace).')
-    skill_src = run_proc.add_mutually_exclusive_group()
-    skill_src.add_argument('--skill', default=None, help='Managed skill id binding this procedure (default: pxl-pixel-art).')
-    skill_src.add_argument('--skill-root', type=Path, default=None, help='Explicit local skill directory containing bin/pxl.js.')
+    run_proc.add_argument('--param', action='append', default=None, dest='params',
+                          help='Repeatable key=value parameter declared by the procedure spec.')
+    skill_src = run_proc.add_mutually_exclusive_group(required=True)
+    skill_src.add_argument('--skill', default=None, help='Managed skill id storing & binding this local procedure spec.')
+    skill_src.add_argument('--spec', type=Path, default=None, help='Explicit local skill-procedure-spec/1 JSON file (requires --skill-root).')
+    run_proc.add_argument('--skill-root', type=Path, default=None, help='Local skill directory containing runner.entrypoint (used with --spec).')
     run_proc.add_argument('--verify-contract', action='store_true',
                           help='Run deterministic CLI contract probe before executing when using --skill.')
-    run_proc.add_argument('--route', default=None, help='Explicit multimodal CLI route name (default: ranked implementer route).')
-    run_proc.add_argument('--max-revisions', type=int, default=3, help='Maximum edit/review rounds (1..5, default 3).')
-    run_proc.add_argument('--find', default=None, help='Optional pxl inspect --find filter words.')
+    run_proc.add_argument('--route', default=None, help='Explicit CLI route name (default: ranked implementer route).')
+    run_proc.add_argument('--max-revisions', type=int, default=None, help='Override revision budget within spec bounds.')
     run_proc.add_argument('--approve-write', action='store_true',
-                          help='Explicitly authorize workspace writes (omitting runs inspect -> plan_ops -> dry_run only).')
+                          help='Explicitly authorize workspace writes (omitting runs observe -> plan -> dry_run only).')
     run_proc.add_argument('--resume', action='store_true', help='Resume an existing run in --run-dir.')
     run_proc.add_argument('--format', choices=('text', 'json'), default='text')
 
@@ -246,7 +249,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == 'reconcile-procedure':
-            from . import pxl_procedure as proc
+            from . import skill_procedure as proc
             reconciled = proc.reconcile_unknown(
                 args.run_dir,
                 resolution=args.resolution,
@@ -255,33 +258,53 @@ def main(argv=None):
             out = {
                 'status': reconciled['status'],
                 'reconciliation': reconciled.get('reconciliation'),
-                'art_file': reconciled['art_file'],
-                'scene': reconciled['scene'],
+                'procedure_id': reconciled['procedure_id'],
+                'target_file': reconciled['target_file'],
+                'params': reconciled.get('params') or {},
             }
             if args.format == 'json':
                 print(json.dumps(out, ensure_ascii=False, indent=2))
             else:
-                print(f"Reconciled ({args.resolution}): status={out['status']} target={out['art_file']}")
+                print(f"Reconciled ({args.resolution}): status={out['status']} target={out['target_file']}")
             return 0
         if args.command == 'run-procedure':
-            from . import pxl_procedure as proc
-            if args.procedure_id != proc.PROCEDURE_ID:
-                raise ValueError(f'PROCEDURE_UNSUPPORTED: {args.procedure_id}')
+            from . import skill_procedure as proc
+            parsed_params: dict[str, str] = {}
+            for raw_kv in (args.params or ()):
+                if '=' not in raw_kv:
+                    raise ValueError(f'PROCEDURE_PARAM_SYNTAX_INVALID: expected key=value, got {raw_kv!r}')
+                k, v = raw_kv.split('=', 1)
+                k = k.strip()
+                if not k:
+                    raise ValueError('PROCEDURE_PARAM_SYNTAX_INVALID: empty parameter name')
+                if k in parsed_params:
+                    raise ValueError(f'PROCEDURE_PARAM_DUPLICATE: {k}')
+                parsed_params[k] = v
+
             min_model_class = None
             skill_meta = {}
-            if args.skill_root is not None:
+            if args.spec is not None:
+                if args.skill_root is None:
+                    raise ValueError('PROCEDURE_SKILL_ROOT_REQUIRED: --skill-root is required when using --spec')
+                spec = proc.load_procedure_spec_file(args.spec)
+                if spec['procedure_id'] != args.procedure_id:
+                    raise ValueError(
+                        f"PROCEDURE_ID_MISMATCH: spec declares {spec['procedure_id']!r}, not {args.procedure_id!r}"
+                    )
                 skill_root = args.skill_root
-                probe = proc.probe_pxl_contract(skill_root)
+                probe = proc.probe_procedure_contract(spec, skill_root)
                 if probe['status'] != 'COMPATIBLE':
                     raise ValueError(f"PROCEDURE_CONTRACT_BROKEN: {probe.get('failed_step')}: {probe.get('detail')}")
                 contract_status = 'VERIFIED'
             else:
-                skill_id = args.skill or 'pxl-pixel-art'
+                if args.skill_root is not None:
+                    raise ValueError('PROCEDURE_SKILL_ROOT_CONFLICT: do not combine --skill with --skill-root')
                 skill_meta = proc.resolve_managed_skill_for_procedure(
-                    skill_id,
+                    args.skill,
                     args.procedure_id,
                     verify_contract=bool(args.verify_contract),
                 )
+                spec = skill_meta['spec']
                 skill_root = Path(skill_meta['skill_root'])
                 contract_status = skill_meta['contract_status']
                 min_model_class = skill_meta.get('min_model_class')
@@ -291,19 +314,23 @@ def main(argv=None):
                 role='implementer',
             )
             model_name = (deployment.get('native_profile') or {}).get('model')
-            plan_fn, review_fn = proc.make_model_hooks(deployment, role='implementer')
-            receipt = proc.run_scene_edit_procedure(
+            plan_fn, review_fn = proc.make_model_hooks(
+                deployment,
+                procedure_id=spec['procedure_id'],
+                role='implementer',
+            )
+            receipt = proc.run_procedure(
+                spec,
                 workspace_root=args.workspace,
-                art_file=args.art,
-                scene=args.scene,
+                target_file=args.target,
                 prompt=args.prompt,
                 skill_root=skill_root,
                 run_dir=args.run_dir,
-                plan_ops_fn=plan_fn,
-                review_shot_fn=review_fn,
+                plan_fn=plan_fn,
+                review_fn=review_fn,
+                params=parsed_params,
                 allow_write=bool(args.approve_write),
                 max_revisions=args.max_revisions,
-                find_query=args.find,
                 contract_status=contract_status,
                 skill_origin_git_head=skill_meta.get('origin_git_head'),
                 skill_snapshot_id=skill_meta.get('snapshot_id'),
@@ -314,16 +341,33 @@ def main(argv=None):
             print(json.dumps(receipt, ensure_ascii=False, indent=2) if args.format == 'json'
                   else proc.render_procedure_receipt(receipt))
             return 0 if receipt['status'] in ('ACCEPTED', 'ESCALATED_TO_FREE_AGENT') else 2
-        if args.procedure is not None:
-            from . import pxl_procedure as proc
+        if args.spec is not None or args.analyze_skill is not None:
+            from . import skill_procedure as proc
+            if args.spec is not None:
+                if args.procedure is not None:
+                    raise ValueError('Do not combine --spec with --procedure')
+                spec = proc.load_procedure_spec_file(args.spec)
+            else:
+                pid = args.procedure
+                if not pid:
+                    from . import managed_skills as managed
+                    view = managed.effective_view(args.analyze_skill)
+                    pid = (view.get('procedure') or {}).get('procedure_id')
+                    if not pid:
+                        raise ValueError(
+                            f'PROCEDURE_SKILL_NOT_BOUND: {args.analyze_skill!r} has no bound procedure; pass --procedure <id>'
+                        )
+                spec = proc.load_procedure_spec(args.analyze_skill, pid)
             compiled_proc = proc.compile_procedure(
-                proc.procedure_recipe(args.procedure),
+                spec,
                 capabilities=proc.procedure_capabilities(),
                 allowed_effects=proc.procedure_effects(),
             )
             print(json.dumps(compiled_proc, ensure_ascii=False, indent=2) if args.format == 'json'
                   else proc.render_compiled_procedure(compiled_proc))
             return 0
+        if args.procedure is not None:
+            raise ValueError('Specify --skill <skill_id> together with --procedure <id> (or use --spec <file.json>)')
         if args.plan is None:
             plan = recipe()
         else:
