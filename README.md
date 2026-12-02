@@ -23,6 +23,11 @@ runs your checks, has an independent model review the result, and only then appl
   [HTTP API providers](docs/guides/HTTP_API_PROVIDERS.md).
 - **Evidence, not claims.** Every model call, tool effect, check and review is journaled. A change is applied only
   after its checks pass and an independent review accepts it, and an interrupted run is never silently replayed.
+- **Procedural skills, derived from any local CLI.** Import any local skill bundle and let Tare analyze its CLI,
+  derive a pure-data local procedure spec, verify it with an isolated contract probe, and run deterministic host
+  plumbing (`observe -> dry-run -> apply -> verify`) around creative model planning/review — with zero skill-specific
+  code hardcoded in Tare and first-class `escalate` exits back to free editing. See
+  [managed skills](docs/guides/SKILLS.md) and [procedural skills](docs/guides/SKILL_PROCEDURES.md).
 - **Durable history.** Conversations, plans and receipts live outside your projects and survive restarts and
   updates.
 
@@ -76,6 +81,7 @@ A managed installation (prebuilt bundles with automatic updates and rollback) is
 | `tare` / `tare console` | The terminal UI: conversations, approvals, history, model and role choices. |
 | `tare-ops agent` | A single native agent session from a script or another terminal. |
 | `tare-ops run <WorkId>` | Executing and settling an explicit Work from a backlog graph ([guide](docs/guides/WORK_RUN.md)). |
+| `tare skills` & `tare workflow run-procedure` | Capturing managed skills, automatically deriving local CLI procedures, and running fail-closed procedural workflows ([skills](docs/guides/SKILLS.md), [procedural skills](docs/guides/SKILL_PROCEDURES.md)). |
 | `tare serve`, CLI and MCP | Other frontends and editors ([CLI and MCP](docs/guides/CLI_MCP.md)). |
 
 ## Repository layout

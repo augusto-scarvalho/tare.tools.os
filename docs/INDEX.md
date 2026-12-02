@@ -36,6 +36,9 @@ documents are the reference.
   blocks Claude Code, Codex and AGY add on their own (remove or replace where allowed) and tare's protocol texts.
 - [Managed skills and inert bundle snapshots](guides/SKILLS.md): `/skills` and `tare skills`; inert local bundle
   capture, configurable overlays and typed parameters, explicit upstream diffs, runtime bindings and per-session freezing.
+- [Procedural skills: deriving and running host-controlled CLI workflows](guides/SKILL_PROCEDURES.md): `tare skills derive-procedure`,
+  `tare skills procedure`, and `tare workflow run-procedure`; 100% skill-agnostic pure-data local specs, isolated CLI
+  contract probing, composite multimodal sheets, write-ahead `UNKNOWN` reconciliation, and when to decline or escalate.
 - [Ways of working](guides/WAYS_OF_WORKING.md): the four answer forms of a session (direct by default, three
   opt-in experiments).
 - [Delegated planning](guides/DELEGATED_PLANNING.md): the separate planner used for changes and its
