@@ -50,12 +50,14 @@ def _ms(buckets, verdict):
         buckets['count'] += 1
 
 
-def summarize(audit_path, shadow_path):
-    """Aggregate the two judge logs into plain counts the report renders."""
+def summarize(audit_path, shadow_path, *, answer_path=None, explore_path=None):
+    """Aggregate the cheap judge logs into plain counts the report renders."""
     summary = {
         'materiality': {'rows': 0, 'findings': 0, 'demoted': 0, 'both': 0, 'agree': 0},
         'fix': {'rows': 0, 'items': 0, 'new': 0, 'proportion': {j: {} for j in JUDGES}},
         'shadow': {'rows': 0, 'answered': {j: 0 for j in JUDGES}, 'match': {j: 0 for j in JUDGES}},
+        'answer': {'rows': 0, 'judged': 0, 'escalated': 0, 'no_judge': 0, 'ms': {j: {'total': 0.0, 'count': 0} for j in JUDGES}},
+        'explore': {'rows': 0, 'by_status': {}, 'ms': {'total': 0.0, 'count': 0}},
         'ms': {j: {'total': 0.0, 'count': 0} for j in JUDGES},
     }
     for row in _rows(audit_path):
@@ -102,6 +104,28 @@ def summarize(audit_path, shadow_path):
             s['answered'][judge] += 1
             if TIER_INDEX.get(verdict['choice']) == final_tier:
                 s['match'][judge] += 1
+    if answer_path is not None:
+        a = summary['answer']
+        for row in _rows(answer_path):
+            a['rows'] += 1
+            if row.get('no_judge') is True or not any(_answered(row.get(j)) for j in JUDGES):
+                a['no_judge'] += 1
+            else:
+                a['judged'] += 1
+            if row.get('escalate') is True:
+                a['escalated'] += 1
+            for judge in JUDGES:
+                _ms(a['ms'][judge], row.get(judge))
+    if explore_path is not None:
+        e = summary['explore']
+        for row in _rows(explore_path):
+            e['rows'] += 1
+            st = str(row.get('status') or 'unknown')
+            e['by_status'][st] = e['by_status'].get(st, 0) + 1
+            ms_val = row.get('ms')
+            if isinstance(ms_val, (int, float)) and not isinstance(ms_val, bool):
+                e['ms']['total'] += ms_val
+                e['ms']['count'] += 1
     return summary
 
 
@@ -135,6 +159,18 @@ def render(storage, s):
             lines.append(f"  {judge}: {ms['total'] / ms['count']:.1f} ms (n={ms['count']})")
         else:
             lines.append(f'  {judge}: no timing')
+    ans = s.get('answer') or {}
+    if ans.get('rows'):
+        lines.append(
+            f"answer-judge: {ans['rows']} rows, {ans['judged']} judged, "
+            f"{ans['escalated']} escalated, {ans['no_judge']} no-judge"
+        )
+    exp = s.get('explore') or {}
+    if exp.get('rows'):
+        st_str = ', '.join(f'{k} {v}' for k, v in sorted((exp.get('by_status') or {}).items()))
+        exp_ms = exp.get('ms') or {}
+        ms_note = f", mean {exp_ms['total'] / exp_ms['count']:.1f} ms" if exp_ms.get('count') else ''
+        lines.append(f"explore-judge: {exp['rows']} rows ({st_str}{ms_note})")
     return '\n'.join(lines)
 
 
@@ -155,7 +191,12 @@ def main(argv=None):
             print(f'audit_report: {exc}', file=sys.stderr)
             return 2
     serve = storage / 'serve'
-    print(render(storage, summarize(serve / 'audit-judge.jsonl', serve / 'jev-shadow.jsonl')))
+    print(render(storage, summarize(
+        serve / 'audit-judge.jsonl',
+        serve / 'jev-shadow.jsonl',
+        answer_path=serve / 'answer-judge.jsonl',
+        explore_path=serve / 'explore-judge.jsonl',
+    )))
     return 0
 
 

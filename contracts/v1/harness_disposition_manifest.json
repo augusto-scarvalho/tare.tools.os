@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 451,
+  "total_modules": 452,
   "modules": [
     {
       "name": "acceptances.py",
@@ -2011,8 +2011,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator-facing reports on its serve and audit policy.",
-      "size_bytes": 6776,
-      "sha256": "cee7217aa8ceea306ab4e336f4ba3178946bc36cec08208ffbf13b37f1da700e"
+      "size_bytes": 8679,
+      "sha256": "0b0d043273d0929f287ae2c009d0223dbaf81c2b5500046915043079d3823e1f"
     },
     {
       "name": "backlog_delivery.py",
@@ -4513,6 +4513,16 @@
       "rationale": "Read-only failure/shortcut/process-violation projection over recorded custody without a parallel telemetry store.",
       "size_bytes": 37736,
       "sha256": "494b6e39fd417b1f391f9e5752d4541083728f5cdeef4b7bd2a84785f263a40d"
+    },
+    {
+      "name": "triage_qualification.py",
+      "path": "tare.tools.os/relay/triage_qualification.py",
+      "summary": "Read-only AQA-04 / DEC-04 shadow qualification of JEV/local materiality triage over saved REVISE reviews.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "Read-only shadow replay and 8 KiB envelope admission qualification without granting automatic demotion authority.",
+      "size_bytes": 26369,
+      "sha256": "3dad38cccbe11f3806473be093cc022fe1a3dd198f13db598c021c473216d8ee"
     }
   ]
 }
