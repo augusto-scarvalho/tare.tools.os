@@ -85,3 +85,21 @@ def test_missing_logs_render_an_empty_report(tmp_path, capsys):
     assert 'jev-shadow: 0 rows' in out
     assert 'jev tier pick matches final_tier: 0 of 0' in out
     assert 'jev: no timing' in out and 'local: no timing' in out
+
+
+def test_report_includes_answer_judge_and_explore_judge_logs(logs, capsys):
+    serve = logs / 'serve'
+    (serve / 'answer-judge.jsonl').write_text(
+        json.dumps({'ts': 't1', 'local': pick('announced', .95, 'qwen38-gsq', 120), 'escalate': True, 'no_judge': False}) + '\n'
+        + json.dumps({'ts': 't2', 'no_judge': True, 'escalate': False}) + '\n',
+        encoding='utf-8',
+    )
+    (serve / 'explore-judge.jsonl').write_text(
+        json.dumps({'ts': 't1', 'status': 'COMPLETED', 'ms': 300}) + '\n'
+        + json.dumps({'ts': 't2', 'status': 'COMPLETED', 'ms': 500}) + '\n',
+        encoding='utf-8',
+    )
+    assert audit_report.main(['--storage', str(logs)]) == 0
+    out = capsys.readouterr().out
+    assert 'answer-judge: 2 rows, 1 judged, 1 escalated, 1 no-judge' in out
+    assert 'explore-judge: 2 rows (COMPLETED 2, mean 400.0 ms)' in out
