@@ -52,9 +52,18 @@ PLACEHOLDER_RE = re.compile(r'\{([^{}]+)\}')
 SAFE_FILENAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 EXT_RE = re.compile(r'^\.[a-z0-9][a-z0-9._-]{0,15}$')
 HEX_RE = re.compile(r'^[0-9a-fA-F]{2,64}$')
+PYTHON_MODULE_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){0,7}$')
+JSON_PATH_RE = re.compile(r'^[A-Za-z0-9_.-]{1,128}$')
+NUMERIC_ARG_RE = re.compile(r'^-?(?:\d+\.?\d*|\.\d+)$')
+_WIN_DRIVE_RE = re.compile(r'^[A-Za-z]:')
 
-ALLOWED_RUNTIMES = frozenset({'node', 'python', 'executable'})
+ALLOWED_RUNTIMES = frozenset({'node', 'python', 'python_module', 'executable'})
+ALLOWED_PAYLOAD_FORMATS = frozenset({'json_file', 'cli_flags'})
 ALLOWED_PAYLOAD_TYPES = frozenset({'list', 'object'})
+MAX_EXTRACT_VARS = 8
+MAX_FOLLOWUP_COMMANDS = 2
+MAX_ALLOWED_FLAGS = 16
+MAX_FLAG_ARITY = 4
 DEFAULT_MAX_REVISIONS = 3
 HARD_MAX_REVISIONS = 5
 DEFAULT_CMD_TIMEOUT_S = 45.0
@@ -200,13 +209,28 @@ def _is_safe_rel_path(raw: str) -> bool:
     return bool(parts) and all(p not in ('', '.', '..') for p in parts)
 
 
-def _validate_argv_template(argv, *, declared_params: set[str], allowed_placeholders: frozenset[str], label: str) -> list[str]:
+def _validate_argv_template(
+    argv,
+    *,
+    declared_params: set[str],
+    allowed_placeholders: frozenset[str],
+    declared_observed: frozenset[str] = frozenset(),
+    allow_payload_flags: bool = False,
+    label: str,
+) -> list[str]:
     if not isinstance(argv, list) or not argv or len(argv) > 32:
         raise ValueError(f'PROCEDURE_SPEC_INVALID: {label} must be a non-empty list of <= 32 tokens')
     out: list[str] = []
     for tok in argv:
         if not isinstance(tok, str) or not tok or len(tok) > 256 or any(c in tok for c in ('\x00', '\r', '\n')):
             raise ValueError(f'PROCEDURE_SPEC_INVALID: invalid token in {label}')
+        if tok == '{payload_flags}':
+            if not allow_payload_flags:
+                raise ValueError(f'PROCEDURE_SPEC_INVALID: {{payload_flags}} is only allowed when payload_format="cli_flags" ({label})')
+            out.append(tok)
+            continue
+        if '{payload_flags}' in tok:
+            raise ValueError(f'PROCEDURE_SPEC_INVALID: {{payload_flags}} must be a standalone token in {label}')
         # Verify balanced braces and closed placeholder set.
         stripped = PLACEHOLDER_RE.sub('', tok)
         if '{' in stripped or '}' in stripped:
@@ -216,10 +240,92 @@ def _validate_argv_template(argv, *, declared_params: set[str], allowed_placehol
                 pname = ph.split(':', 1)[1]
                 if pname not in declared_params:
                     raise ValueError(f'PROCEDURE_SPEC_INVALID: undeclared parameter placeholder {ph!r} in {label}')
+            elif ph.startswith('observed:'):
+                oname = ph.split(':', 1)[1]
+                if oname not in declared_observed:
+                    raise ValueError(f'PROCEDURE_SPEC_INVALID: undeclared observed placeholder {ph!r} in {label}')
             elif ph not in allowed_placeholders:
                 raise ValueError(f'PROCEDURE_SPEC_INVALID: disallowed placeholder {ph!r} in {label}')
         out.append(tok)
     return out
+
+
+def _validate_extract_json(raw, *, label: str) -> dict[str, str]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict) or len(raw) > MAX_EXTRACT_VARS:
+        raise ValueError(f'PROCEDURE_SPEC_INVALID: {label} must be an object with <= {MAX_EXTRACT_VARS} entries')
+    out: dict[str, str] = {}
+    for k, v in raw.items():
+        if not isinstance(k, str) or not PARAM_NAME_RE.fullmatch(k):
+            raise ValueError(f'PROCEDURE_SPEC_INVALID: invalid variable name {k!r} in {label}')
+        if (
+            not isinstance(v, str)
+            or not JSON_PATH_RE.fullmatch(v)
+            or v.startswith('.')
+            or v.endswith('.')
+            or '..' in v
+        ):
+            raise ValueError(f'PROCEDURE_SPEC_INVALID: invalid JSON path {v!r} for {k!r} in {label}')
+        out[k] = v
+    return out
+
+
+def _validate_allowed_flags(raw, *, label: str) -> dict[str, dict]:
+    if not isinstance(raw, dict) or not raw or len(raw) > MAX_ALLOWED_FLAGS:
+        raise ValueError(f'PROCEDURE_SPEC_INVALID: {label} must be a non-empty object with <= {MAX_ALLOWED_FLAGS} flags')
+    out: dict[str, dict] = {}
+    for flag, fspec in raw.items():
+        _validate_flag_token(flag, label=f'{label}[{flag!r}]')
+        if not isinstance(fspec, dict):
+            raise ValueError(f'PROCEDURE_SPEC_INVALID: {label}[{flag!r}] must be an object')
+        arity = fspec.get('arity', 1)
+        if type(arity) is not int or not (0 <= arity <= MAX_FLAG_ARITY):
+            raise ValueError(f'PROCEDURE_SPEC_INVALID: {label}[{flag!r}].arity must be int in 0..{MAX_FLAG_ARITY}')
+        fdesc = fspec.get('description', '')
+        if not isinstance(fdesc, str) or len(fdesc) > 200:
+            raise ValueError(f'PROCEDURE_SPEC_INVALID: {label}[{flag!r}].description invalid')
+        out[flag] = {'arity': arity, 'description': fdesc.strip()}
+    return out
+
+
+def _validate_cli_flags_payload(payload, *, allowed_flags: dict[str, dict], max_items: int) -> tuple[list[dict], list[str]]:
+    """Fail-closed validation of structured `cli_flags` edits into normalized items and flat argv tokens."""
+    if not isinstance(payload, list) or not payload or len(payload) > max_items:
+        raise ValueError('PROCEDURE_PAYLOAD_INVALID')
+    norm_items: list[dict] = []
+    flat_tokens: list[str] = []
+    for item in payload:
+        if not isinstance(item, dict) or set(item) != {'flag', 'args'}:
+            raise ValueError('PROCEDURE_PAYLOAD_FLAG_ITEM_INVALID')
+        flag = item['flag']
+        if not isinstance(flag, str) or flag not in allowed_flags:
+            raise ValueError(f'PROCEDURE_PAYLOAD_FLAG_REFUSED: {flag!r}')
+        raw_args = item['args']
+        expected_arity = allowed_flags[flag]['arity']
+        if not isinstance(raw_args, list) or len(raw_args) != expected_arity:
+            raise ValueError(f'PROCEDURE_PAYLOAD_FLAG_ARITY_INVALID: {flag} expects {expected_arity} arg(s)')
+        clean_args: list[str] = []
+        for raw_a in raw_args:
+            if isinstance(raw_a, bool):
+                s = 'true' if raw_a else 'false'
+            elif isinstance(raw_a, (int, float)):
+                if raw_a != raw_a or raw_a in (float('inf'), float('-inf')):
+                    raise ValueError('PROCEDURE_PAYLOAD_FLAG_ARG_INVALID')
+                s = str(raw_a)
+            elif isinstance(raw_a, str):
+                s = raw_a.strip()
+            else:
+                raise ValueError('PROCEDURE_PAYLOAD_FLAG_ARG_INVALID')
+            if not s or len(s) > 256 or any(ch in s for ch in ('\x00', '\r', '\n')):
+                raise ValueError('PROCEDURE_PAYLOAD_FLAG_ARG_INVALID')
+            if s.startswith('-') and not NUMERIC_ARG_RE.fullmatch(s):
+                raise ValueError(f'PROCEDURE_PAYLOAD_FLAG_ARG_REFUSED: {s!r}')
+            clean_args.append(s)
+        norm_items.append({'flag': flag, 'args': clean_args})
+        flat_tokens.append(flag)
+        flat_tokens.extend(clean_args)
+    return norm_items, flat_tokens
 
 
 def _validate_flag_token(val, *, label: str) -> str | None:
@@ -285,31 +391,70 @@ def validate_procedure_spec(raw: dict) -> dict:
     runtime = runner.get('runtime')
     if runtime not in ALLOWED_RUNTIMES:
         raise ValueError(f'PROCEDURE_SPEC_INVALID: runner.runtime must be one of {sorted(ALLOWED_RUNTIMES)}')
-    entrypoint = runner.get('entrypoint')
-    if not _is_safe_rel_path(entrypoint):
-        raise ValueError('PROCEDURE_SPEC_INVALID: runner.entrypoint must be a safe relative path inside skill_root')
-    src_dirs = runner.get('runtime_source_dirs')
-    if src_dirs is None:
-        src_dirs = [Path(entrypoint).parts[0]]
-    if not isinstance(src_dirs, list) or not src_dirs or len(src_dirs) > 16 or any(not _is_safe_rel_path(d) for d in src_dirs):
-        raise ValueError('PROCEDURE_SPEC_INVALID: runner.runtime_source_dirs must be a non-empty list of safe relative dirs')
-    src_exts = runner.get('runtime_source_exts')
-    if src_exts is None:
-        default_ext = Path(entrypoint).suffix.lower()
-        src_exts = [default_ext] if default_ext and EXT_RE.fullmatch(default_ext) else ['.js', '.ts', '.py']
-    if (
-        not isinstance(src_exts, list)
-        or not src_exts
-        or len(src_exts) > 16
-        or any(not isinstance(e, str) or not EXT_RE.fullmatch(e.lower()) for e in src_exts)
-    ):
-        raise ValueError('PROCEDURE_SPEC_INVALID: runner.runtime_source_exts must be a list of lowercase extensions')
-    norm_runner = {
-        'runtime': runtime,
-        'entrypoint': Path(entrypoint).as_posix(),
-        'runtime_source_dirs': sorted({Path(d).as_posix() for d in src_dirs}),
-        'runtime_source_exts': sorted({e.lower() for e in src_exts}),
-    }
+    raw_venv = runner.get('venv')
+    norm_venv: str | None = None
+    if raw_venv is not None:
+        if runtime not in ('python', 'python_module'):
+            raise ValueError('PROCEDURE_SPEC_INVALID: runner.venv is only valid for python or python_module runtimes')
+        if not _is_safe_rel_path(raw_venv):
+            raise ValueError('PROCEDURE_SPEC_INVALID: runner.venv must be a safe relative directory inside skill_root')
+        norm_venv = Path(raw_venv).as_posix()
+    if runtime == 'python_module':
+        module_name = runner.get('module')
+        if not isinstance(module_name, str) or not PYTHON_MODULE_RE.fullmatch(module_name):
+            raise ValueError('PROCEDURE_SPEC_INVALID: runner.module required (dotted Python module name) for python_module')
+        if runner.get('entrypoint') is not None:
+            raise ValueError('PROCEDURE_SPEC_INVALID: runner.entrypoint must be omitted/null for python_module')
+        src_dirs = runner.get('runtime_source_dirs')
+        if not isinstance(src_dirs, list) or not src_dirs or len(src_dirs) > 16 or any(not _is_safe_rel_path(d) for d in src_dirs):
+            raise ValueError('PROCEDURE_SPEC_INVALID: runner.runtime_source_dirs required for python_module')
+        src_exts = runner.get('runtime_source_exts')
+        if src_exts is None:
+            src_exts = ['.py']
+        if (
+            not isinstance(src_exts, list)
+            or not src_exts
+            or len(src_exts) > 16
+            or any(not isinstance(e, str) or not EXT_RE.fullmatch(e.lower()) for e in src_exts)
+        ):
+            raise ValueError('PROCEDURE_SPEC_INVALID: runner.runtime_source_exts must be a list of lowercase extensions')
+        norm_runner = {
+            'runtime': runtime,
+            'entrypoint': None,
+            'module': module_name,
+            'runtime_source_dirs': sorted({Path(d).as_posix() for d in src_dirs}),
+            'runtime_source_exts': sorted({e.lower() for e in src_exts}),
+            **({'venv': norm_venv} if norm_venv else {}),
+        }
+    else:
+        if runner.get('module') is not None:
+            raise ValueError('PROCEDURE_SPEC_INVALID: runner.module is only valid when runner.runtime == "python_module"')
+        entrypoint = runner.get('entrypoint')
+        if not _is_safe_rel_path(entrypoint):
+            raise ValueError('PROCEDURE_SPEC_INVALID: runner.entrypoint must be a safe relative path inside skill_root')
+        src_dirs = runner.get('runtime_source_dirs')
+        if src_dirs is None:
+            src_dirs = [Path(entrypoint).parts[0]]
+        if not isinstance(src_dirs, list) or not src_dirs or len(src_dirs) > 16 or any(not _is_safe_rel_path(d) for d in src_dirs):
+            raise ValueError('PROCEDURE_SPEC_INVALID: runner.runtime_source_dirs must be a non-empty list of safe relative dirs')
+        src_exts = runner.get('runtime_source_exts')
+        if src_exts is None:
+            default_ext = Path(entrypoint).suffix.lower()
+            src_exts = [default_ext] if default_ext and EXT_RE.fullmatch(default_ext) else ['.js', '.ts', '.py']
+        if (
+            not isinstance(src_exts, list)
+            or not src_exts
+            or len(src_exts) > 16
+            or any(not isinstance(e, str) or not EXT_RE.fullmatch(e.lower()) for e in src_exts)
+        ):
+            raise ValueError('PROCEDURE_SPEC_INVALID: runner.runtime_source_exts must be a list of lowercase extensions')
+        norm_runner = {
+            'runtime': runtime,
+            'entrypoint': Path(entrypoint).as_posix(),
+            'runtime_source_dirs': sorted({Path(d).as_posix() for d in src_dirs}),
+            'runtime_source_exts': sorted({e.lower() for e in src_exts}),
+            **({'venv': norm_venv} if norm_venv else {}),
+        }
 
     # Target confinement settings.
     target = raw.get('target') or {}
@@ -372,7 +517,7 @@ def validate_procedure_spec(raw: dict) -> dict:
     if not isinstance(obs, dict):
         raise ValueError('PROCEDURE_SPEC_INVALID: steps.observe required')
     obs_argv = _validate_argv_template(
-        obs.get('argv'), declared_params=declared_params, allowed_placeholders=frozenset({'target_file'}),
+        obs.get('argv'), declared_params=declared_params, allowed_placeholders=frozenset({'target_file', 'work_dir'}),
         label='steps.observe.argv',
     )
     opt_args = []
@@ -382,8 +527,33 @@ def validate_procedure_spec(raw: dict) -> dict:
         opt_args.append({
             'when_param': entry['when_param'],
             'argv': _validate_argv_template(
-                entry.get('argv'), declared_params=declared_params, allowed_placeholders=frozenset({'target_file'}),
+                entry.get('argv'), declared_params=declared_params,
+                allowed_placeholders=frozenset({'target_file', 'work_dir'}),
                 label=f'steps.observe.optional_args[{idx}].argv',
+            ),
+        })
+    obs_extract = _validate_extract_json(obs.get('extract_json'), label='steps.observe.extract_json')
+    obs_vars = frozenset(obs_extract)
+    raw_followups = obs.get('followup_commands') or []
+    if not isinstance(raw_followups, list) or len(raw_followups) > MAX_FOLLOWUP_COMMANDS:
+        raise ValueError(f'PROCEDURE_SPEC_INVALID: steps.observe.followup_commands must be a list of <= {MAX_FOLLOWUP_COMMANDS}')
+    norm_followups: list[dict] = []
+    seen_fnames: set[str] = set()
+    for idx, fcmd in enumerate(raw_followups):
+        if not isinstance(fcmd, dict):
+            raise ValueError(f'PROCEDURE_SPEC_INVALID: steps.observe.followup_commands[{idx}] must be an object')
+        fname = fcmd.get('name')
+        if not isinstance(fname, str) or not STEP_NAME_RE.fullmatch(fname) or fname in seen_fnames:
+            raise ValueError(f'PROCEDURE_SPEC_INVALID: duplicate or invalid followup command name {fname!r}')
+        seen_fnames.add(fname)
+        norm_followups.append({
+            'name': fname,
+            'argv': _validate_argv_template(
+                fcmd.get('argv'),
+                declared_params=declared_params,
+                allowed_placeholders=frozenset({'target_file', 'work_dir'}),
+                declared_observed=obs_vars,
+                label=f'steps.observe.followup_commands[{idx}].argv',
             ),
         })
     cap_art = None
@@ -398,14 +568,21 @@ def validate_procedure_spec(raw: dict) -> dict:
             ),
             'argv': _validate_argv_template(
                 ca.get('argv'), declared_params=declared_params,
-                allowed_placeholders=frozenset({'target_file', 'artifact_path'}),
+                allowed_placeholders=frozenset({'target_file', 'artifact_path', 'work_dir'}),
+                declared_observed=obs_vars,
                 label='steps.observe.capture_artifact.argv',
             ),
             'magic_hex': _validate_magic_hex(ca.get('magic_hex'), label='observe.capture_artifact.magic_hex'),
             'multimodal': bool(ca.get('multimodal', True)),
             'optional': bool(ca.get('optional', True)),
         }
-    norm_observe = {'argv': obs_argv, 'optional_args': opt_args, 'capture_artifact': cap_art}
+    norm_observe = {
+        'argv': obs_argv,
+        'optional_args': opt_args,
+        'capture_artifact': cap_art,
+        **({'extract_json': obs_extract} if obs_extract else {}),
+        **({'followup_commands': norm_followups} if norm_followups else {}),
+    }
 
     # plan
     plan = steps.get('plan')
@@ -414,12 +591,22 @@ def validate_procedure_spec(raw: dict) -> dict:
     plan_inst = plan.get('instructions')
     if not isinstance(plan_inst, str) or not plan_inst.strip() or len(plan_inst.encode('utf-8')) > 8192:
         raise ValueError('PROCEDURE_SPEC_INVALID: steps.plan.instructions required (<= 8192 bytes)')
+    payload_format = plan.get('payload_format', 'json_file')
+    if payload_format not in ALLOWED_PAYLOAD_FORMATS:
+        raise ValueError(f'PROCEDURE_SPEC_INVALID: steps.plan.payload_format must be one of {sorted(ALLOWED_PAYLOAD_FORMATS)}')
     payload_field = plan.get('payload_field', 'ops')
     if not isinstance(payload_field, str) or not PARAM_NAME_RE.fullmatch(payload_field):
         raise ValueError('PROCEDURE_SPEC_INVALID: steps.plan.payload_field invalid')
     payload_type = plan.get('payload_type', 'list')
     if payload_type not in ALLOWED_PAYLOAD_TYPES:
         raise ValueError(f'PROCEDURE_SPEC_INVALID: steps.plan.payload_type must be one of {sorted(ALLOWED_PAYLOAD_TYPES)}')
+    allowed_flags: dict[str, dict] | None = None
+    if payload_format == 'cli_flags':
+        if payload_type != 'list':
+            raise ValueError('PROCEDURE_SPEC_INVALID: steps.plan.payload_type must be "list" when payload_format == "cli_flags"')
+        allowed_flags = _validate_allowed_flags(plan.get('allowed_flags'), label='steps.plan.allowed_flags')
+    elif plan.get('allowed_flags') is not None:
+        raise ValueError('PROCEDURE_SPEC_INVALID: steps.plan.allowed_flags is only valid when payload_format == "cli_flags"')
     max_pbytes = plan.get('max_payload_bytes', MAX_PAYLOAD_JSON_BYTES)
     if type(max_pbytes) is not int or not (256 <= max_pbytes <= MAX_PAYLOAD_JSON_BYTES):
         raise ValueError('PROCEDURE_SPEC_INVALID: steps.plan.max_payload_bytes must be int in 256..65536')
@@ -428,13 +615,14 @@ def validate_procedure_spec(raw: dict) -> dict:
         raise ValueError('PROCEDURE_SPEC_INVALID: steps.plan.max_payload_items must be int in 1..64')
     norm_plan = {
         'instructions': plan_inst.strip(),
-        'payload_format': 'json_file',
+        'payload_format': payload_format,
         'payload_field': payload_field,
         'payload_type': payload_type,
         'max_payload_bytes': max_pbytes,
         'max_payload_items': max_pitems,
         'supports_crops': bool(plan.get('supports_crops', False)),
         'supports_allow': bool(plan.get('supports_allow', False)),
+        **({'allowed_flags': allowed_flags} if allowed_flags is not None else {}),
     }
 
     # dry_run
@@ -444,12 +632,17 @@ def validate_procedure_spec(raw: dict) -> dict:
     verify_diff = bool(dry.get('verify_single_file_diff', bool(norm_target['single_file_diff_header'])))
     if verify_diff and not norm_target['single_file_diff_header']:
         raise ValueError('PROCEDURE_SPEC_INVALID: verify_single_file_diff requires target.single_file_diff_header')
+    dry_argv = _validate_argv_template(
+        dry.get('argv'), declared_params=declared_params,
+        allowed_placeholders=frozenset({'target_file', 'payload_file', 'work_dir'}),
+        declared_observed=obs_vars,
+        allow_payload_flags=(payload_format == 'cli_flags'),
+        label='steps.dry_run.argv',
+    )
+    if payload_format == 'cli_flags' and '{payload_flags}' not in dry_argv:
+        raise ValueError('PROCEDURE_SPEC_INVALID: steps.dry_run.argv must include "{payload_flags}" for cli_flags payload_format')
     norm_dry = {
-        'argv': _validate_argv_template(
-            dry.get('argv'), declared_params=declared_params,
-            allowed_placeholders=frozenset({'target_file', 'payload_file'}),
-            label='steps.dry_run.argv',
-        ),
+        'argv': dry_argv,
         'allow_flag': _validate_flag_token(dry.get('allow_flag'), label='steps.dry_run.allow_flag'),
         'require_unchanged_target': bool(dry.get('require_unchanged_target', True)),
         'verify_single_file_diff': verify_diff,
@@ -459,14 +652,23 @@ def validate_procedure_spec(raw: dict) -> dict:
     app = steps.get('apply')
     if not isinstance(app, dict):
         raise ValueError('PROCEDURE_SPEC_INVALID: steps.apply required')
+    app_argv = _validate_argv_template(
+        app.get('argv'), declared_params=declared_params,
+        allowed_placeholders=frozenset({'target_file', 'payload_file', 'work_dir'}),
+        declared_observed=obs_vars,
+        allow_payload_flags=(payload_format == 'cli_flags'),
+        label='steps.apply.argv',
+    )
+    if payload_format == 'cli_flags' and '{payload_flags}' not in app_argv:
+        raise ValueError('PROCEDURE_SPEC_INVALID: steps.apply.argv must include "{payload_flags}" for cli_flags payload_format')
+    app_extract = _validate_extract_json(app.get('extract_json'), label='steps.apply.extract_json')
     norm_apply = {
-        'argv': _validate_argv_template(
-            app.get('argv'), declared_params=declared_params,
-            allowed_placeholders=frozenset({'target_file', 'payload_file'}),
-            label='steps.apply.argv',
-        ),
+        'argv': app_argv,
         'allow_flag': _validate_flag_token(app.get('allow_flag'), label='steps.apply.allow_flag'),
+        **({'extract_json': app_extract} if app_extract else {}),
     }
+
+    verify_vars = obs_vars | frozenset(app_extract)
 
     # verify
     ver = steps.get('verify')
@@ -483,7 +685,8 @@ def validate_procedure_spec(raw: dict) -> dict:
             ),
             'argv': _validate_argv_template(
                 vr.get('argv'), declared_params=declared_params,
-                allowed_placeholders=frozenset({'target_file', 'artifact_path'}),
+                allowed_placeholders=frozenset({'target_file', 'artifact_path', 'work_dir'}),
+                declared_observed=verify_vars,
                 label='steps.verify.render.argv',
             ),
             'magic_hex': _validate_magic_hex(vr.get('magic_hex'), label='verify.render.magic_hex'),
@@ -501,7 +704,8 @@ def validate_procedure_spec(raw: dict) -> dict:
             ),
             'argv': _validate_argv_template(
                 vc.get('argv'), declared_params=declared_params,
-                allowed_placeholders=frozenset({'target_file', 'artifact_path', 'crop_rect'}),
+                allowed_placeholders=frozenset({'target_file', 'artifact_path', 'crop_rect', 'work_dir'}),
+                declared_observed=verify_vars,
                 label='steps.verify.crop.argv',
             ),
         }
@@ -513,7 +717,8 @@ def validate_procedure_spec(raw: dict) -> dict:
         ver_check = {
             'argv': _validate_argv_template(
                 vk.get('argv'), declared_params=declared_params,
-                allowed_placeholders=frozenset({'target_file'}),
+                allowed_placeholders=frozenset({'target_file', 'work_dir'}),
+                declared_observed=verify_vars,
                 label='steps.verify.check.argv',
             ),
             'require_zero_for_accept': bool(vk.get('require_zero_for_accept', True)),
@@ -584,11 +789,18 @@ def validate_procedure_spec(raw: dict) -> dict:
         raise ValueError('PROCEDURE_SPEC_INVALID: contract_probe.payload_content required (<= 64 KiB)')
     if fix_name == pay_name:
         raise ValueError('PROCEDURE_SPEC_INVALID: fixture_filename and payload_filename must differ')
+    if payload_format == 'cli_flags':
+        try:
+            probe_pay_parsed = json.loads(pay_content)
+        except ValueError as exc:
+            raise ValueError(f'PROCEDURE_SPEC_INVALID: contract_probe.payload_content must be JSON for cli_flags: {exc}') from exc
+        _validate_cli_flags_payload(probe_pay_parsed, allowed_flags=allowed_flags or {}, max_items=max_pitems)
     raw_psteps = probe.get('steps')
     if not isinstance(raw_psteps, list) or not raw_psteps or len(raw_psteps) > 12:
         raise ValueError('PROCEDURE_SPEC_INVALID: contract_probe.steps must contain 1..12 steps')
     norm_psteps: list[dict] = []
     seen_pnames: set[str] = set()
+    probe_observed: set[str] = set()
     for idx, ps in enumerate(raw_psteps):
         if not isinstance(ps, dict):
             raise ValueError(f'PROCEDURE_SPEC_INVALID: contract_probe.steps[{idx}] must be an object')
@@ -599,11 +811,17 @@ def validate_procedure_spec(raw: dict) -> dict:
         out_fn = ps.get('out_filename')
         if out_fn is not None:
             out_fn = _validate_filename_template(out_fn, label=f'contract_probe.steps[{idx}].out_filename')
-        allowed_ph = frozenset({'fixture_file', 'payload_file', *({'out_file'} if out_fn else ())})
+        allowed_ph = frozenset({'fixture_file', 'payload_file', 'work_dir', *({'out_file'} if out_fn else ())})
         p_argv = _validate_argv_template(
-            ps.get('argv'), declared_params=set(), allowed_placeholders=allowed_ph,
+            ps.get('argv'),
+            declared_params=set(),
+            allowed_placeholders=allowed_ph,
+            declared_observed=frozenset(probe_observed),
+            allow_payload_flags=(payload_format == 'cli_flags'),
             label=f'contract_probe.steps[{idx}].argv',
         )
+        step_extract = _validate_extract_json(ps.get('extract_json'), label=f'contract_probe.steps[{idx}].extract_json')
+        probe_observed.update(step_extract)
         exp_rc = ps.get('expect_rc', 0)
         if type(exp_rc) is not int or not (0 <= exp_rc <= 255):
             raise ValueError(f'PROCEDURE_SPEC_INVALID: contract_probe.steps[{idx}].expect_rc must be 0..255')
@@ -632,6 +850,7 @@ def validate_procedure_spec(raw: dict) -> dict:
             'verify_single_file_diff': p_verify_diff,
             'out_filename': out_fn,
             'expect_out_magic_hex': exp_magic,
+            **({'extract_json': step_extract} if step_extract else {}),
         })
     norm_probe = {
         'fixture_filename': fix_name,
@@ -758,7 +977,7 @@ def list_procedure_specs(skill_id: str | None = None, *, storage_root=None) -> l
                     'title': spec['title'],
                     'description': spec['description'],
                     'spec_sha256': spec_sha256(spec),
-                    'entrypoint': spec['runner']['entrypoint'],
+                    'entrypoint': spec['runner'].get('entrypoint') or spec['runner'].get('module') or '',
                     'runtime': spec['runner']['runtime'],
                     'path': str(fpath),
                 })
@@ -967,6 +1186,130 @@ def _resolve_confined_entrypoint(skill_root: Path | str, entrypoint: str) -> Pat
     return resolved
 
 
+def _resolve_confined_venv_python(skill_root: Path | str, venv_rel: str) -> str:
+    """Resolve a confined Python executable inside `<skill_root>/<venv_rel>` without escaping via links/junctions."""
+    from . import skill_bundles as _bundles
+    if not _is_safe_rel_path(venv_rel):
+        raise ValueError('PROCEDURE_VENV_INVALID')
+    root = Path(skill_root).resolve()
+    if not root.is_dir():
+        raise ValueError(f'PROCEDURE_SKILL_ROOT_MISSING: {root}')
+    cur = root
+    for part in Path(venv_rel).parts:
+        cur = cur / part
+        if not os.path.lexists(cur):
+            raise ValueError(f'PROCEDURE_VENV_MISSING: {cur}')
+        if _bundles._is_link_or_reparse(cur):
+            raise ValueError(f'PROCEDURE_VENV_SYMLINK_REFUSED: {venv_rel}')
+    venv_dir = cur.resolve()
+    if not venv_dir.is_relative_to(root) or not venv_dir.is_dir():
+        raise ValueError(f'PROCEDURE_VENV_MISSING: {venv_dir}')
+    candidates = (
+        [venv_dir / 'Scripts' / 'python.exe', venv_dir / 'bin' / 'python', venv_dir / 'bin' / 'python3']
+        if os.name == 'nt'
+        else [venv_dir / 'bin' / 'python', venv_dir / 'bin' / 'python3', venv_dir / 'Scripts' / 'python.exe']
+    )
+    for cand in candidates:
+        bin_dir = cand.parent
+        if not os.path.lexists(bin_dir) or _bundles._is_link_or_reparse(bin_dir):
+            continue
+        if not os.path.lexists(cand):
+            continue
+        if _bundles._is_link_or_reparse(cand):
+            if os.name == 'nt':
+                raise ValueError(f'PROCEDURE_VENV_SYMLINK_REFUSED: {cand}')
+            # On POSIX, standard `python3 -m venv` symlinks bin/python to the base Python interpreter;
+            # accept a POSIX symlink ONLY if its resolved target is a trusted host Python executable.
+            resolved_cand = cand.resolve()
+            trusted = {Path(sys.executable).resolve()}
+            base_exe = getattr(sys, '_base_executable', None)
+            if base_exe:
+                trusted.add(Path(base_exe).resolve())
+            for name in ('python3', 'python'):
+                found = shutil.which(name)
+                if found:
+                    trusted.add(Path(found).resolve())
+            if resolved_cand in trusted and resolved_cand.is_file():
+                return str(cand)
+            raise ValueError(f'PROCEDURE_VENV_SYMLINK_REFUSED: {cand}')
+        resolved_cand = cand.resolve()
+        if not resolved_cand.is_relative_to(venv_dir) or not resolved_cand.is_file():
+            raise ValueError(f'PROCEDURE_VENV_SYMLINK_REFUSED: {cand}')
+        return str(resolved_cand)
+    raise ValueError(f'PROCEDURE_VENV_PYTHON_MISSING: no python executable found under {venv_dir}')
+
+
+def _resolve_confined_python_module(
+    skill_root: Path | str,
+    module_name: str,
+    runtime_source_dirs: list[str],
+) -> list[str]:
+    """Verify `module_name` exists inside `skill_root`'s declared `runtime_source_dirs` (no links) and return PYTHONPATH roots."""
+    from . import skill_bundles as _bundles
+    if not isinstance(module_name, str) or not PYTHON_MODULE_RE.fullmatch(module_name):
+        raise ValueError('PROCEDURE_MODULE_INVALID')
+    root = Path(skill_root).resolve()
+    if not root.is_dir():
+        raise ValueError(f'PROCEDURE_SKILL_ROOT_MISSING: {root}')
+
+    def _walk_confined(rel_parts: tuple[str, ...]) -> Path | None:
+        cur = root
+        for part in rel_parts:
+            cur = cur / part
+            if not os.path.lexists(cur):
+                return None
+            if _bundles._is_link_or_reparse(cur):
+                raise ValueError(f'PROCEDURE_MODULE_SYMLINK_REFUSED: {cur}')
+        res = cur.resolve()
+        if not res.is_relative_to(root):
+            raise ValueError(f'PROCEDURE_MODULE_OUTSIDE_SKILL_ROOT: {cur}')
+        return res
+
+    mod_parts = tuple(module_name.split('.'))
+    matched_roots: list[str] = []
+    extra_roots: list[str] = []
+
+    for sub in runtime_source_dirs:
+        if not _is_safe_rel_path(sub):
+            raise ValueError(f'PROCEDURE_RUNTIME_SOURCE_DIR_INVALID: {sub}')
+        sub_parts = Path(sub).parts
+        sub_dir = _walk_confined(sub_parts)
+        if sub_dir is None or not sub_dir.is_dir():
+            continue
+        # `sub` must itself be the import root (e.g. `src` containing `pkg/sub/__main__.py` or `pkg/sub.py`)
+        # so every imported parent package and sibling module is covered by `runtime_tree_fingerprint`.
+        pkg_main = _walk_confined(sub_parts + mod_parts + ('__main__.py',))
+        mod_file = _walk_confined(sub_parts + mod_parts[:-1] + (mod_parts[-1] + '.py',))
+        if (pkg_main is not None and pkg_main.is_file()) or (mod_file is not None and mod_file.is_file()):
+            matched_roots.append(str(sub_dir))
+            continue
+        extra_roots.append(str(sub_dir))
+
+    if not matched_roots:
+        raise ValueError(
+            f'PROCEDURE_MODULE_NOT_IN_SKILL_SOURCES: module {module_name!r} not found under '
+            f'runtime_source_dirs={runtime_source_dirs!r} in {root}'
+        )
+    ordered: list[str] = []
+    for p in matched_roots + extra_roots:
+        if p not in ordered:
+            ordered.append(p)
+    return ordered
+
+
+def _resolve_runner_env(spec: dict, skill_root: Path | str) -> dict[str, str] | None:
+    """Return a confined subprocess environment for `python_module` runners (excluding workspace cwd & ambient PYTHONPATH)."""
+    validated = validate_procedure_spec(spec)
+    runner = validated['runner']
+    if runner['runtime'] != 'python_module':
+        return None
+    source_roots = _resolve_confined_python_module(skill_root, runner['module'], runner['runtime_source_dirs'])
+    env = dict(os.environ)
+    env['PYTHONPATH'] = os.pathsep.join(source_roots)
+    env['PYTHONSAFEPATH'] = '1'
+    return env
+
+
 def _resolve_runner_prefix(
     spec: dict,
     skill_root: Path | str,
@@ -975,19 +1318,40 @@ def _resolve_runner_prefix(
     runner_cmd: list[str] | tuple[str, ...] | None = None,
 ) -> list[str]:
     validated = validate_procedure_spec(spec)
-    entry = _resolve_confined_entrypoint(skill_root, validated['runner']['entrypoint'])
+    runner = validated['runner']
+    runtime = runner['runtime']
+    if runtime == 'python_module':
+        module_name = runner['module']
+        _resolve_confined_python_module(skill_root, module_name, runner['runtime_source_dirs'])
+        if runner_cmd is not None:
+            if not isinstance(runner_cmd, (list, tuple)) or not runner_cmd or any(not isinstance(x, str) or not x for x in runner_cmd):
+                raise ValueError('PROCEDURE_RUNNER_CMD_INVALID')
+            return [*runner_cmd, '-m', module_name]
+        if runtime_bin:
+            exe = runtime_bin
+        elif runner.get('venv'):
+            exe = _resolve_confined_venv_python(skill_root, runner['venv'])
+        else:
+            exe = sys.executable
+        return [exe, '-B', '-P', '-m', module_name]
+
+    entry = _resolve_confined_entrypoint(skill_root, runner['entrypoint'])
     if runner_cmd is not None:
         if not isinstance(runner_cmd, (list, tuple)) or not runner_cmd or any(not isinstance(x, str) or not x for x in runner_cmd):
             raise ValueError('PROCEDURE_RUNNER_CMD_INVALID')
         return [*runner_cmd, str(entry)]
-    runtime = validated['runner']['runtime']
     if runtime == 'node':
         exe = runtime_bin or shutil.which('node')
         if not exe:
             raise ValueError('PROCEDURE_RUNTIME_MISSING: node executable not found on PATH')
         return [exe, str(entry)]
     if runtime == 'python':
-        exe = runtime_bin or sys.executable
+        if runtime_bin:
+            exe = runtime_bin
+        elif runner.get('venv'):
+            exe = _resolve_confined_venv_python(skill_root, runner['venv'])
+        else:
+            exe = sys.executable
         return [exe, '-B', str(entry)]
     if runtime == 'executable':
         return [str(entry)]
@@ -1000,14 +1364,15 @@ def runtime_tree_fingerprint(spec: dict, skill_root: Path | str) -> str:
     root = Path(skill_root).resolve()
     exts = set(validated['runner']['runtime_source_exts'])
     dirs = validated['runner']['runtime_source_dirs']
-    entry_rel = validated['runner']['entrypoint']
+    entry_rel = validated['runner'].get('entrypoint')
     h = hashlib.sha256()
     seen: set[str] = set()
     files: list[Path] = []
-    entry_file = root / Path(entry_rel)
-    if entry_file.is_file() and not entry_file.is_symlink():
-        files.append(entry_file)
-        seen.add(entry_rel)
+    if entry_rel:
+        entry_file = root / Path(entry_rel)
+        if entry_file.is_file() and not entry_file.is_symlink():
+            files.append(entry_file)
+            seen.add(entry_rel)
     for sub in dirs:
         base = root / Path(sub)
         if not base.is_dir() or base.is_symlink():
@@ -1094,9 +1459,77 @@ def _validate_params(spec: dict, params: dict | None) -> dict[str, str]:
     return cleaned
 
 
-def _expand_argv(template: list[str], *, mapping: dict[str, str], params: dict[str, str]) -> list[str]:
+def _extract_json_vars(
+    stdout: str,
+    extract_spec: dict[str, str],
+    *,
+    cwd: Path,
+    confine_roots: tuple[Path, ...],
+) -> dict[str, str]:
+    """Extract bounded scalar variables from CLI JSON stdout and confine any path-like values to `confine_roots`."""
+    if not extract_spec:
+        return {}
+    text = (stdout or '').strip()
+    if not text:
+        raise ValueError('PROCEDURE_OBSERVE_JSON_EMPTY')
+    try:
+        root_obj = json.loads(text)
+    except ValueError:
+        root_obj = _extract_json_object(text)
+    if not isinstance(root_obj, dict):
+        raise ValueError('PROCEDURE_OBSERVE_JSON_NOT_OBJECT')
+    from . import skill_bundles as _bundles
+    resolved_roots = tuple(r.resolve() for r in confine_roots)
+    extracted: dict[str, str] = {}
+    for var_name, dotted in extract_spec.items():
+        cur = root_obj
+        for seg in dotted.split('.'):
+            if isinstance(cur, dict) and seg in cur:
+                cur = cur[seg]
+            elif isinstance(cur, list) and seg.isdigit() and int(seg) < len(cur):
+                cur = cur[int(seg)]
+            else:
+                raise ValueError(f'PROCEDURE_OBSERVE_JSON_PATH_MISSING: {var_name} ({dotted})')
+        if isinstance(cur, bool) or cur is None or isinstance(cur, (dict, list)):
+            raise ValueError(f'PROCEDURE_OBSERVE_JSON_VALUE_INVALID: {var_name}')
+        val = str(cur).strip()
+        if not val or len(val) > 512 or any(ch in val for ch in ('\x00', '\r', '\n')):
+            raise ValueError(f'PROCEDURE_OBSERVE_JSON_VALUE_INVALID: {var_name}')
+        if val.startswith('-'):
+            raise ValueError(f'PROCEDURE_OBSERVE_JSON_FLAG_REFUSED: {var_name}')
+        if val in ('.', '..') or val.startswith('~'):
+            raise ValueError(f'PROCEDURE_OBSERVE_JSON_PATH_OUTSIDE_CONFINEMENT: {var_name}')
+        is_path_shaped = ('/' in val or '\\' in val or bool(_WIN_DRIVE_RE.match(val)))
+        bare_cand = None if is_path_shaped else (cwd / val)
+        if is_path_shaped or (bare_cand is not None and os.path.lexists(bare_cand)):
+            raw_p = Path(val)
+            cand = raw_p if raw_p.is_absolute() else (cwd / raw_p)
+            if os.path.lexists(cand) and _bundles._is_link_or_reparse(cand):
+                raise ValueError(f'PROCEDURE_OBSERVE_JSON_PATH_OUTSIDE_CONFINEMENT: {var_name}')
+            res = cand.resolve()
+            if not any(res.is_relative_to(r) for r in resolved_roots):
+                raise ValueError(f'PROCEDURE_OBSERVE_JSON_PATH_OUTSIDE_CONFINEMENT: {var_name}')
+        extracted[var_name] = val
+    return extracted
+
+
+def _expand_argv(
+    template: list[str],
+    *,
+    mapping: dict[str, str],
+    params: dict[str, str],
+    observed: dict[str, str] | None = None,
+    payload_flags: list[str] | None = None,
+) -> list[str]:
+    obs = observed or {}
     out: list[str] = []
     for tok in template:
+        if tok == '{payload_flags}':
+            if payload_flags is None:
+                raise ValueError('PROCEDURE_PAYLOAD_FLAGS_UNBOUND')
+            out.extend(payload_flags)
+            continue
+
         def repl(match: re.Match) -> str:
             key = match.group(1)
             if key.startswith('param:'):
@@ -1104,6 +1537,11 @@ def _expand_argv(template: list[str], *, mapping: dict[str, str], params: dict[s
                 if pname not in params:
                     raise ValueError(f'PROCEDURE_PARAM_REQUIRED: {pname}')
                 return params[pname]
+            if key.startswith('observed:'):
+                oname = key.split(':', 1)[1]
+                if oname not in obs:
+                    raise ValueError(f'PROCEDURE_OBSERVED_VAR_UNBOUND: {oname}')
+                return obs[oname]
             if key not in mapping:
                 raise ValueError(f'PROCEDURE_PLACEHOLDER_UNBOUND: {key}')
             return mapping[key]
@@ -1144,11 +1582,19 @@ def _verify_single_file_dry_diff(
     return None
 
 
-def _run_cli(prefix: list[str], args: list[str], *, cwd: Path, timeout_s: float) -> dict:
+def _run_cli(
+    prefix: list[str],
+    args: list[str],
+    *,
+    cwd: Path,
+    timeout_s: float,
+    env: dict[str, str] | None = None,
+) -> dict:
     t0 = time.monotonic()
     proc = subprocess.run(
         [*prefix, *args],
         cwd=str(cwd),
+        env=env,
         capture_output=True,
         text=True,
         encoding='utf-8',
@@ -1215,6 +1661,7 @@ def probe_procedure_contract(
     failure_detail = ''
     try:
         prefix = _resolve_runner_prefix(validated, skill_root, runtime_bin=runtime_bin, runner_cmd=runner_cmd)
+        runner_env = _resolve_runner_env(validated, skill_root)
     except ValueError as exc:
         return {
             'schema': PROBE_SCHEMA,
@@ -1236,13 +1683,24 @@ def probe_procedure_contract(
     rt_tree_sha = runtime_tree_fingerprint(validated, skill_root)
     diff_header = validated['target']['single_file_diff_header']
     diff_pat = validated['target']['single_file_diff_line_pattern']
+    plan_spec = validated['steps']['plan']
+    probe_payload_flags: list[str] | None = None
+    if plan_spec['payload_format'] == 'cli_flags':
+        _, probe_payload_flags = _validate_cli_flags_payload(
+            json.loads(probe_spec['payload_content']),
+            allowed_flags=plan_spec['allowed_flags'],
+            max_items=plan_spec['max_payload_items'],
+        )
 
     with tempfile.TemporaryDirectory(prefix='tare-skill-probe-') as tmp_str:
         tmp = Path(tmp_str)
+        work_dir = tmp / 'work'
+        work_dir.mkdir(parents=True, exist_ok=True)
         fixture = tmp / probe_spec['fixture_filename']
         payload_file = tmp / probe_spec['payload_filename']
         fixture.write_text(probe_spec['fixture_content'], encoding='utf-8')
         payload_file.write_text(probe_spec['payload_content'], encoding='utf-8')
+        probe_observed: dict[str, str] = {}
 
         for pstep in probe_spec['steps']:
             if failed_step is not None:
@@ -1250,12 +1708,24 @@ def probe_procedure_contract(
             sname = pstep['name']
             before_sha = _sha256_file(fixture)
             out_path = (tmp / pstep['out_filename']) if pstep.get('out_filename') else None
-            mapping = {'fixture_file': str(fixture), 'payload_file': str(payload_file)}
+            mapping = {'fixture_file': str(fixture), 'payload_file': str(payload_file), 'work_dir': str(work_dir)}
             if out_path is not None:
                 mapping['out_file'] = str(out_path)
-            argv = _expand_argv(pstep['argv'], mapping=mapping, params={})
             try:
-                res = _run_cli(prefix, argv, cwd=tmp, timeout_s=timeout_s)
+                argv = _expand_argv(
+                    pstep['argv'],
+                    mapping=mapping,
+                    params={},
+                    observed=probe_observed,
+                    payload_flags=probe_payload_flags,
+                )
+            except ValueError as exc:
+                steps.append({'name': sname, 'ok': False, 'returncode': None, 'duration_ms': 0, 'detail': str(exc)[:400]})
+                failed_step = sname
+                failure_detail = str(exc)[:400]
+                break
+            try:
+                res = _run_cli(prefix, argv, cwd=tmp, timeout_s=timeout_s, env=runner_env)
             except (OSError, subprocess.SubprocessError) as exc:
                 steps.append({'name': sname, 'ok': False, 'returncode': None, 'duration_ms': 0, 'detail': str(exc)[:400]})
                 failed_step = sname
@@ -1291,6 +1761,15 @@ def probe_procedure_contract(
                     if not out_path.read_bytes().startswith(expected_bytes):
                         ok = False
                         detail = f'output file {out_path.name} magic header mismatch'
+            if ok and pstep.get('extract_json'):
+                try:
+                    extracted = _extract_json_vars(
+                        res['stdout'], pstep['extract_json'], cwd=tmp, confine_roots=(tmp,),
+                    )
+                    probe_observed.update(extracted)
+                except ValueError as exc:
+                    ok = False
+                    detail = str(exc)
 
             steps.append({
                 'name': sname,
@@ -1341,8 +1820,15 @@ def _validate_proposal(proposal: dict, *, plan_spec: dict) -> dict:
 
     pfield = plan_spec['payload_field']
     ptype = plan_spec['payload_type']
+    pformat = plan_spec.get('payload_format', 'json_file')
     payload = proposal.get(pfield)
-    if ptype == 'list':
+    if pformat == 'cli_flags':
+        payload, _ = _validate_cli_flags_payload(
+            payload,
+            allowed_flags=plan_spec['allowed_flags'],
+            max_items=plan_spec['max_payload_items'],
+        )
+    elif ptype == 'list':
         if not isinstance(payload, list) or not payload or len(payload) > plan_spec['max_payload_items']:
             raise ValueError('PROCEDURE_PAYLOAD_INVALID')
         if any(not isinstance(item, dict) or not item for item in payload):
@@ -1507,9 +1993,21 @@ def reconcile_unknown(
     else:
         if unknown_nodes != ['apply']:
             raise ValueError('PROCEDURE_ACCEPT_DISK_ONLY_FOR_APPLY')
+        apply_extract_keys = set(state.get('apply_extract_keys') or ())
+        observe_extract_keys = set(state.get('observe_extract_keys') or ())
+        if apply_extract_keys and not apply_extract_keys.issubset(observe_extract_keys):
+            raise ValueError(
+                'PROCEDURE_ACCEPT_DISK_UNRECOVERABLE_VARS: apply.extract_json variables '
+                f'{sorted(apply_extract_keys - observe_extract_keys)!r} cannot be reconstructed from disk; '
+                'reconcile with resolution="rollback" instead'
+            )
         disk_sha = _sha256_file(target_path)
         if snaps:
             snaps[-1]['post_sha256'] = disk_sha
+        if apply_extract_keys:
+            rnd = state.setdefault('current_round', {})
+            rnd.pop('apply_extracted_vars', None)
+            rnd['needs_post_apply_reobserve'] = True
         obs['apply'] = {'state': 'SUCCEEDED', 'ready': False}
         state['status'] = 'RUNNING'
         state['reconciliation'] = {
@@ -1563,6 +2061,7 @@ def run_procedure(
         ws_resolved, target_file, allowed_extensions=validated['target']['allowed_extensions'],
     )
     prefix = _resolve_runner_prefix(validated, skill_root, runtime_bin=runtime_bin, runner_cmd=runner_cmd)
+    runner_env = _resolve_runner_env(validated, skill_root)
     live_rt_sha = runtime_tree_fingerprint(validated, skill_root)
     eff_timeout = validated['budgets']['cmd_timeout_s'] if cmd_timeout_s is None else float(cmd_timeout_s)
 
@@ -1617,6 +2116,8 @@ def run_procedure(
             'skill_origin_git_head': skill_origin_git_head,
             'skill_snapshot_id': skill_snapshot_id,
             'runtime_tree_sha256': live_rt_sha,
+            'observe_extract_keys': sorted((validated['steps']['observe'].get('extract_json') or {}).keys()),
+            'apply_extract_keys': sorted((validated['steps']['apply'].get('extract_json') or {}).keys()),
             'contract_status': contract_status or 'UNVERIFIED',
             'route_name': route_name,
             'model_name': model_name,
@@ -1661,10 +2162,35 @@ def run_procedure(
 
     def _runtime_drifted() -> bool:
         try:
-            _resolve_confined_entrypoint(skill_root, validated['runner']['entrypoint'])
+            runner = validated['runner']
+            if runner.get('entrypoint'):
+                _resolve_confined_entrypoint(skill_root, runner['entrypoint'])
+            if runner.get('runtime') == 'python_module':
+                _resolve_confined_python_module(skill_root, runner['module'], runner['runtime_source_dirs'])
+            if runner.get('venv'):
+                _resolve_confined_venv_python(skill_root, runner['venv'])
             return runtime_tree_fingerprint(validated, skill_root) != state['runtime_tree_sha256']
         except ValueError:
             return True
+
+    work_dir = rd / 'work'
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    def _current_observed_vars() -> dict[str, str]:
+        obs = dict(state['context'].get('observed_vars') or {})
+        obs.update(state['current_round'].get('observed_vars') or {})
+        return obs
+
+    def _payload_flags_for_round(rnd: dict) -> list[str] | None:
+        if steps_spec['plan'].get('payload_format') != 'cli_flags':
+            return None
+        raw_items = json.loads(Path(rnd['payload_path']).read_text(encoding='utf-8'))
+        _, flat = _validate_cli_flags_payload(
+            raw_items,
+            allowed_flags=steps_spec['plan']['allowed_flags'],
+            max_items=steps_spec['plan']['max_payload_items'],
+        )
+        return flat
 
     def _finish(status: str, *, summary: str = '', escalate_reason: str | None = None, blocked_reason: str | None = None) -> dict:
         state['status'] = status
@@ -1724,9 +2250,17 @@ def run_procedure(
 
     def _reset_for_next_revision(feedback: str, *, keep_observe: bool = True) -> None:
         prev_before = state['current_round'].get('before_artifact') if keep_observe else None
+        prev_obs = deepcopy(state['current_round'].get('observed_vars')) if keep_observe else None
         state['revision'] += 1
         state['context']['prior_feedback'] = feedback
-        state['current_round'] = {'before_artifact': prev_before} if prev_before else {}
+        if not keep_observe:
+            state['context'].pop('observed_vars', None)
+        next_round: dict = {}
+        if prev_before:
+            next_round['before_artifact'] = prev_before
+        if prev_obs:
+            next_round['observed_vars'] = prev_obs
+        state['current_round'] = next_round
         new_obs = _fresh_observations(compiled, allow_write=allow_write)
         if keep_observe and state['observations']['observe']['state'] == 'SUCCEEDED':
             new_obs['observe'] = deepcopy(state['observations']['observe'])
@@ -1787,13 +2321,21 @@ def run_procedure(
                     'captured_at': _now_iso(),
                 }
 
-            obs_args = _expand_argv(obs_spec['argv'], mapping={'target_file': str(target_path)}, params=clean_params)
+            obs_args = _expand_argv(
+                obs_spec['argv'],
+                mapping={'target_file': str(target_path), 'work_dir': str(work_dir)},
+                params=clean_params,
+            )
             for opt in obs_spec['optional_args']:
                 if opt['when_param'] in clean_params:
                     obs_args.extend(
-                        _expand_argv(opt['argv'], mapping={'target_file': str(target_path)}, params=clean_params)
+                        _expand_argv(
+                            opt['argv'],
+                            mapping={'target_file': str(target_path), 'work_dir': str(work_dir)},
+                            params=clean_params,
+                        )
                     )
-            obs_res = _run_cli(prefix, obs_args, cwd=target_path.parent, timeout_s=eff_timeout)
+            obs_res = _run_cli(prefix, obs_args, cwd=target_path.parent, timeout_s=eff_timeout, env=runner_env)
             if obs_res['returncode'] != 0:
                 state['metrics']['deterministic_steps_run'] += 1
                 _record_timing('observe', int((time.monotonic() - t0) * 1000))
@@ -1805,6 +2347,56 @@ def run_procedure(
                 _save_state(rd, state)
                 continue
 
+            observed_vars: dict[str, str] = {}
+            if obs_spec.get('extract_json'):
+                try:
+                    observed_vars = _extract_json_vars(
+                        obs_res['stdout'],
+                        obs_spec['extract_json'],
+                        cwd=target_path.parent,
+                        confine_roots=(rd, ws_resolved),
+                    )
+                except ValueError as exc:
+                    state['metrics']['deterministic_steps_run'] += 1
+                    _record_timing('observe', int((time.monotonic() - t0) * 1000))
+                    state['observations']['observe'] = {
+                        'state': 'FAILED',
+                        'ready': False,
+                        'reason': str(exc)[:300],
+                    }
+                    _save_state(rd, state)
+                    continue
+                state['context']['observed_vars'] = dict(observed_vars)
+                state['current_round']['observed_vars'] = dict(observed_vars)
+
+            obs_text_parts = [obs_res['stdout']]
+            followup_failed = False
+            for fcmd in obs_spec.get('followup_commands') or ():
+                f_args = _expand_argv(
+                    fcmd['argv'],
+                    mapping={'target_file': str(target_path), 'work_dir': str(work_dir)},
+                    params=clean_params,
+                    observed=observed_vars,
+                )
+                f_res = _run_cli(prefix, f_args, cwd=target_path.parent, timeout_s=eff_timeout, env=runner_env)
+                if f_res['returncode'] != 0:
+                    state['metrics']['deterministic_steps_run'] += 1
+                    _record_timing('observe', int((time.monotonic() - t0) * 1000))
+                    state['observations']['observe'] = {
+                        'state': 'FAILED',
+                        'ready': False,
+                        'reason': (
+                            f"observe followup {fcmd['name']} failed: "
+                            + (f_res['stderr'] or f_res['stdout'] or f"rc={f_res['returncode']}")
+                        )[:300],
+                    }
+                    _save_state(rd, state)
+                    followup_failed = True
+                    break
+                obs_text_parts.append(f"\n--- {fcmd['name']} ---\n{f_res['stdout']}")
+            if followup_failed:
+                continue
+
             cap_spec = obs_spec.get('capture_artifact')
             if cap_spec is not None:
                 is_first_baseline = state['context'].get('baseline_artifact') is None
@@ -1812,10 +2404,11 @@ def run_procedure(
                 art_path = rd / fname
                 cap_args = _expand_argv(
                     cap_spec['argv'],
-                    mapping={'target_file': str(target_path), 'artifact_path': str(art_path)},
+                    mapping={'target_file': str(target_path), 'artifact_path': str(art_path), 'work_dir': str(work_dir)},
                     params=clean_params,
+                    observed=observed_vars,
                 )
-                cap_res = _run_cli(prefix, cap_args, cwd=target_path.parent, timeout_s=eff_timeout)
+                cap_res = _run_cli(prefix, cap_args, cwd=target_path.parent, timeout_s=eff_timeout, env=runner_env)
                 art_ok = cap_res['returncode'] == 0 and art_path.is_file()
                 if art_ok and cap_spec['magic_hex']:
                     art_ok = art_path.read_bytes().startswith(bytes.fromhex(cap_spec['magic_hex']))
@@ -1836,7 +2429,7 @@ def run_procedure(
 
             state['metrics']['deterministic_steps_run'] += 1
             _record_timing('observe', int((time.monotonic() - t0) * 1000))
-            state['context']['observe_output'] = _bound_text(obs_res['stdout'], MAX_CONTEXT_TEXT_CHARS)
+            state['context']['observe_output'] = _bound_text('\n'.join(obs_text_parts), MAX_CONTEXT_TEXT_CHARS)
             state['observations']['observe'] = {'state': 'SUCCEEDED', 'ready': False}
             _save_state(rd, state)
             continue
@@ -1905,11 +2498,19 @@ def run_procedure(
             t0 = time.monotonic()
             rnd = state['current_round']
             dry_spec = steps_spec['dry_run']
-            dry_args = _expand_argv(
-                dry_spec['argv'],
-                mapping={'target_file': str(target_path), 'payload_file': rnd['payload_path']},
-                params=clean_params,
-            )
+            try:
+                pflags = _payload_flags_for_round(rnd)
+                dry_args = _expand_argv(
+                    dry_spec['argv'],
+                    mapping={'target_file': str(target_path), 'payload_file': rnd['payload_path'], 'work_dir': str(work_dir)},
+                    params=clean_params,
+                    observed=_current_observed_vars(),
+                    payload_flags=pflags,
+                )
+            except (OSError, ValueError) as exc:
+                state['observations']['dry_run'] = {'state': 'FAILED', 'ready': False, 'reason': str(exc)[:300]}
+                _save_state(rd, state)
+                continue
             if rnd.get('allow') and dry_spec.get('allow_flag'):
                 dry_args.extend([dry_spec['allow_flag'], ','.join(rnd['allow'])])
 
@@ -1931,7 +2532,7 @@ def run_procedure(
             _save_state(rd, state)
 
             try:
-                dry_res = _run_cli(prefix, dry_args, cwd=target_path.parent, timeout_s=eff_timeout)
+                dry_res = _run_cli(prefix, dry_args, cwd=target_path.parent, timeout_s=eff_timeout, env=runner_env)
             except (OSError, subprocess.SubprocessError) as exc:
                 state['metrics']['deterministic_steps_run'] += 1
                 _record_timing('dry_run', int((time.monotonic() - t0) * 1000))
@@ -2037,16 +2638,24 @@ def run_procedure(
             _save_state(rd, state)
 
             app_spec = steps_spec['apply']
-            app_args = _expand_argv(
-                app_spec['argv'],
-                mapping={'target_file': str(target_path), 'payload_file': str(payload_file)},
-                params=clean_params,
-            )
+            try:
+                pflags = _payload_flags_for_round(rnd)
+                app_args = _expand_argv(
+                    app_spec['argv'],
+                    mapping={'target_file': str(target_path), 'payload_file': str(payload_file), 'work_dir': str(work_dir)},
+                    params=clean_params,
+                    observed=_current_observed_vars(),
+                    payload_flags=pflags,
+                )
+            except (OSError, ValueError) as exc:
+                state['observations']['apply'] = {'state': 'FAILED', 'ready': False, 'reason': str(exc)[:300]}
+                _save_state(rd, state)
+                continue
             if rnd.get('allow') and app_spec.get('allow_flag'):
                 app_args.extend([app_spec['allow_flag'], ','.join(rnd['allow'])])
 
             try:
-                app_res = _run_cli(prefix, app_args, cwd=target_path.parent, timeout_s=eff_timeout)
+                app_res = _run_cli(prefix, app_args, cwd=target_path.parent, timeout_s=eff_timeout, env=runner_env)
             except (OSError, subprocess.SubprocessError) as exc:
                 state['metrics']['deterministic_steps_run'] += 1
                 _record_timing('apply', int((time.monotonic() - t0) * 1000))
@@ -2085,6 +2694,40 @@ def run_procedure(
                 _save_state(rd, state)
                 continue
 
+            if app_spec.get('extract_json'):
+                try:
+                    post_obs = _extract_json_vars(
+                        app_res['stdout'],
+                        app_spec['extract_json'],
+                        cwd=target_path.parent,
+                        confine_roots=(rd, ws_resolved),
+                    )
+                    merged_obs = _current_observed_vars()
+                    merged_obs.update(post_obs)
+                    rnd['observed_vars'] = merged_obs
+                    rnd['apply_extracted_vars'] = dict(post_obs)
+                    rnd['needs_post_apply_reobserve'] = False
+                except ValueError as exc:
+                    if post_sha != pre_sha:
+                        try:
+                            _atomic_write_bytes(target_path, pre_bytes)
+                            state['metrics']['rolled_back'] += 1
+                            snap_rec['post_sha256'] = pre_sha
+                        except OSError as rb_exc:
+                            snap_rec['post_sha256'] = post_sha
+                            state['observations']['apply'] = {
+                                'state': 'UNKNOWN',
+                                'ready': False,
+                                'reason': f'apply extract_json failed ({exc}) and rollback failed: {rb_exc}'[:300],
+                            }
+                            _save_state(rd, state)
+                            continue
+                    else:
+                        snap_rec['post_sha256'] = post_sha
+                    state['observations']['apply'] = {'state': 'FAILED', 'ready': False, 'reason': str(exc)[:300]}
+                    _save_state(rd, state)
+                    continue
+
             snap_rec['post_sha256'] = post_sha
             state['observations']['apply'] = {'state': 'SUCCEEDED', 'ready': False}
             _save_state(rd, state)
@@ -2103,6 +2746,80 @@ def run_procedure(
             t0 = time.monotonic()
             rnd = state['current_round']
             ver_spec = steps_spec['verify']
+            app_extract = steps_spec['apply'].get('extract_json') or {}
+            need_reobs = bool(
+                app_extract
+                and (
+                    rnd.get('needs_post_apply_reobserve')
+                    or (
+                        (state.get('reconciliation') or {}).get('resolution') == 'accept_disk'
+                        and not rnd.get('apply_extracted_vars')
+                    )
+                )
+            )
+            if need_reobs:
+                obs_spec = steps_spec['observe']
+                obs_extract = obs_spec.get('extract_json') or {}
+                if not set(app_extract).issubset(set(obs_extract)):
+                    state['observations']['verify'] = {
+                        'state': 'FAILED',
+                        'ready': False,
+                        'reason': 'PROCEDURE_POST_APPLY_VARS_UNRECOVERABLE',
+                    }
+                    _save_state(rd, state)
+                    continue
+                reobs_args = _expand_argv(
+                    obs_spec['argv'],
+                    mapping={'target_file': str(target_path), 'work_dir': str(work_dir)},
+                    params=clean_params,
+                )
+                for opt in obs_spec['optional_args']:
+                    if opt['when_param'] in clean_params:
+                        reobs_args.extend(
+                            _expand_argv(
+                                opt['argv'],
+                                mapping={'target_file': str(target_path), 'work_dir': str(work_dir)},
+                                params=clean_params,
+                            )
+                        )
+                reobs_res = _run_cli(prefix, reobs_args, cwd=target_path.parent, timeout_s=eff_timeout, env=runner_env)
+                if reobs_res['returncode'] != 0:
+                    state['metrics']['deterministic_steps_run'] += 1
+                    _record_timing('verify', int((time.monotonic() - t0) * 1000))
+                    state['observations']['verify'] = {
+                        'state': 'FAILED',
+                        'ready': False,
+                        'reason': (
+                            're-observe after accept_disk failed: '
+                            + (reobs_res['stderr'] or reobs_res['stdout'] or f"rc={reobs_res['returncode']}")
+                        )[:300],
+                    }
+                    _save_state(rd, state)
+                    continue
+                try:
+                    reobs_vars = _extract_json_vars(
+                        reobs_res['stdout'],
+                        obs_extract,
+                        cwd=target_path.parent,
+                        confine_roots=(rd, ws_resolved),
+                    )
+                except ValueError as exc:
+                    state['metrics']['deterministic_steps_run'] += 1
+                    _record_timing('verify', int((time.monotonic() - t0) * 1000))
+                    state['observations']['verify'] = {
+                        'state': 'FAILED',
+                        'ready': False,
+                        'reason': f're-observe extract_json failed after accept_disk: {exc}'[:300],
+                    }
+                    _save_state(rd, state)
+                    continue
+                merged_obs = _current_observed_vars()
+                merged_obs.update(reobs_vars)
+                rnd['observed_vars'] = merged_obs
+                rnd['apply_extracted_vars'] = {k: reobs_vars[k] for k in app_extract}
+                rnd['needs_post_apply_reobserve'] = False
+                _save_state(rd, state)
+            cur_obs = _current_observed_vars()
             after_artifact = None
             crop_artifacts: list[str] = []
 
@@ -2111,10 +2828,11 @@ def run_procedure(
                 after_path = rd / render_spec['filename'].replace('{rev}', str(rev))
                 r_args = _expand_argv(
                     render_spec['argv'],
-                    mapping={'target_file': str(target_path), 'artifact_path': str(after_path)},
+                    mapping={'target_file': str(target_path), 'artifact_path': str(after_path), 'work_dir': str(work_dir)},
                     params=clean_params,
+                    observed=cur_obs,
                 )
-                r_res = _run_cli(prefix, r_args, cwd=target_path.parent, timeout_s=eff_timeout)
+                r_res = _run_cli(prefix, r_args, cwd=target_path.parent, timeout_s=eff_timeout, env=runner_env)
                 r_ok = r_res['returncode'] == 0 and after_path.is_file()
                 if r_ok and render_spec['magic_hex']:
                     r_ok = after_path.read_bytes().startswith(bytes.fromhex(render_spec['magic_hex']))
@@ -2140,10 +2858,12 @@ def run_procedure(
                             'target_file': str(target_path),
                             'artifact_path': str(c_path),
                             'crop_rect': ','.join(str(v) for v in rect),
+                            'work_dir': str(work_dir),
                         },
                         params=clean_params,
+                        observed=cur_obs,
                     )
-                    c_res = _run_cli(prefix, c_args, cwd=target_path.parent, timeout_s=eff_timeout)
+                    c_res = _run_cli(prefix, c_args, cwd=target_path.parent, timeout_s=eff_timeout, env=runner_env)
                     if c_res['returncode'] == 0 and c_path.is_file():
                         crop_artifacts.append(str(c_path))
 
@@ -2153,10 +2873,11 @@ def run_procedure(
             if check_spec is not None:
                 chk_args = _expand_argv(
                     check_spec['argv'],
-                    mapping={'target_file': str(target_path)},
+                    mapping={'target_file': str(target_path), 'work_dir': str(work_dir)},
                     params=clean_params,
+                    observed=cur_obs,
                 )
-                chk_res = _run_cli(prefix, chk_args, cwd=target_path.parent, timeout_s=eff_timeout)
+                chk_res = _run_cli(prefix, chk_args, cwd=target_path.parent, timeout_s=eff_timeout, env=runner_env)
                 check_rc = chk_res['returncode']
                 check_output = _bound_text(
                     (chk_res['stdout'] + ('\n' + chk_res['stderr'] if chk_res['stderr'] else '')).strip(),
@@ -2401,9 +3122,18 @@ def _build_plan_prompt(req: dict) -> str:
     if pspec.get('supports_allow'):
         extra_keys.append('"allow":[]')
     extra_suffix = (',' + ','.join(extra_keys)) if extra_keys else ''
-    sample_val = '[...]' if pspec.get('payload_type') == 'list' else '{...}'
+    if pspec.get('payload_format') == 'cli_flags':
+        flag_lines = '\n'.join(
+            f"  - {flag} (arity={info['arity']}): {info.get('description') or ''}"
+            for flag, info in sorted((pspec.get('allowed_flags') or {}).items())
+        )
+        sample_val = '[{"flag":"--flag","args":["..."]}]'
+        guidance_prefix = f"Allowed CLI edit flags:\n{flag_lines}\n\n"
+    else:
+        sample_val = '[...]' if pspec.get('payload_type') == 'list' else '{...}'
+        guidance_prefix = ''
     parts.append(
-        f"Skill-specific planning guidance:\n{pspec['instructions']}\n\n"
+        f"{guidance_prefix}Skill-specific planning guidance:\n{pspec['instructions']}\n\n"
         'Respond with ONLY one JSON object:\n'
         f'Option A (structured edit): {{"action":"edit","{pfield}":{sample_val}{extra_suffix},"rationale":"short reason"}}\n'
         'Option B (if the request falls outside this procedure and requires free editing): '
@@ -2540,23 +3270,24 @@ def resolve_managed_skill_for_procedure(
             f'PROCEDURE_SKILL_ORIGIN_DRIFT: live origin for {skill_id!r} drifted ({drift.get("status")}); '
             f'run `tare skills update {skill_id} --from-origin --verify-procedure` first'
         )
-    entry_rel = spec['runner']['entrypoint']
-    live_entry = _resolve_confined_entrypoint(origin_path, entry_rel)
+    entry_rel = spec['runner'].get('entrypoint')
+    live_entry = _resolve_confined_entrypoint(origin_path, entry_rel) if entry_rel else None
     try:
         snap_manifest = bundles.load_snapshot(
             origin['bundle_id'], origin['snapshot_id'], storage_root=storage_root, verify=True,
         )
     except (OSError, ValueError) as exc:
         raise ValueError(f'PROCEDURE_SKILL_SNAPSHOT_INVALID: {exc}') from exc
-    entry_digest = next(
-        (fentry.get('sha256') for fentry in (snap_manifest.get('files') or ()) if fentry.get('path') == entry_rel),
-        None,
-    )
-    if entry_digest is not None and _sha256_file(live_entry) != entry_digest:
-        raise ValueError(
-            f'PROCEDURE_SKILL_ORIGIN_DRIFT: live {entry_rel} for {skill_id!r} does not match adopted snapshot '
-            f'{origin["snapshot_id"][:8]}; run `tare skills update {skill_id} --from-origin --verify-procedure` first'
+    if entry_rel and live_entry is not None:
+        entry_digest = next(
+            (fentry.get('sha256') for fentry in (snap_manifest.get('files') or ()) if fentry.get('path') == entry_rel),
+            None,
         )
+        if entry_digest is not None and _sha256_file(live_entry) != entry_digest:
+            raise ValueError(
+                f'PROCEDURE_SKILL_ORIGIN_DRIFT: live {entry_rel} for {skill_id!r} does not match adopted snapshot '
+                f'{origin["snapshot_id"][:8]}; run `tare skills update {skill_id} --from-origin --verify-procedure` first'
+            )
     ver = proc_info.get('contract_verification') or {}
     recorded_tree_sha = ver.get('runtime_tree_sha256')
     live_tree_sha = runtime_tree_fingerprint(spec, origin_path)
