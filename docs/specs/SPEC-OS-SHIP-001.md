@@ -48,6 +48,11 @@ Decision: [ADR-072](../adr/ADR-072_SHIP_DELEGATED_DELIVERY.md). Owner Works: the
 ```text
 tare ship [--repo-dir DIR] [-R OWNER/REPO] [--pr N] [--wait]   push, open or adopt the pull request, follow it
 tare ship status [--json]                                       every pull request Ship follows, with its state
+tare ship rerun --pr N [-R OWNER/REPO] --mode strict|merge_then_fix [--decided-by coordinator|jev|operator]
+                                                                one bounded diagnostic rerun per failure (AC-13)
+tare ship fix --pr N [-R OWNER/REPO] [--repo-dir DIR]           diagnose and build a verified local fix candidate awaiting push approval (AC-14, AC-15)
+tare ship approve-fix --pr N [-R OWNER/REPO] [--repo-dir DIR]   explicitly publish a verified local candidate (owned push or stacked PR, AC-14, AC-16)
+tare ship reject-fix --pr N [-R OWNER/REPO] [--reason TEXT]     discard a pending local fix candidate without pushing
 tare ci pr ...                                                  unchanged surface, generalized (AC-01, AC-02, AC-07)
 tare ci dismiss KEY                                             end one alert (AC-06)
 tare ci check --prune                                           drop alerts whose subject is gone (AC-06)

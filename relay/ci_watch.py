@@ -317,7 +317,7 @@ def stop_hook(stdin):
                 non_blocking_prs.add((rec['repo'], int(rec['number'])))
             if rec.get('repo') and rec.get('branch'):
                 non_blocking_branches.add((rec['repo'], rec['branch']))
-        elif state in ship_mod.DECISION_STATES or ship_mod.has_pending_revert_proposal(rec):
+        elif state in ship_mod.DECISION_STATES or ship_mod.has_pending_revert_proposal(rec) or ship_mod.has_pending_fix_proposal(rec):
             blocking_ships.append((key, rec))
 
     def _masked_by_waiting_ship(alert):
@@ -834,7 +834,9 @@ def shepherd(repo_dir, number, *, session=None, every=60, limit=None, sleep=time
                 if run['status'] == 'completed' and attempt(run) not in settled:
                     settled.add(attempt(run))
                     settle(repo, repo_dir, run, session)
-            if state != 'OPEN' or (stop_without_auto_merge and not view.get('autoMergeRequest')):
+            live_ship = ship_mod.read_ships().get(ship_mod.ship_key(repo, number, repo_dir=repo_dir)) or {}
+            strict_paused = ship_mod.has_paused_strict_rerun(live_ship)
+            if state != 'OPEN' or (stop_without_auto_merge and not view.get('autoMergeRequest') and not strict_paused):
                 if state == 'MERGED':
                     merge_commit = ship_mod._extract_merge_commit(view)
                     method = (view.get('autoMergeRequest') or {}).get('mergeMethod')
@@ -914,6 +916,15 @@ def shepherd(repo_dir, number, *, session=None, every=60, limit=None, sleep=time
             else:
                 _sync_ship('WAITING', substate=ship_mod.waiting_substate(view, head_runs),
                            url=view.get('url', ''), title=view.get('title', ''))
+                if (
+                    strict_paused
+                    and head_runs
+                    and all(r.get('status') == 'completed' and r.get('conclusion') == 'success' for r in head_runs)
+                ):
+                    try:
+                        ship_mod._ship_fix().restore_strict_auto_merge(repo_dir, repo=repo, pr_number=number)
+                    except (ValueError, OSError, subprocess.SubprocessError):
+                        pass
             if problem and (not alerted or alerted[:2] != (problem[0], head)):
                 # The failing tests themselves, as a push's alert has them: the only alert this pull request's CI gets.
                 failed_lines = []

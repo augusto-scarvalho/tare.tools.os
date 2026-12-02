@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 454,
+  "total_modules": 455,
   "modules": [
     {
       "name": "acceptances.py",
@@ -2131,8 +2131,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 87782,
-      "sha256": "d8f13fe054fcf11e8f030e445c33c4860255d780b1f14f880731fcfc0153e226"
+      "size_bytes": 88492,
+      "sha256": "3c48ae3f3ac2a657ba777739ad36ffa5457ceb31c572f5bd421eefaa7f5eb0a1"
     },
     {
       "name": "cli_discovery.py",
@@ -2501,8 +2501,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns the terminal UI surface for Ship state inspection and explicit alert management.",
-      "size_bytes": 12679,
-      "sha256": "a580e0c4e0ba9bee005f5cac24f3e66436a3bf85da091c9a20838986795d9b26"
+      "size_bytes": 14181,
+      "sha256": "47ca21752763f51429e935ef57e26c92170487dc108b77cab7cb39e36e5aa071"
     },
     {
       "name": "console_skills.py",
@@ -3965,14 +3965,24 @@
       "sha256": "916131ddc7e4e577af0dcd91dc0ac07b6ecd79e09a78ed711b5c0ce673e9405a"
     },
     {
+      "name": "ship_fix.py",
+      "path": "tare.tools.os/relay/ship_fix.py",
+      "summary": "Ship Phase 2 diagnosis, diagnostic rerun modes, isolated-worktree proposal-first fix loop, stacked PRs, and remote-moved re-triage (SPEC-OS-SHIP-001 AC-13 to AC-16).",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns Ship diagnosis, bounded fix rounds, proposal-first push approval, allowlisted git/gh boundaries, and backlog item linking.",
+      "size_bytes": 69558,
+      "sha256": "15a72b9ec7704689aef92625dd21a84f55ca3654dab83d7218579b6661727160"
+    },
+    {
       "name": "ship_state.py",
       "path": "tare.tools.os/relay/ship_state.py",
       "summary": "Per-pull-request Ship state (ships.json), tare ship CLI, and /ship flow invocation custody (SPEC-OS-SHIP-001 AC-11, AC-12, AC-20).",
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns durable Ship state under the alerts lock, idempotent PR resume, CLI dispatch, and TUI flow recovery.",
-      "size_bytes": 52030,
-      "sha256": "cef5c8ceab3e99eb77973ee20deb9994c5abba1d558c287d0ec2a0ced53f070b"
+      "size_bytes": 57853,
+      "sha256": "48eb4845b579b48a3739f832599a266014ec594c69fe3ba7ab1a058f73014d47"
     },
     {
       "name": "ship_triage.py",
@@ -4481,8 +4491,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 29521,
-      "sha256": "a021a6eff7acb13075032831b7a0866c457c2d6db5599e47d0778ab8ce3438ce"
+      "size_bytes": 29541,
+      "sha256": "c4dd94e255d60474def8909d2c6ea69bc362d9cc95da1bdee8c8326b169ab8d8"
     },
     {
       "name": "frugal_assurance.py",

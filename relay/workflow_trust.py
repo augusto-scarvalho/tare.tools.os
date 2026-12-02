@@ -712,8 +712,8 @@ def _backlog_proposal(finding: dict) -> dict:
     }
 
 
-def inspect_repo(repo_dir, *, base: str = 'main', git: str | None = None) -> dict:
-    """Compare HEAD workflows against the default branch (`origin/<base>`).
+def inspect_repo(repo_dir, *, base: str = 'main', head: str = 'HEAD', git: str | None = None) -> dict:
+    """Compare `head` workflows against the default branch (`origin/<base>`).
 
     Returns `{status, refused, existing, proposed_backlog_items}`:
     - `refused`: findings added or modified by this branch (blocks preflight before pushing).
@@ -722,7 +722,7 @@ def inspect_repo(repo_dir, *, base: str = 'main', git: str | None = None) -> dic
     """
     repo_dir = Path(repo_dir)
     executable = git or host_executable('git', required=True)
-    head_files = _git_workflows(repo_dir, 'HEAD', executable)
+    head_files = _git_workflows(repo_dir, head, executable)
     base_ref = _resolve_base_ref(repo_dir, base, executable)
     base_files = _git_workflows(repo_dir, base_ref, executable) if base_ref else {}
 

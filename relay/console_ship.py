@@ -47,8 +47,11 @@ def format_ship_detail(key, record):
     ]
     if record.get('class'):
         lines.append(f"Triage class: {record['class']}")
+    if record.get('round'):
+        lines.append(f"Fix rounds: {record.get('round', 0)}/{record.get('rounds', 3)}")
     if record.get('rerun_mode'):
-        lines.append(f"Rerun mode: {record['rerun_mode']}")
+        decider = f" (decided by {record['decided_by']})" if record.get('decided_by') else ''
+        lines.append(f"Rerun mode: {record['rerun_mode']}{decider}")
     if record.get('url'):
         lines.append(f"URL: {record['url']}")
     if record.get('reason'):
@@ -82,6 +85,24 @@ def format_ship_detail(key, record):
             lines.append(f"  Reason: {proposal['reason']}")
         if proposal.get('suggested_command'):
             lines.append(f"  Suggested command: {proposal['suggested_command']}")
+    fix_prop = record.get('fix_proposal')
+    if isinstance(fix_prop, dict):
+        lines.append('')
+        lines.append(f"Local fix candidate ({fix_prop.get('status', 'NEEDS_PUSH_APPROVAL')}):")
+        lines.append(
+            f"  Commit: {(fix_prop.get('candidate_commit') or '')[:12]} · "
+            f"Action: {fix_prop.get('target_action', '')} · "
+            f"Pushed: {'yes' if fix_prop.get('pushed') else 'no'}"
+        )
+        if fix_prop.get('hypothesis'):
+            lines.append(f"  Hypothesis: {str(fix_prop['hypothesis'])[:240]}")
+        if fix_prop.get('changed_files'):
+            lines.append('  Changed files: ' + ', '.join(str(p) for p in fix_prop['changed_files'][:10]))
+        if fix_prop.get('suggested_command'):
+            lines.append(f"  Approve command: {fix_prop['suggested_command']}")
+    if record.get('backlog_items'):
+        lines.append('')
+        lines.append('Linked backlog items: ' + ', '.join(str(x) for x in record['backlog_items']))
     receipts = list(record.get('receipts') or [])
     if receipts:
         lines.append('')
@@ -160,17 +181,20 @@ class ShipPanel(SupportPanel):
         alerts = ci_watch.alert_entries()
         self.rows = [('ship', k, rec) for k, rec in ships] + [('alert', k, a) for k, a in alerts]
         active = sum(1 for _, rec in ships if rec.get('state') not in ship_state.TERMINAL_STATES)
+        fixes = sum(1 for _, rec in ships if ship_state.has_pending_fix_proposal(rec))
         reverts = sum(1 for _, rec in ships if ship_state.has_pending_revert_proposal(rec))
+        fix_part = f' · {fixes} fix proposal(s)' if fixes else ''
         revert_part = f' · {reverts} revert proposal(s)' if reverts else ''
-        summary = f'{len(ships)} tracked PR(s) ({active} active){revert_part} · {len(alerts)} open CI alert(s)'
+        summary = f'{len(ships)} tracked PR(s) ({active} active){fix_part}{revert_part} · {len(alerts)} open CI alert(s)'
         self.query_one('#ship-summary', Static).update(plain(summary))
         options = []
         for kind, key, item in self.rows:
             if kind == 'ship':
                 state = item.get('state', 'UNKNOWN')
                 after = item.get('after_merge') if isinstance(item.get('after_merge'), dict) else None
+                pending_fix = ship_state.has_pending_fix_proposal(item)
                 pending_revert = ship_state.has_pending_revert_proposal(item)
-                icon = '!' if pending_revert else STATE_ICON.get(state, '·')
+                icon = '!' if (pending_revert or pending_fix) else STATE_ICON.get(state, '·')
                 sub = (
                     item.get('substate')
                     or item.get('class')
@@ -180,7 +204,7 @@ class ShipPanel(SupportPanel):
                 num = f"#{item['number']}" if item.get('number') is not None else '(preflight)'
                 repo = item.get('repo') or Path(item.get('repo_dir') or '.').name
                 branch = item.get('branch') or ''
-                suffix = ' · REVERT?' if pending_revert else ''
+                suffix = (' · FIX?' if pending_fix else '') + (' · REVERT?' if pending_revert else '')
                 options.append(Text(plain(f'{icon} [{tag}] {repo} {num}' + (f' ({branch})' if branch else '') + suffix)))
             else:
                 options.append(Text(plain(f"! [ALERT] {item.get('repo', '')} · {item.get('workflow', '')} ({item.get('branch', '')})")))
