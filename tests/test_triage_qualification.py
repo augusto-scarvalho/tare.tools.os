@@ -228,3 +228,117 @@ def test_codex_review_regressions_quoted_git_paths_limit_clearing_and_symlink_in
     blocked_cases, blocked_warnings = tq.extract_revise_findings(storage)
     assert blocked_cases == []
     assert any('Refusing symlink review input directory' in w for w in blocked_warnings)
+
+
+def test_tail_user_instruction_after_1600_chars_is_preserved_or_excluded_within_8kib(tmp_path):
+    tail_req = 'tem que funcionar no Windows sem admin'
+    diff_small = (
+        'diff --git a/relay/app.py b/relay/app.py\n'
+        '--- a/relay/app.py\n'
+        '+++ b/relay/app.py\n'
+        '@@ -1,2 +1,2 @@\n'
+        '-run_privileged()\n'
+        '+run_with_uac()\n'
+    )
+
+    def _seed_review(rev_name: str, req_payload: dict, *, user_msgs_file=None):
+        rev = tmp_path / 'agent-sessions' / 'sess-tail' / 'reviews' / rev_name
+        (rev / 'input').mkdir(parents=True)
+        (rev / 'input' / 'diff.patch').write_text(diff_small, encoding='utf-8')
+        save_json(rev / 'input' / 'request.json', req_payload)
+        if user_msgs_file is not None:
+            save_json(rev / 'input' / 'user_instructions.json', user_msgs_file)
+        save_json(rev / 'receipt.json', {
+            'status': 'FINISHED',
+            'result': {
+                'verdict': 'REVISE',
+                'findings': [{
+                    'claim': 'relay/app.py:2 requires elevation via run_with_uac().',
+                    'paths': ['relay/app.py'],
+                    'repeated': False,
+                }],
+            },
+        })
+
+    # Case 1: decisive requirement after char 1,600 (not repeated in criteria), fits within 8 KiB -> preserved verbatim.
+    long_ok = ('contexto inicial ' * 100) + tail_req
+    assert len(long_ok) > 1650
+    _seed_review('rev-tail-fits', {
+        'objective': 'Adjust app runner',
+        'latest_user_instruction': long_ok,
+        'criteria': ['Criterion 1: keep app runner clean.'],
+        'changed_files': ['relay/app.py'],
+    })
+
+    # Case 2: huge instruction (>8 KiB) with tail requirement -> must abstain with overflow, never silently clip.
+    long_overflow = ('bloco extenso de especificacao ' * 280) + tail_req
+    assert len(long_overflow.encode('utf-8')) > 8192
+    _seed_review('rev-tail-overflow', {
+        'objective': 'Adjust app runner',
+        'latest_user_instruction': long_overflow,
+        'criteria': ['Criterion 1: keep app runner clean.'],
+        'changed_files': ['relay/app.py'],
+    })
+
+    # Case 3: pre-truncated request.json with no sibling attachment -> excluded as incomplete context.
+    _seed_review('rev-pretruncated-missing', {
+        'objective': 'Adjust app runner',
+        'latest_user_instruction': 'truncated head...',
+        'latest_user_instruction_truncated': True,
+        'criteria': ['Criterion 1: keep app runner clean.'],
+        'changed_files': ['relay/app.py'],
+    })
+
+    # Case 4: pre-truncated request.json WITH sibling user_instructions.json -> recovers tail requirement verbatim.
+    _seed_review(
+        'rev-pretruncated-recovered',
+        {
+            'objective': 'Adjust app runner',
+            'latest_user_instruction': 'truncated head...',
+            'latest_user_instruction_truncated': True,
+            'latest_user_instruction_ref': {'path': 'user_instructions.json'},
+            'criteria': ['Criterion 1: keep app runner clean.'],
+            'changed_files': ['relay/app.py'],
+        },
+        user_msgs_file=['earlier turn', long_ok],
+    )
+
+    cases, warnings = tq.extract_revise_findings(tmp_path)
+    assert warnings == []
+    assert len(cases) == 4
+
+    seen_states: list[str] = []
+
+    def simulated_judge(packet):
+        assert len(json.dumps(packet, ensure_ascii=False).encode('utf-8')) <= 8192
+        state = json.loads(packet['state'])
+        seen_states.append(state['user_request'])
+        is_mat = tail_req in state['user_request']
+        return {
+            'choice': 'material' if is_mat else 'residual',
+            'probabilities': {'material': 0.96, 'residual': 0.04} if is_mat else {'material': 0.05, 'residual': 0.95},
+            'usage': {'input_tokens': 250, 'output_tokens': 1},
+            'model_identity': {'model': 'simulated-judge'},
+        }
+
+    report = tq.evaluate_shadow(cases, assessor=simulated_judge, diff_mode='scoped', judge_label='simulated')
+    by_rev = {item['review_id']: item for item in report['items']}
+
+    # Cases 1 & 4 preserved the tail requirement within 8 KiB and scored material.
+    assert by_rev['rev-tail-fits']['eligible'] is True
+    assert by_rev['rev-tail-fits']['packet_bytes'] <= 8192
+    assert by_rev['rev-tail-fits']['choice'] == 'material'
+    assert by_rev['rev-pretruncated-recovered']['eligible'] is True
+    assert by_rev['rev-pretruncated-recovered']['packet_bytes'] <= 8192
+    assert by_rev['rev-pretruncated-recovered']['choice'] == 'material'
+
+    # Cases 2 & 3 were excluded from scoring rather than scored with clipped/incomplete context.
+    assert by_rev['rev-tail-overflow']['eligible'] is False
+    assert by_rev['rev-tail-overflow']['abstained_reason'] == 'ASSESSMENT_INPUT_OVERFLOW'
+    assert by_rev['rev-tail-overflow']['choice'] is None
+    assert by_rev['rev-pretruncated-missing']['eligible'] is False
+    assert by_rev['rev-pretruncated-missing']['abstained_reason'] == 'INCOMPLETE_USER_INSTRUCTION_CONTEXT'
+    assert by_rev['rev-pretruncated-missing']['choice'] is None
+
+    assert len(seen_states) == 2
+    assert all(tail_req in s for s in seen_states)
