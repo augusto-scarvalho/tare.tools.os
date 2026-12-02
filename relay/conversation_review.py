@@ -634,6 +634,10 @@ def resume_review(owner, task, job, previous, tree, unit, changed, control):
     result.update(route=previous['route'],session=str(job/'session'),
                   actor={'role':'auditor','model':state['deployment']['native_profile']['model'],'route':previous['route']})
     result=labelled(result)
+    from .review_handoff import build_review_boundary_receipt
+    boundary = build_review_boundary_receipt(job, result=result)
+    if boundary is not None:
+        row['boundary_receipt'] = boundary
     row.update(status='FINISHED',result=result)
     save_json(job/'receipt.json',row,max_bytes=MAX_RECEIPT_BYTES)
     return result
@@ -1118,6 +1122,14 @@ def _review(owner, task, tree, producer, unit, changed, checks, control, *, _una
                 if coverage_previous else {}),
             **({'diff_projection':projections,'raw_diff_sha256':raw_diff_sha256} if projections else {})}
         # Private input is complete before dispatch. Line ranges must be able to reach every field.
+        from .review_handoff import build_compact_review_request
+        raw_user_messages = [
+            {'message_id': r.event()['message_id'], 'text': r.event()['text'], 'record_sha256': r.sha256}
+            for r in message_records[-4:]
+        ]
+        request_body, externalized_attachments = build_compact_review_request(
+            inputs, request_body, raw_user_messages=raw_user_messages,
+        )
         (inputs/'request.json').write_text(json.dumps(request_body, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
         attachments_dir = owner.root / 'attachments'
         image_inspection = (
@@ -1166,6 +1178,9 @@ def _review(owner, task, tree, producer, unit, changed, checks, control, *, _una
         auditor_skills = frozen_skills_for_role(owner.state, 'auditor')
         outcome = run_session(config, deployment, job/'session',
             'Independently review review:request.json and review:diff.patch against the requested outcome. '
+            +('Detailed host verification, control, feedback, or user-instruction sections indexed in '
+              'handoff_index.externalized_attachments live in repository "review" and can be read on demand by path. '
+              if externalized_attachments else '')
             +('JSON files in diff_projection are rendered canonically for review, with every changed value retained. '
               'Their raw hashes are recorded; hunk line numbers refer to the rendering, not original file lines. '
               'canonical_snapshot provides the same candidate JSON values with readable line numbers. '
@@ -1241,6 +1256,10 @@ def _review(owner, task, tree, producer, unit, changed, checks, control, *, _una
                       **({'audit_label': label} if label else {}))
         # A same-vendor auditor's verdict counts as any other's (no audit_label, which asks the user); it is named.
         result = labelled(context_failure(job, row, result))
+        from .review_handoff import build_review_boundary_receipt
+        boundary = build_review_boundary_receipt(job, result=result)
+        if boundary is not None:
+            row['boundary_receipt'] = boundary
         row.update(status='FINISHED', result=result)
         save_json(path, row, max_bytes=MAX_RECEIPT_BYTES)
         if quota_before_review(job, result):
@@ -1253,6 +1272,11 @@ def _review(owner, task, tree, producer, unit, changed, checks, control, *, _una
             row.pop('reference_sources', None)
             row.pop('reference_prices_read', None)
             result['failure_code'] = 'PREPARATION_FAILED'
+        else:
+            from .review_handoff import build_review_boundary_receipt
+            boundary = build_review_boundary_receipt(job, result=result)
+            if boundary is not None:
+                row['boundary_receipt'] = boundary
         row.update(status='FINISHED', result=result)
         save_json(path, row, max_bytes=MAX_RECEIPT_BYTES)
         return result

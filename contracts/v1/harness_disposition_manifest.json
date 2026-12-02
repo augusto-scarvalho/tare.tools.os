@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 450,
+  "total_modules": 451,
   "modules": [
     {
       "name": "acceptances.py",
@@ -2621,8 +2621,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 81796,
-      "sha256": "87e4262ca717547fdaca0bf7adc587075f46407f3bb4125b0e69f306daa3a233"
+      "size_bytes": 83142,
+      "sha256": "c5b5da43f8ca46fe152529a80dd5b985b231588e4976fe6359c5c6aaafc254c9"
     },
     {
       "name": "conversation_tasks.py",
@@ -2631,8 +2631,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 156166,
-      "sha256": "b5fb01612b6586d2e440d39b90b6f5a5315d2bc48ce9a60f75f887be73721e9e"
+      "size_bytes": 156182,
+      "sha256": "1db51b51406f505fab73ab306fdf520e4eb8b79d22bfd62254631ff69f597c8e"
     },
     {
       "name": "conversation_workspace.py",
@@ -3805,6 +3805,16 @@
       "sha256": "6f1575717c3f8a67e91c161a71b681a8a4f70b68716e9df8b41cd30b70842c32"
     },
     {
+      "name": "review_handoff.py",
+      "path": "tare.tools.os/relay/review_handoff.py",
+      "summary": "Deterministic review boundary receipts and compact verifiable handoff indexes (AQA-05 / DEC-03 / MEM-02).",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "Read-only boundary/coverage verification and index-on-overflow handoff compaction over existing review/unit custody.",
+      "size_bytes": 31199,
+      "sha256": "55c7a7cb3e34c4a75b865d9e9c0c1fb740b484f8669e9852d45dafc6576a9ec3"
+    },
+    {
       "name": "round_table_engine.py",
       "path": "tare.tools.os/relay/round_table_engine.py",
       "size_bytes": 171701,
@@ -4421,8 +4431,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 186986,
-      "sha256": "e04dba4ecccb223e56db711cde1d22eacf1f567a77eb92c1f4a447def82771f4"
+      "size_bytes": 187471,
+      "sha256": "f77ebe8d227c9f8bcfae7269bff43419469f5a1583034047bbb95c5bc340d232"
     },
     {
       "name": "worker_wait.py",
@@ -4501,8 +4511,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "Read-only failure/shortcut/process-violation projection over recorded custody without a parallel telemetry store.",
-      "size_bytes": 35628,
-      "sha256": "6732a8cd5315a2828683af68612f0d5dfc4aceb9777723e69d0b044d6598a4d4"
+      "size_bytes": 37736,
+      "sha256": "494b6e39fd417b1f391f9e5752d4541083728f5cdeef4b7bd2a84785f263a40d"
     }
   ]
 }

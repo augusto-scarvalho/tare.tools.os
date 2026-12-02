@@ -1873,8 +1873,15 @@ def interruption_feedback(session, row):
         if result['reason'] is None:result['reason']=saved.get('reason')
         report=saved.get('output')
         if row.get('child_status')=='PROPOSED' and isinstance(report,str) and report.strip():
-            result['model_report']={'basis':'Unverified implementer claim, not a host verdict.',
-                'text':report[:2000],'truncated':len(report)>2000}
+            from .review_handoff import implementer_report_handoff
+            sess_p = Path(session)
+            custody_p = sess_p.parent.parent.parent if sess_p.parent.parent.name == 'units' else None
+            result['model_report'] = implementer_report_handoff(
+                report,
+                session_path=sess_p,
+                custody_root=custody_p,
+                basis='Unverified implementer claim, not a host verdict.',
+            )
     if path.exists():
         events=[r.event() for r in NativeJournal(path).snapshot().records]
         reply=next((e['reply'] for e in reversed(events) if e['kind']=='model_returned'),None)
@@ -2626,8 +2633,10 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                 result['implementation_stop']=interruption_feedback(session_path,row)
             report=outcome.get('output')
             if isinstance(report,str) and report.strip():
-                result['implementer_report']={'basis':'Unverified implementer report; host checks and diff remain authoritative.',
-                    'text':report[:2000],'truncated':len(report)>2000}
+                from .review_handoff import implementer_report_handoff
+                result['implementer_report'] = implementer_report_handoff(
+                    report, session_path=session_path, custody_root=Path(custody),
+                )
             if implementer_signals:
                 result['agent_signals'] = implementer_signals
             if changed and review is not None and not unchanged_candidate:
@@ -2854,6 +2863,8 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
     if effective_needs:
         result.setdefault('effective_needs', effective_needs)
     result['rungs'] = len(receipt['rungs'])
+    from .review_handoff import unit_handoff_index
+    result['handoff_index'] = unit_handoff_index(result, job=job, custody_root=Path(custody))
     receipt.update(result=result, finished=now())
     (job/'receipt.json').write_text(json.dumps(receipt, indent=1), encoding='utf-8')
     record(custody, unit, result)
