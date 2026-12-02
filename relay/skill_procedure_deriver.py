@@ -29,7 +29,7 @@ DERIVATION_SCHEMA = 'tare.tools/skill-procedure-derivation/1'
 MAX_SKILL_TEXT_CHARS = 24_000
 MAX_INVENTORY_FILES = 160
 MAX_FILES_PER_DIR = 24
-MAX_INVENTORY_DEPTH = 4
+MAX_INVENTORY_DEPTH = 5
 MAX_EXCERPT_FILES = 6
 MAX_EXCERPT_BYTES = 6 * 1024
 MAX_TOTAL_EXCERPT_BYTES = 28 * 1024
@@ -39,6 +39,9 @@ HARD_MAX_ATTEMPTS = 3
 _EXCLUDED_DIRS = frozenset({
     '.git', '.hg', '.svn', 'node_modules', '__pycache__', '.venv', 'venv',
     '.pytest_cache', '.mypy_cache', '.ruff_cache', 'target', 'build', '.tox',
+})
+_HIGH_PRIORITY_DIRS = frozenset({
+    'bin', 'src', 'lib', 'scripts', 'cli', 'tools', 'pkg', 'cmd',
 })
 _LOW_PRIORITY_DIRS = frozenset({
     'dist', 'tests', 'test', 'examples', 'example', 'fixtures', 'output', 'docs', 'assets', 'media', 'benchmarks',
@@ -88,13 +91,31 @@ def _safe_read_utf8(root: Path, rel_path: str, max_bytes: int) -> str | None:
     return text
 
 
+def _detect_local_venv(root: Path) -> str | None:
+    """Detect a confined skill-local Python virtualenv directory (`.venv` or `venv`) without traversing symlinks."""
+    for name in ('.venv', 'venv'):
+        cand = root / name
+        if not os.path.lexists(cand) or _bundles._is_link_or_reparse(cand) or not cand.is_dir():
+            continue
+        for py in (cand / 'Scripts' / 'python.exe', cand / 'bin' / 'python', cand / 'bin' / 'python3'):
+            if os.path.lexists(py.parent) and not _bundles._is_link_or_reparse(py.parent) and py.is_file():
+                return name
+    return None
+
+
 def _scan_inventory(root: Path) -> list[str]:
-    """Bounded, breadth-first, symlink/reparse-safe relative file inventory of a local skill origin directory."""
+    """Bounded, 3-tier breadth-first, symlink/reparse-safe relative file inventory of a local skill origin directory."""
     files: list[str] = []
-    code_queue: deque[tuple[Path, str, int]] = deque([(root, '', 0)])
+    high_queue: deque[tuple[Path, str, int]] = deque([(root, '', 0)])
+    mid_queue: deque[tuple[Path, str, int]] = deque()
     low_queue: deque[tuple[Path, str, int]] = deque()
-    while (code_queue or low_queue) and len(files) < MAX_INVENTORY_FILES:
-        cur, prefix, depth = code_queue.popleft() if code_queue else low_queue.popleft()
+    while (high_queue or mid_queue or low_queue) and len(files) < MAX_INVENTORY_FILES:
+        if high_queue:
+            cur, prefix, depth = high_queue.popleft()
+        elif mid_queue:
+            cur, prefix, depth = mid_queue.popleft()
+        else:
+            cur, prefix, depth = low_queue.popleft()
         try:
             entries = sorted(os.scandir(cur), key=lambda e: e.name)
         except OSError:
@@ -115,8 +136,13 @@ def _scan_inventory(root: Path) -> list[str]:
             try:
                 if entry.is_dir(follow_symlinks=False):
                     if depth < MAX_INVENTORY_DEPTH:
-                        target_q = low_queue if Path(rel).parts[0].lower() in _LOW_PRIORITY_DIRS else code_queue
-                        target_q.append((full, rel, depth + 1))
+                        top = Path(rel).parts[0].lower()
+                        if top in _HIGH_PRIORITY_DIRS:
+                            high_queue.append((full, rel, depth + 1))
+                        elif top in _LOW_PRIORITY_DIRS:
+                            low_queue.append((full, rel, depth + 1))
+                        else:
+                            mid_queue.append((full, rel, depth + 1))
                 elif entry.is_file(follow_symlinks=False):
                     if dir_files < MAX_FILES_PER_DIR:
                         files.append(rel)
@@ -212,6 +238,7 @@ def collect_skill_derivation_packet(skill_id: str, *, storage_root=None) -> dict
         'origin_path': str(root),
         'origin_git_head': origin.get('origin_git_head'),
         'snapshot_id': origin.get('snapshot_id'),
+        'local_venv': _detect_local_venv(root),
         'effective_text': eff_text,
         'inventory': inventory,
         'excerpts': excerpts,
@@ -220,14 +247,19 @@ def collect_skill_derivation_packet(skill_id: str, *, storage_root=None) -> dict
 
 
 _DRIVE_PREFIX_RE = re.compile(r'[A-Za-z]:')
+_STRICT_JSON_POINTER_RE = re.compile(r'^/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*$')
+_PATH_LIKE_FLAG_RE = re.compile(
+    r'(?:^-[oOfFwWdD]$|(?:^|[-_])(?:out|output|file|path|dest|dir|save|write|export|target|input|src|dst)(?:$|[-_]))',
+    re.IGNORECASE,
+)
 
 
 def _verify_probe_argv_confined(spec: dict) -> None:
     """Reject literal external/traversal path tokens in model-generated contract_probe argv templates.
 
     In an isolated temp-dir probe, file paths must come exclusively from `{fixture_file}`,
-    `{payload_file}`, or `{out_file}` — never literal path separators, parent traversal, home
-    expansion, or drive prefixes.
+    `{payload_file}`, `{out_file}`, `{work_dir}`, `{observed:...}`, or `{payload_flags}` — never
+    literal path separators, parent traversal, home expansion, or drive prefixes.
     """
     for pstep in spec['contract_probe']['steps']:
         sname = pstep['name']
@@ -242,15 +274,43 @@ def _verify_probe_argv_confined(spec: dict) -> None:
             ):
                 raise ValueError(
                     f'PROCEDURE_PROBE_ARGV_PATH_REFUSED: probe step {sname!r} contains literal path token {tok!r}; '
-                    'use only {fixture_file}, {payload_file}, or {out_file} for file paths'
+                    'use only {fixture_file}, {payload_file}, {out_file}, {work_dir}, or {observed:...} for file paths'
                 )
+    if spec['steps']['plan'].get('payload_format') == 'cli_flags':
+        items = json.loads(spec['contract_probe']['payload_content'])
+        for item in items:
+            flag = str(item.get('flag') or '')
+            for arg in item.get('args') or ():
+                s = str(arg)
+                if '\\' in s or '..' in s or '~' in s or _DRIVE_PREFIX_RE.search(s):
+                    raise ValueError(
+                        f'PROCEDURE_PROBE_PAYLOAD_PATH_REFUSED: cli_flags probe arg {s!r} contains disallowed path pattern'
+                    )
+                if '/' in s:
+                    if not _STRICT_JSON_POINTER_RE.fullmatch(s) or _PATH_LIKE_FLAG_RE.search(flag):
+                        raise ValueError(
+                            f'PROCEDURE_PROBE_PAYLOAD_PATH_REFUSED: cli_flags probe arg {s!r} for {flag!r} '
+                            'must be a strict non-file JSON pointer, never a filesystem path'
+                        )
+                    first_seg = s.lstrip('/').split('/', 1)[0]
+                    if os.path.lexists(s) or os.path.lexists('/' + first_seg):
+                        raise ValueError(
+                            f'PROCEDURE_PROBE_PAYLOAD_PATH_REFUSED: cli_flags probe arg {s!r} '
+                            'matches an existing filesystem path root'
+                        )
 
 
 def _verify_snapshot_runtime_integrity(spec: dict, packet: dict, *, storage_root=None) -> None:
     """Fail closed if live entrypoint or captured runtime source files drifted from the adopted snapshot."""
     origin_root = Path(packet['origin_path']).resolve()
-    entry_rel = spec['runner']['entrypoint']
-    live_entry = proc._resolve_confined_entrypoint(origin_root, entry_rel)
+    entry_rel = spec['runner'].get('entrypoint')
+    live_entry = proc._resolve_confined_entrypoint(origin_root, entry_rel) if entry_rel else None
+    if spec['runner'].get('runtime') == 'python_module':
+        proc._resolve_confined_python_module(
+            origin_root, spec['runner']['module'], spec['runner']['runtime_source_dirs'],
+        )
+    if spec['runner'].get('venv'):
+        proc._resolve_confined_venv_python(origin_root, spec['runner']['venv'])
 
     bundle_id = packet.get('bundle_id')
     snapshot_id = packet.get('snapshot_id')
@@ -264,13 +324,13 @@ def _verify_snapshot_runtime_integrity(spec: dict, packet: dict, *, storage_root
         for fentry in (snap_manifest.get('files') or ())
         if isinstance(fentry, dict) and isinstance(fentry.get('path'), str) and isinstance(fentry.get('sha256'), str)
     }
-    if entry_rel in captured_map and proc._sha256_file(live_entry) != captured_map[entry_rel]:
+    if entry_rel and live_entry is not None and entry_rel in captured_map and proc._sha256_file(live_entry) != captured_map[entry_rel]:
         raise ValueError(
             f"PROCEDURE_DERIVE_ORIGIN_DRIFT: live {entry_rel} for {packet['skill_id']!r} does not match adopted "
             f"snapshot {snapshot_id[:8]}; run `tare skills update {packet['skill_id']} --from-origin` first"
         )
     for rel, expected_sha in captured_map.items():
-        if rel == entry_rel or any(rel.startswith(prefix) for prefix in rt_dirs):
+        if (entry_rel and rel == entry_rel) or any(rel.startswith(prefix) for prefix in rt_dirs):
             live_file = origin_root / Path(rel)
             if not os.path.lexists(live_file) or _bundles._is_link_or_reparse(live_file) or not live_file.is_file():
                 raise ValueError(
@@ -290,40 +350,48 @@ _SCHEMA_GUIDE = """Target schema (`tare.tools/skill-procedure-spec/1`) rules:
 - procedure_id: "<tool>.<task>/v1" matching ^[a-z0-9][a-z0-9._-]{0,47}/v[1-9][0-9]*$
 - title (<= 160 chars), description (<= 1000 chars)
 - runner:
-  - runtime: one of "node" | "python" | "executable"
-  - entrypoint: safe relative path inside the skill directory (MUST exist in the inventory, no "..")
-  - runtime_source_dirs: non-empty list of safe relative dirs containing executable code (e.g. ["bin", "src"])
+  - runtime: one of "node" | "python" | "python_module" | "executable"
+  - entrypoint: safe relative script path inside the skill directory (for node/python/executable; MUST be null/omitted for python_module)
+  - module: dotted Python module name (e.g. "pkg.subpkg"), REQUIRED when runtime == "python_module", omitted otherwise
+  - venv: optional safe relative virtualenv dir inside skill directory (e.g. ".venv", only valid for python or python_module when detected in packet)
+  - runtime_source_dirs: non-empty list of safe relative dirs containing executable code (e.g. ["bin", "src"] or ["src"])
   - runtime_source_exts: non-empty list of lowercase extensions (e.g. [".js", ".mjs"] or [".py"])
 - target:
   - allowed_extensions: list of lowercase file suffixes the procedure edits (e.g. [".json"] or [".px.js"]), or [] if any
-  - single_file_diff_header: optional exact stdout line header emitted by dry_run before touched file lines (omit/null if the CLI has no per-file diff listing)
+  - single_file_diff_header: optional exact stdout line header emitted by dry_run before touched file lines (omit/null if none)
   - single_file_diff_line_pattern: optional regex with >=1 capture group for filename under header (omit/null if header is null)
 - parameters: object mapping param_name (^[a-z][a-z0-9_]{0,31}$) -> {"required": bool, "flag_safe": true, "description": "..."}
-- steps (ALL argv lists run with shell=False using ONLY declared placeholders):
+- steps (ALL argv lists run with shell=False using ONLY declared template variables):
   - observe:
-    - argv: allowed placeholders: {target_file}, {param:<name>}
+    - argv: allowed variables: {target_file}, {work_dir}, {param:<name>} ({work_dir} is a confined writable scratch dir outside workspace)
     - optional_args: list of {"when_param": "<name>", "argv": [...]}
+    - extract_json (optional): object mapping var_name -> dotted.json.path to extract from JSON stdout (exposes {observed:<var_name>} to followup/dry_run/apply/verify)
+    - followup_commands (optional, <= 2): list of {"name": "step_name", "argv": [... using {target_file}, {work_dir}, {observed:<var>}, {param:<name>}]} whose stdout is appended to observe output
     - capture_artifact (optional, omit/null for non-visual CLIs):
-      {"filename": "baseline.png", "rev_filename": "rev_{rev}_before.png", "argv": [... using {target_file}, {artifact_path}, {param:<name>}], "magic_hex": "89504e470d0a1a0a", "multimodal": true, "optional": true}
+      {"filename": "baseline.png", "rev_filename": "rev_{rev}_before.png", "argv": [... using {target_file}, {artifact_path}, {work_dir}, {observed:<var>}, {param:<name>}], "magic_hex": "89504e470d0a1a0a", "multimodal": true, "optional": true}
       CRITICAL: rev_filename, verify.render.filename, and verify.crop.filename MUST NEVER collide with baseline filename!
   - plan:
     - instructions: concise skill-specific instructions for producing the structured edit payload AND when to return {"action":"escalate","reason":"..."}
-    - payload_field: JSON key name (e.g. "ops" or "patch")
-    - payload_type: "list" (list of JSON objects) or "object" (single JSON object)
+    - payload_format: "json_file" (default) OR "cli_flags" (for CLIs that take repeated edit flags like --set <k> <v> instead of a JSON file)
+    - payload_field: JSON key name (e.g. "ops", "patch", or "edits")
+    - payload_type: "list" or "object" (MUST be "list" when payload_format == "cli_flags")
+    - allowed_flags (REQUIRED when payload_format == "cli_flags", omitted for "json_file"):
+      {"--flag": {"arity": 2, "description": "..."}} — model emits [{"flag":"--flag","args":["a","b"]}, ...]
     - max_payload_bytes: int (256..65536), max_payload_items: int (1..64)
     - supports_crops: bool, supports_allow: bool
   - dry_run:
-    - argv: allowed placeholders: {target_file}, {payload_file}, {param:<name>} (MUST NOT mutate {target_file}!)
+    - argv: allowed variables: {target_file}, {payload_file}, {work_dir}, {observed:<var>}, {param:<name>}, plus standalone token "{payload_flags}" when payload_format == "cli_flags" (MUST NOT mutate {target_file}!)
     - allow_flag: optional single CLI flag like "--allow" (or null)
     - require_unchanged_target: true
     - verify_single_file_diff: bool (true ONLY when target.single_file_diff_header is set)
   - apply:
-    - argv: allowed placeholders: {target_file}, {payload_file}, {param:<name>}
+    - argv: same variables as dry_run (MUST include standalone "{payload_flags}" when payload_format == "cli_flags")
     - allow_flag: optional single CLI flag like "--allow" (or null)
+    - extract_json (optional): extract updated vars (e.g. new bundle path) from apply JSON stdout for verify
   - verify (requires at least render OR check):
-    - render (optional): {"filename": "rev_{rev}_after.png", "argv": [... using {target_file}, {artifact_path}, {param:<name>}], "magic_hex": "89504e470d0a1a0a", "multimodal": true}
-    - crop (optional): {"filename": "rev_{rev}_crop_{crop_index}.png", "argv": [... using {target_file}, {artifact_path}, {crop_rect}, {param:<name>}]}
-    - check (optional): {"argv": [... using {target_file}, {param:<name>}], "require_zero_for_accept": true}
+    - render (optional): {"filename": "rev_{rev}_after.png", "argv": [... using {target_file}, {artifact_path}, {work_dir}, {observed:<var>}, {param:<name>}], "magic_hex": "89504e470d0a1a0a", "multimodal": true}
+    - crop (optional): {"filename": "rev_{rev}_crop_{crop_index}.png", "argv": [... using {target_file}, {artifact_path}, {crop_rect}, {work_dir}, {observed:<var>}, {param:<name>}]}
+    - check (optional): {"argv": [... using {target_file}, {work_dir}, {observed:<var>}, {param:<name>}], "require_zero_for_accept": true}
   - review:
     - instructions: concise review criteria (what to verify in artifacts/output, when to accept, refine, or escalate)
 - budgets: {"default_max_revisions": 3, "hard_max_revisions": 5, "cmd_timeout_s": 45.0}
@@ -331,9 +399,10 @@ _SCHEMA_GUIDE = """Target schema (`tare.tools/skill-procedure-spec/1`) rules:
   - fixture_filename: plain filename (e.g. "probe.ext")
   - fixture_content: tiny valid self-contained input file that the real CLI parses cleanly
   - payload_filename: plain filename distinct from fixture_filename (e.g. "probe_payload.json")
-  - payload_content: tiny valid JSON payload accepted by dry_run and apply that actually modifies fixture_content
+  - payload_content: tiny valid JSON payload accepted by dry_run and apply that actually modifies fixture_content (for cli_flags: JSON list of [{"flag":"...","args":[...]}])
   - steps: 1..12 ordered steps testing the real CLI flags, each with:
-    {"name": "step_id", "argv": [... using ONLY {fixture_file}, {payload_file}, and {out_file} if out_filename is set],
+    {"name": "step_id", "argv": [... using ONLY {fixture_file}, {payload_file}, {work_dir}, {observed:<var>}, "{payload_flags}" (if cli_flags), and {out_file} if out_filename is set — NEVER literal paths],
+     "extract_json": optional dict to feed {observed:<var>} into later probe steps,
      "expect_rc": 0, "expect_stdout_contains": optional string, "expect_unchanged_fixture": bool,
      "expect_changed_fixture": bool, "verify_single_file_diff": bool, "out_filename": optional filename,
      "expect_out_magic_hex": optional hex string (only when out_filename is set)}
@@ -347,9 +416,15 @@ def _build_derivation_prompt(packet: dict, *, prior_error: str | None = None, pr
         excerpts_blocks.append(f"--- File: {ex['path']} ---\n{ex['content']}")
     excerpts_text = '\n\n'.join(excerpts_blocks) if excerpts_blocks else '(no CLI/manifest files found)'
 
+    venv_line = (
+        f"Detected local Python virtualenv inside skill directory: `{packet['local_venv']}` (usable via runner.venv)."
+        if packet.get('local_venv')
+        else 'Detected local Python virtualenv inside skill directory: none.'
+    )
     parts = [
         f"Analyze managed skill `{packet['skill_id']}` ({packet['skill_name']}).",
         f"Description: {packet['description']}",
+        venv_line,
         f"Skill directory inventory (read-only):\n{inv_text}",
         f"SKILL.md effective instructions:\n{packet['effective_text']}",
         f"Selected manifest / CLI excerpts:\n{excerpts_text}",

@@ -870,11 +870,13 @@ def verify_skill_procedure(
             f'Live origin for {sid!r} does not match adopted snapshot {expected_snapshot[:8]} '
             f'({drift.get("status")}); run `tare skills update {sid} --from-origin --verify-procedure` first'
         )
-    entry_rel = spec['runner']['entrypoint']
-    try:
-        live_entry_file = _proc._resolve_confined_entrypoint(origin_path, entry_rel)
-    except ValueError:
-        live_entry_file = None
+    entry_rel = spec['runner'].get('entrypoint')
+    live_entry_file = None
+    if entry_rel:
+        try:
+            live_entry_file = _proc._resolve_confined_entrypoint(origin_path, entry_rel)
+        except ValueError:
+            live_entry_file = None
     if live_entry_file is not None:
         try:
             snap_manifest = _bundles.load_snapshot(expected_bundle, expected_snapshot, storage_root=storage_root, verify=True)

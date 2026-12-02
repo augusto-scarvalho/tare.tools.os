@@ -165,7 +165,7 @@ tare workflow reconcile-procedure --run-dir <OUTSIDE_DIR> --resolution accept_di
 
 ## 5. Pure-data spec anatomy (`tare.tools/skill-procedure-spec/1`)
 
-A procedure spec is a bounded (`<= 128 KiB`) JSON document containing **zero executable code**:
+A procedure spec is a bounded (`<= 128 KiB`) JSON document containing **zero executable code**. It supports script runners (`node`, `python`, `executable`) as well as Python package CLIs (`python_module` with optional confined skill-local `venv`), both `json_file` and closed-allowlist `cli_flags` (`{payload_flags}`) edit payloads, confined scratch workspaces (`{work_dir}`), and declarative JSON extraction (`extract_json` → `{observed:<var>}`) with up to 2 read-only `observe.followup_commands`:
 
 ```json
 {

@@ -3031,8 +3031,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 77145,
-      "sha256": "ae36d5d9184d59810a384d590907b4968c50925f09bab84eea152267df89aea4"
+      "size_bytes": 77210,
+      "sha256": "f241efe3baee1754d15a6c91fab72acc6046f78ca3bf94287694b15f63244916"
     },
     {
       "name": "model_choices.py",
@@ -4531,8 +4531,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 120125,
-      "sha256": "b2c8de04af8917885e91cc894a41606956d237f667e11d56a132c48533b493e5"
+      "size_bytes": 156053,
+      "sha256": "2276397a191b27e09ad0b7433b15aa6e84af1086e278f56e4715349622cc7bbd"
     },
     {
       "name": "skill_procedure_deriver.py",
@@ -4541,8 +4541,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 29730,
-      "sha256": "2aa2b27443c899d3cb93f820db465e374df987fb43de354975409a9b857035e6"
+      "size_bytes": 34975,
+      "sha256": "5adbeb2063453fe6b99a1ceb7aa86e7176c7b272e0fd1acbf8c5d7804d3adff7"
     }
   ]
 }

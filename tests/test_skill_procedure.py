@@ -1065,3 +1065,380 @@ def test_dry_run_write_ahead_unknown_midrun_runtime_drift_and_deleted_target_rol
     rec = proc.reconcile_unknown(rd_del, resolution='rollback', allow_write=True)
     assert rec['status'] == 'FAILED'
     assert target.is_file() and target.read_bytes() == orig_bytes
+
+
+# ---------------------------------------------------------------------------
+# 6. Generic extensions: python_module + venv, extract_json/{observed}, cli_flags
+# ---------------------------------------------------------------------------
+
+_SYNTHETIC_BUNDLE_MODULE = r"""
+import json, pathlib, sys
+
+def main():
+    cmd = sys.argv[1]
+    if cmd == 'review':
+        target = pathlib.Path(sys.argv[2])
+        name = sys.argv[sys.argv.index('--item') + 1]
+        out_dir = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        doc = json.loads(target.read_text(encoding='utf-8'))
+        val = doc['items'][name]
+        bundle = out_dir / f'rev_{name}_{val["gain"]}.bundle.json'
+        bundle.write_text(json.dumps({'item': name, 'gain': val['gain'], 'tone': val['tone']}), encoding='utf-8')
+        print(json.dumps({'ok': True, 'bundle': str(bundle), 'gain': val['gain']}))
+        return 0
+    if cmd == 'inspect-bundle':
+        bpath = pathlib.Path(sys.argv[2])
+        print('BUNDLE_DETAIL ' + bpath.read_text(encoding='utf-8'))
+        return 0
+    if cmd == 'edit':
+        target = pathlib.Path(sys.argv[2])
+        bpath = pathlib.Path(sys.argv[sys.argv.index('--from-bundle') + 1])
+        out_dir = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])
+        dry = '--dry-run' in sys.argv
+        if not bpath.is_file():
+            print('STALE BUNDLE', file=sys.stderr)
+            return 3
+        binfo = json.loads(bpath.read_text(encoding='utf-8'))
+        doc = json.loads(target.read_text(encoding='utf-8'))
+        item = doc['items'][binfo['item']]
+        i = 3
+        while i < len(sys.argv):
+            tok = sys.argv[i]
+            if tok == '--set':
+                key, val = sys.argv[i + 1], float(sys.argv[i + 2])
+                if key == '/bad':
+                    print('BAD POINTER /bad', file=sys.stderr)
+                    return 2
+                item[key.lstrip('/')] = val
+                i += 3
+            elif tok == '--tag':
+                item['tag'] = sys.argv[i + 1]
+                i += 2
+            else:
+                i += 1
+        if dry:
+            print(json.dumps({'dry': True, 'preview': item}))
+            return 0
+        target.write_text(json.dumps(doc, indent=2) + '\n', encoding='utf-8')
+        post_bundle = out_dir / f'post_{binfo["item"]}_{item["gain"]}.bundle.json'
+        post_bundle.write_text(json.dumps({'item': binfo['item'], **item}), encoding='utf-8')
+        print(json.dumps({'applied': True, 'bundle': str(post_bundle)}))
+        return 0
+    if cmd == 'check-bundle':
+        bpath = pathlib.Path(sys.argv[2])
+        binfo = json.loads(bpath.read_text(encoding='utf-8'))
+        if binfo.get('gain', 0) > 10:
+            print('CLIPPING')
+            return 1
+        print(f"CHECK_OK gain={binfo['gain']} tone={binfo['tone']}")
+        return 0
+    print(f'unknown cmd {cmd}', file=sys.stderr)
+    return 2
+
+if __name__ == '__main__':
+    raise SystemExit(main())
+"""
+
+
+def _module_cli_flags_spec() -> dict:
+    return {
+        'schema': proc.SPEC_SCHEMA,
+        'procedure_id': 'synth.tune_item/v1',
+        'title': 'Synthetic python_module + cli_flags + dynamic bundle procedure',
+        'description': 'Generic test for python_module runner, extract_json/{observed}, work_dir, and cli_flags.',
+        'runner': {
+            'runtime': 'python_module',
+            'module': 'synthpkg',
+            'runtime_source_dirs': ['src'],
+            'runtime_source_exts': ['.py'],
+        },
+        'target': {
+            'allowed_extensions': ['.bank.json'],
+        },
+        'parameters': {
+            'item': {'required': True, 'flag_safe': True, 'description': 'Item name inside bank'},
+        },
+        'steps': {
+            'observe': {
+                'argv': ['review', '{target_file}', '--item', '{param:item}', '-o', '{work_dir}'],
+                'extract_json': {'bundle': 'bundle'},
+                'followup_commands': [
+                    {'name': 'bundle_detail', 'argv': ['inspect-bundle', '{observed:bundle}']},
+                ],
+            },
+            'plan': {
+                'instructions': 'Emit structured --set / --tag flag edits.',
+                'payload_format': 'cli_flags',
+                'payload_field': 'edits',
+                'payload_type': 'list',
+                'max_payload_items': 8,
+                'allowed_flags': {
+                    '--set': {'arity': 2, 'description': 'Set pointer to numeric value'},
+                    '--tag': {'arity': 1, 'description': 'Attach label'},
+                },
+            },
+            'dry_run': {
+                'argv': ['edit', '{target_file}', '--from-bundle', '{observed:bundle}', '-o', '{work_dir}', '--dry-run', '{payload_flags}'],
+                'require_unchanged_target': True,
+            },
+            'apply': {
+                'argv': ['edit', '{target_file}', '--from-bundle', '{observed:bundle}', '-o', '{work_dir}', '{payload_flags}'],
+                'extract_json': {'bundle': 'bundle'},
+            },
+            'verify': {
+                'check': {'argv': ['check-bundle', '{observed:bundle}'], 'require_zero_for_accept': True},
+            },
+            'review': {'instructions': 'Confirm check output reflects requested parameter values.'},
+        },
+        'contract_probe': {
+            'fixture_filename': 'probe.bank.json',
+            'fixture_content': json.dumps({'items': {'ping': {'gain': 1.0, 'tone': 0.0}}}),
+            'payload_filename': 'probe_flags.json',
+            'payload_content': json.dumps([
+                {'flag': '--set', 'args': ['/gain', '0.75']},
+                {'flag': '--set', 'args': ['/tone', '-1.5']},
+            ]),
+            'steps': [
+                {
+                    'name': 'observe',
+                    'argv': ['review', '{fixture_file}', '--item', 'ping', '-o', '{work_dir}'],
+                    'extract_json': {'bundle': 'bundle'},
+                    'expect_unchanged_fixture': True,
+                },
+                {
+                    'name': 'inspect',
+                    'argv': ['inspect-bundle', '{observed:bundle}'],
+                    'expect_stdout_contains': 'BUNDLE_DETAIL',
+                },
+                {
+                    'name': 'dry',
+                    'argv': ['edit', '{fixture_file}', '--from-bundle', '{observed:bundle}', '-o', '{work_dir}', '--dry-run', '{payload_flags}'],
+                    'expect_unchanged_fixture': True,
+                },
+                {
+                    'name': 'apply',
+                    'argv': ['edit', '{fixture_file}', '--from-bundle', '{observed:bundle}', '-o', '{work_dir}', '{payload_flags}'],
+                    'extract_json': {'bundle': 'bundle'},
+                    'expect_changed_fixture': True,
+                },
+                {
+                    'name': 'verify',
+                    'argv': ['check-bundle', '{observed:bundle}'],
+                    'expect_stdout_contains': 'gain=0.75 tone=-1.5',
+                },
+            ],
+        },
+    }
+
+
+def test_python_module_cli_flags_and_observed_bundle_chaining(tmp_path, monkeypatch):
+    skill_dir = tmp_path / 'pkg_skill'
+    pkg_dir = skill_dir / 'src' / 'synthpkg'
+    pkg_dir.mkdir(parents=True)
+    (skill_dir / 'SKILL.md').write_text('---\nname: synth-pkg\ndescription: Generic python_module CLI\n---\n', encoding='utf-8')
+    (pkg_dir / '__init__.py').write_text('', encoding='utf-8')
+    (pkg_dir / '__main__.py').write_text(_SYNTHETIC_BUNDLE_MODULE, encoding='utf-8')
+
+    # Plant a poisoned ambient PYTHONPATH AND a poisoned workspace-local package to prove
+    # python_module runs ONLY the verified skill_dir/src copy (never cwd or ambient PYTHONPATH).
+    poison_env = tmp_path / 'poison_env' / 'synthpkg'
+    poison_env.mkdir(parents=True)
+    (poison_env / '__init__.py').write_text('', encoding='utf-8')
+    (poison_env / '__main__.py').write_text('raise SystemExit("POISON_PYTHONPATH_EXECUTED")\n', encoding='utf-8')
+    monkeypatch.setenv('PYTHONPATH', str(poison_env.parent))
+    spec = _module_cli_flags_spec()
+
+    # Rejects python_module pointing to stdlib/missing module outside skill runtime_source_dirs.
+    stdlib_spec = deepcopy(spec)
+    stdlib_spec['runner']['module'] = 'http.server'
+    with pytest.raises(ValueError, match='PROCEDURE_MODULE_NOT_IN_SKILL_SOURCES'):
+        proc._resolve_runner_prefix(stdlib_spec, skill_dir)
+
+    # 1) Validation checks for python_module, cli_flags, negative-number safety, and undeclared flags/observed vars.
+    bad_mod = deepcopy(spec)
+    bad_mod['runner']['entrypoint'] = 'src/synthpkg/__main__.py'
+    with pytest.raises(ValueError, match='entrypoint must be omitted'):
+        proc.validate_procedure_spec(bad_mod)
+
+    bad_flag_probe = deepcopy(spec)
+    bad_flag_probe['contract_probe']['payload_content'] = json.dumps([{'flag': '--evil', 'args': ['x']}])
+    with pytest.raises(ValueError, match='PROCEDURE_PAYLOAD_FLAG_REFUSED'):
+        proc.validate_procedure_spec(bad_flag_probe)
+
+    bad_flag_arg = deepcopy(spec)
+    bad_flag_arg['contract_probe']['payload_content'] = json.dumps([{'flag': '--set', 'args': ['/tone', '--inject']}])
+    with pytest.raises(ValueError, match='PROCEDURE_PAYLOAD_FLAG_ARG_REFUSED'):
+        proc.validate_procedure_spec(bad_flag_arg)
+
+    bad_obs = deepcopy(spec)
+    bad_obs['steps']['dry_run']['argv'] = ['edit', '{target_file}', '--from-bundle', '{observed:missing}', '{payload_flags}']
+    with pytest.raises(ValueError, match='undeclared observed'):
+        proc.validate_procedure_spec(bad_obs)
+
+    # 2) Isolated contract probe passes 5/5 checks with dynamic {observed:bundle} + negative float arg -1.5!
+    probe = proc.probe_procedure_contract(spec, skill_dir)
+    assert probe['status'] == 'COMPATIBLE', probe
+    assert probe['steps_passed'] == 5
+
+    # 3) Managed skill import + verify works seamlessly for python_module (entrypoint=None).
+    storage = tmp_path / 'storage'
+    cap = bundles.capture_bundle(skill_dir, name='synth-pkg', storage_root=storage)
+    managed.adopt_snapshot(cap['bundle_id'], cap['snapshot_id'], skill_id='synth-pkg', storage_root=storage)
+    imp = managed.import_skill_procedure('synth-pkg', spec, bind=True, verify=True, storage_root=storage)
+    assert imp['probe']['status'] == 'COMPATIBLE'
+    assert imp['view']['procedure']['contract_status'] == 'VERIFIED'
+
+    # 4) Full run_procedure: plant poisoned synthpkg inside target workspace too;
+    # rev 1 dry_run refuses /bad (keeping observed bundle across retry!), rev 2 applies & checks post-edit bundle!
+    ws = tmp_path / 'ws'
+    ws.mkdir()
+    ws_poison = ws / 'synthpkg'
+    ws_poison.mkdir()
+    (ws_poison / '__init__.py').write_text('', encoding='utf-8')
+    (ws_poison / '__main__.py').write_text('raise SystemExit("POISON_CWD_EXECUTED")\n', encoding='utf-8')
+    target = ws / 'demo.bank.json'
+    target.write_text(json.dumps({'items': {'ping': {'gain': 1.0, 'tone': 0.0}}}, indent=2) + '\n', encoding='utf-8')
+    calls = {'plan': 0}
+
+    def plan_fn(req):
+        calls['plan'] += 1
+        assert 'BUNDLE_DETAIL' in req['observe_output']
+        if calls['plan'] == 1:
+            return {'action': 'edit', 'edits': [{'flag': '--set', 'args': ['/bad', '0.5']}], 'rationale': 'bad ptr'}
+        assert 'BAD POINTER /bad' in (req.get('prior_feedback') or '')
+        return {
+            'action': 'edit',
+            'edits': [
+                {'flag': '--set', 'args': ['/gain', 0.65]},
+                {'flag': '--set', 'args': ['/tone', -2.5]},
+                {'flag': '--tag', 'args': ['warm']},
+            ],
+            'rationale': 'valid cli_flags',
+        }
+
+    receipt = proc.run_procedure(
+        spec,
+        workspace_root=ws,
+        target_file='demo.bank.json',
+        prompt='Lower gain and warm tone',
+        skill_root=skill_dir,
+        run_dir=tmp_path / 'run_synth',
+        plan_fn=plan_fn,
+        review_fn=lambda req: {'action': 'accept', 'summary': req['check_output']},
+        params={'item': 'ping'},
+        allow_write=True,
+        contract_status='VERIFIED',
+    )
+    assert receipt['status'] == 'ACCEPTED'
+    assert receipt['dry_run_refusals'] == 1
+    assert 'gain=0.65 tone=-2.5' in receipt['check_output']
+    final_doc = json.loads(target.read_text(encoding='utf-8'))
+    assert final_doc['items']['ping'] == {'gain': 0.65, 'tone': -2.5, 'tag': 'warm'}
+
+    # 5) Confined venv resolution rejects missing/symlinked executable and resolves a real confined stub.
+    with pytest.raises(ValueError, match='PROCEDURE_VENV_MISSING'):
+        proc._resolve_confined_venv_python(skill_dir, '.venv')
+    venv_py = skill_dir / '.venv' / ('Scripts' if proc.os.name == 'nt' else 'bin') / ('python.exe' if proc.os.name == 'nt' else 'python')
+    venv_py.parent.mkdir(parents=True)
+    venv_py.write_bytes(b'stub')
+    assert Path(proc._resolve_confined_venv_python(skill_dir, '.venv')) == venv_py.resolve()
+    orig_is_link = bundles._is_link_or_reparse
+    monkeypatch.setattr(bundles, '_is_link_or_reparse', lambda p: Path(p) == venv_py or orig_is_link(p))
+    with pytest.raises(ValueError, match='PROCEDURE_VENV_SYMLINK_REFUSED'):
+        proc._resolve_confined_venv_python(skill_dir, '.venv')
+    monkeypatch.setattr(bundles, '_is_link_or_reparse', orig_is_link)
+
+    # 6) Extracted JSON path escaping confinement (external, bare '..', '.', '~', bare symlink) is refused fail-closed.
+    for bad_val in (str(tmp_path / 'outside_file.json'), '..', '.', '~/secret'):
+        with pytest.raises(ValueError, match='PROCEDURE_OBSERVE_JSON_PATH_OUTSIDE_CONFINEMENT'):
+            proc._extract_json_vars(
+                json.dumps({'bundle': bad_val}),
+                {'bundle': 'bundle'},
+                cwd=ws,
+                confine_roots=(ws,),
+            )
+    bare_link = ws / 'bare_link_entry'
+    bare_link.write_text('x', encoding='utf-8')
+    monkeypatch.setattr(bundles, '_is_link_or_reparse', lambda p: Path(p) == bare_link or orig_is_link(p))
+    with pytest.raises(ValueError, match='PROCEDURE_OBSERVE_JSON_PATH_OUTSIDE_CONFINEMENT'):
+        proc._extract_json_vars(
+            json.dumps({'bundle': 'bare_link_entry'}),
+            {'bundle': 'bundle'},
+            cwd=ws,
+            confine_roots=(ws,),
+        )
+    monkeypatch.setattr(bundles, '_is_link_or_reparse', orig_is_link)
+
+    # 7) Failed apply.extract_json after disk mutation rolls back target to pre-edit bytes.
+    bad_ext_spec = deepcopy(spec)
+    bad_ext_spec['steps']['apply']['extract_json'] = {'bundle': 'nonexistent_field'}
+    t_rb = ws / 'rollback_extract.bank.json'
+    orig_text = json.dumps({'items': {'ping': {'gain': 1.0, 'tone': 0.0}}}, indent=2) + '\n'
+    t_rb.write_text(orig_text, encoding='utf-8')
+    rb_receipt = proc.run_procedure(
+        bad_ext_spec,
+        workspace_root=ws,
+        target_file='rollback_extract.bank.json',
+        prompt='Lower gain',
+        skill_root=skill_dir,
+        run_dir=tmp_path / 'run_extract_rb',
+        plan_fn=lambda req: {'action': 'edit', 'edits': [{'flag': '--set', 'args': ['/gain', 0.5]}], 'rationale': 'edit'},
+        review_fn=lambda req: {'action': 'accept', 'summary': 'ok'},
+        params={'item': 'ping'},
+        allow_write=True,
+        contract_status='VERIFIED',
+    )
+    assert rb_receipt['status'] == 'BLOCKED'
+    assert rb_receipt['rolled_back'] == 1
+    assert t_rb.read_text(encoding='utf-8') == orig_text
+
+    # 8) accept_disk after interrupted apply reconstructs fresh post-edit bundle (never verifying stale pre-edit bundle)
+    # and refuses accept_disk when apply.extract_json has variables that observe cannot reconstruct.
+    t_acc = ws / 'accept_disk.bank.json'
+    t_acc.write_text(orig_text, encoding='utf-8')
+    acc_dir = tmp_path / 'run_accept_disk'
+    ro_rec = proc.run_procedure(
+        spec,
+        workspace_root=ws,
+        target_file='accept_disk.bank.json',
+        prompt='Lower gain to 0.42',
+        skill_root=skill_dir,
+        run_dir=acc_dir,
+        plan_fn=lambda req: {'action': 'edit', 'edits': [{'flag': '--set', 'args': ['/gain', 0.42]}], 'rationale': 'edit'},
+        review_fn=lambda req: {'action': 'accept', 'summary': req['check_output']},
+        params={'item': 'ping'},
+        allow_write=False,
+        contract_status='VERIFIED',
+    )
+    assert ro_rec['awaiting_write_approval'] is True
+    # Simulate mid-apply crash after writing gain=0.42 to disk (while observed_vars still holds stale pre-edit bundle!).
+    t_acc.write_text(json.dumps({'items': {'ping': {'gain': 0.42, 'tone': 0.0}}}, indent=2) + '\n', encoding='utf-8')
+    st_acc = proc.load_procedure_state(acc_dir)
+    st_acc['observations']['apply'] = {'state': 'UNKNOWN', 'ready': False, 'reason': 'apply interrupted'}
+    proc._save_state(acc_dir, st_acc)
+    proc.reconcile_unknown(acc_dir, resolution='accept_disk')
+    resumed = proc.run_procedure(
+        spec,
+        workspace_root=ws,
+        target_file='accept_disk.bank.json',
+        prompt='Lower gain to 0.42',
+        skill_root=skill_dir,
+        run_dir=acc_dir,
+        plan_fn=lambda req: {'action': 'edit', 'edits': [{'flag': '--set', 'args': ['/gain', 0.42]}], 'rationale': 'edit'},
+        review_fn=lambda req: {'action': 'accept', 'summary': req['check_output']},
+        params={'item': 'ping'},
+        allow_write=True,
+        resume=True,
+        contract_status='VERIFIED',
+    )
+    assert resumed['status'] == 'ACCEPTED'
+    assert 'gain=0.42' in resumed['check_output']
+
+    # Unrecoverable apply-only extract variable refuses accept_disk fail-closed.
+    st_unrec = proc.load_procedure_state(acc_dir)
+    st_unrec['apply_extract_keys'] = ['apply_only_token']
+    st_unrec['observations']['apply'] = {'state': 'UNKNOWN', 'ready': False, 'reason': 'apply interrupted'}
+    proc._save_state(acc_dir, st_unrec)
+    with pytest.raises(ValueError, match='PROCEDURE_ACCEPT_DISK_UNRECOVERABLE_VARS'):
+        proc.reconcile_unknown(acc_dir, resolution='accept_disk')
