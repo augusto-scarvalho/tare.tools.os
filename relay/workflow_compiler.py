@@ -214,8 +214,106 @@ def main(argv=None):
     src_group.add_argument('--plan', type=Path, help='Explicit work-recipe/1 JSON; otherwise the static recipe.')
     src_group.add_argument('--procedure', help='Declarative host procedure id (e.g. pxl.scene_edit/v1).')
     analyze.add_argument('--format', choices=('text', 'json'), default='text')
+
+    run_proc = commands.add_parser('run-procedure', allow_abbrev=False,
+                                   help='Run or resume a declarative host procedure (e.g. pxl.scene_edit/v1).')
+    run_proc.add_argument('procedure_id', help='Declarative procedure id (e.g. pxl.scene_edit/v1).')
+    run_proc.add_argument('--workspace', type=Path, required=True, help='Workspace directory containing the target art file.')
+    run_proc.add_argument('--art', required=True, help='Relative path of the .px.js file inside --workspace.')
+    run_proc.add_argument('--scene', required=True, help='Target scene name inside --art.')
+    run_proc.add_argument('--prompt', required=True, help='Edit request for the scene.')
+    run_proc.add_argument('--run-dir', type=Path, required=True, help='State/evidence directory (must lie outside --workspace).')
+    skill_src = run_proc.add_mutually_exclusive_group()
+    skill_src.add_argument('--skill', default=None, help='Managed skill id binding this procedure (default: pxl-pixel-art).')
+    skill_src.add_argument('--skill-root', type=Path, default=None, help='Explicit local skill directory containing bin/pxl.js.')
+    run_proc.add_argument('--verify-contract', action='store_true',
+                          help='Run deterministic CLI contract probe before executing when using --skill.')
+    run_proc.add_argument('--route', default=None, help='Explicit multimodal CLI route name (default: ranked implementer route).')
+    run_proc.add_argument('--max-revisions', type=int, default=3, help='Maximum edit/review rounds (1..5, default 3).')
+    run_proc.add_argument('--find', default=None, help='Optional pxl inspect --find filter words.')
+    run_proc.add_argument('--approve-write', action='store_true',
+                          help='Explicitly authorize workspace writes (omitting runs inspect -> plan_ops -> dry_run only).')
+    run_proc.add_argument('--resume', action='store_true', help='Resume an existing run in --run-dir.')
+    run_proc.add_argument('--format', choices=('text', 'json'), default='text')
+
+    rec_proc = commands.add_parser('reconcile-procedure', allow_abbrev=False,
+                                   help='Explicitly reconcile an UNKNOWN procedure run (rollback or accept_disk).')
+    rec_proc.add_argument('--run-dir', type=Path, required=True, help='Procedure run directory containing procedure_state.json.')
+    rec_proc.add_argument('--resolution', choices=('rollback', 'accept_disk'), required=True)
+    rec_proc.add_argument('--approve-write', action='store_true', help='Required for --resolution rollback.')
+    rec_proc.add_argument('--format', choices=('text', 'json'), default='text')
+
     args = parser.parse_args(argv)
     try:
+        if args.command == 'reconcile-procedure':
+            from . import pxl_procedure as proc
+            reconciled = proc.reconcile_unknown(
+                args.run_dir,
+                resolution=args.resolution,
+                allow_write=bool(args.approve_write),
+            )
+            out = {
+                'status': reconciled['status'],
+                'reconciliation': reconciled.get('reconciliation'),
+                'art_file': reconciled['art_file'],
+                'scene': reconciled['scene'],
+            }
+            if args.format == 'json':
+                print(json.dumps(out, ensure_ascii=False, indent=2))
+            else:
+                print(f"Reconciled ({args.resolution}): status={out['status']} target={out['art_file']}")
+            return 0
+        if args.command == 'run-procedure':
+            from . import pxl_procedure as proc
+            if args.procedure_id != proc.PROCEDURE_ID:
+                raise ValueError(f'PROCEDURE_UNSUPPORTED: {args.procedure_id}')
+            min_model_class = None
+            skill_meta = {}
+            if args.skill_root is not None:
+                skill_root = args.skill_root
+                probe = proc.probe_pxl_contract(skill_root)
+                if probe['status'] != 'COMPATIBLE':
+                    raise ValueError(f"PROCEDURE_CONTRACT_BROKEN: {probe.get('failed_step')}: {probe.get('detail')}")
+                contract_status = 'VERIFIED'
+            else:
+                skill_id = args.skill or 'pxl-pixel-art'
+                skill_meta = proc.resolve_managed_skill_for_procedure(
+                    skill_id,
+                    args.procedure_id,
+                    verify_contract=bool(args.verify_contract),
+                )
+                skill_root = Path(skill_meta['skill_root'])
+                contract_status = skill_meta['contract_status']
+                min_model_class = skill_meta.get('min_model_class')
+            route_name, deployment = proc.resolve_procedure_deployment(
+                route=args.route,
+                min_model_class=min_model_class,
+                role='implementer',
+            )
+            model_name = (deployment.get('native_profile') or {}).get('model')
+            plan_fn, review_fn = proc.make_model_hooks(deployment, role='implementer')
+            receipt = proc.run_scene_edit_procedure(
+                workspace_root=args.workspace,
+                art_file=args.art,
+                scene=args.scene,
+                prompt=args.prompt,
+                skill_root=skill_root,
+                run_dir=args.run_dir,
+                plan_ops_fn=plan_fn,
+                review_shot_fn=review_fn,
+                allow_write=bool(args.approve_write),
+                max_revisions=args.max_revisions,
+                find_query=args.find,
+                contract_status=contract_status,
+                skill_origin_git_head=skill_meta.get('origin_git_head'),
+                skill_snapshot_id=skill_meta.get('snapshot_id'),
+                resume=bool(args.resume),
+                route_name=route_name,
+                model_name=model_name,
+            )
+            print(json.dumps(receipt, ensure_ascii=False, indent=2) if args.format == 'json'
+                  else proc.render_procedure_receipt(receipt))
+            return 0 if receipt['status'] in ('ACCEPTED', 'ESCALATED_TO_FREE_AGENT') else 2
         if args.procedure is not None:
             from . import pxl_procedure as proc
             compiled_proc = proc.compile_procedure(

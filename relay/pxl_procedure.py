@@ -179,6 +179,33 @@ def _sha256_file(path: Path) -> str:
     return _sha256_bytes(path.read_bytes())
 
 
+_RUNTIME_SOURCE_EXTS = frozenset({'.js', '.mjs', '.cjs', '.ts'})
+
+
+def _runtime_tree_fingerprint(skill_root: Path | str) -> str:
+    """Deterministic SHA-256 fingerprint over executable JS/TS files under bin/, src/, dist/."""
+    root = Path(skill_root).resolve()
+    h = hashlib.sha256()
+    count = 0
+    for sub in ('bin', 'src', 'dist'):
+        base = root / sub
+        if not base.is_dir():
+            continue
+        files = sorted(
+            p for p in base.rglob('*')
+            if p.is_file() and p.suffix.lower() in _RUNTIME_SOURCE_EXTS and 'node_modules' not in p.parts
+        )
+        for p in files:
+            rel = p.relative_to(root).as_posix()
+            h.update(rel.encode('utf-8'))
+            h.update(b'\0')
+            h.update(p.read_bytes())
+            h.update(b'\0')
+            count += 1
+    h.update(f'count={count}'.encode('ascii'))
+    return h.hexdigest()
+
+
 def _atomic_write_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + f'.tmp.{os.getpid()}')
@@ -634,6 +661,7 @@ def probe_pxl_contract(
             'origin_path': str(Path(skill_root)),
             'origin_git_head': origin_git_head,
             'snapshot_id': snapshot_id,
+            'runtime_tree_sha256': None,
             'verified_at': _now_iso(),
             'failed_step': 'entrypoint',
             'detail': str(exc),
@@ -641,6 +669,8 @@ def probe_pxl_contract(
             'steps_total': 5,
             'steps': [],
         }
+
+    runtime_tree_sha = _runtime_tree_fingerprint(skill_root)
 
     with tempfile.TemporaryDirectory(prefix='tare-pxl-probe-') as tmp_str:
         tmp = Path(tmp_str)
@@ -762,6 +792,7 @@ def probe_pxl_contract(
         'origin_path': str(Path(skill_root).resolve()),
         'origin_git_head': origin_git_head,
         'snapshot_id': snapshot_id,
+        'runtime_tree_sha256': runtime_tree_sha,
         'verified_at': _now_iso(),
         'failed_step': failed_step,
         'detail': 'all 5 CLI contract checks passed' if failed_step is None else failure_detail,
@@ -977,6 +1008,8 @@ def run_scene_edit_procedure(
     runner_cmd: list[str] | tuple[str, ...] | None = None,
     cmd_timeout_s: float = DEFAULT_CMD_TIMEOUT_S,
     resume: bool = False,
+    route_name: str | None = None,
+    model_name: str | None = None,
 ) -> dict:
     """Execute or resume the declarative pxl.scene_edit/v1 procedure.
 
@@ -1005,6 +1038,8 @@ def run_scene_edit_procedure(
         raise ValueError('PROCEDURE_RUN_DIR_ALREADY_EXISTS')
     rd.mkdir(parents=True, exist_ok=True)
 
+    live_runtime_tree_sha = _runtime_tree_fingerprint(skill_root)
+
     if resume and state_file.is_file():
         state = load_procedure_state(rd)
         if (
@@ -1013,6 +1048,13 @@ def run_scene_edit_procedure(
             or state['scene'] != scene.strip()
         ):
             raise ValueError('PROCEDURE_RESUME_TARGET_MISMATCH')
+        if (
+            state.get('skill_origin_path') != str(Path(skill_root).resolve())
+            or state.get('skill_snapshot_id') != skill_snapshot_id
+            or state.get('skill_origin_git_head') != skill_origin_git_head
+            or state.get('runtime_tree_sha256') != live_runtime_tree_sha
+        ):
+            raise ValueError('PROCEDURE_RESUME_SKILL_MISMATCH')
         compiled = state['compiled_recipe']
         # Respect current write authorization on pending mutating node.
         if state['observations']['apply_edit']['state'] == 'PENDING':
@@ -1040,7 +1082,10 @@ def run_scene_edit_procedure(
             'skill_origin_path': str(Path(skill_root).resolve()),
             'skill_origin_git_head': skill_origin_git_head,
             'skill_snapshot_id': skill_snapshot_id,
+            'runtime_tree_sha256': live_runtime_tree_sha,
             'contract_status': contract_status or 'UNVERIFIED',
+            'route_name': route_name,
+            'model_name': model_name,
             'revision': 1,
             'max_revisions': compiled['budgets']['max_revisions'],
             'max_model_calls': compiled['budgets']['max_model_calls'],
@@ -1084,10 +1129,8 @@ def run_scene_edit_procedure(
         state['finished_at'] = _now_iso()
         if summary:
             state['final_summary'] = summary
-        if escalate_reason:
-            state['escalate_reason'] = escalate_reason
-        if blocked_reason:
-            state['blocked_reason'] = blocked_reason
+        state['escalate_reason'] = escalate_reason
+        state['blocked_reason'] = blocked_reason
         wall_ms = int((time.monotonic() - t_start) * 1000)
         _save_state(rd, state)
         receipt = {
@@ -1097,6 +1140,8 @@ def run_scene_edit_procedure(
             'workspace_root': state['workspace_root'],
             'art_file': state['art_file'],
             'scene': state['scene'],
+            'route_name': state.get('route_name') or route_name,
+            'model_name': state.get('model_name') or model_name,
             'revisions_used': state['metrics']['revisions_used'],
             'max_revisions': state['max_revisions'],
             'model_calls_used': state['model_calls_used'],
@@ -1113,7 +1158,14 @@ def run_scene_edit_procedure(
                 'baseline_png': state['context'].get('baseline_png'),
                 'after_png': state['current_round'].get('after_png'),
                 'crop_pngs': list(state['current_round'].get('crop_pngs') or ()),
+                'ops_path': state['current_round'].get('ops_path'),
             },
+            'dry_output': state['current_round'].get('dry_output', ''),
+            'awaiting_write_approval': (
+                state['status'] == 'BLOCKED'
+                and state['observations'].get('dry_run', {}).get('state') == 'SUCCEEDED'
+                and state['observations'].get('apply_edit', {}).get('state') == 'PENDING'
+            ),
             'check_rc': state['current_round'].get('check_rc'),
             'check_output': state['current_round'].get('check_output', ''),
             'final_summary': state['final_summary'],
@@ -1210,16 +1262,19 @@ def run_scene_edit_procedure(
                 'baseline_png': state['context']['baseline_png'],
                 'prior_feedback': state['context']['prior_feedback'],
             }
-            raw_prop = plan_ops_fn(req)
-            state['model_calls_used'] += 1
-            state['metrics']['model_calls_plan'] += 1
-            _record_timing('plan_ops', int((time.monotonic() - t0) * 1000))
             try:
+                raw_prop = plan_ops_fn(req)
                 proposal = _validate_proposal(raw_prop)
             except ValueError as exc:
+                state['model_calls_used'] += 1
+                state['metrics']['model_calls_plan'] += 1
+                _record_timing('plan_ops', int((time.monotonic() - t0) * 1000))
                 state['observations']['plan_ops'] = {'state': 'FAILED', 'ready': False, 'reason': str(exc)}
                 _save_state(rd, state)
                 continue
+            state['model_calls_used'] += 1
+            state['metrics']['model_calls_plan'] += 1
+            _record_timing('plan_ops', int((time.monotonic() - t0) * 1000))
 
             if proposal['action'] == 'escalate':
                 state['history'].append({'revision': rev, 'stage': 'plan_ops', 'action': 'escalate', 'reason': proposal['reason']})
@@ -1494,16 +1549,19 @@ def run_scene_edit_procedure(
                 'check_rc': rnd.get('check_rc'),
                 'check_output': rnd.get('check_output', ''),
             }
-            raw_verdict = review_shot_fn(rev_req)
-            state['model_calls_used'] += 1
-            state['metrics']['model_calls_review'] += 1
-            _record_timing('review_shot', int((time.monotonic() - t0) * 1000))
             try:
+                raw_verdict = review_shot_fn(rev_req)
                 verdict = _validate_review_verdict(raw_verdict, check_rc=int(rnd.get('check_rc') or 0))
             except ValueError as exc:
+                state['model_calls_used'] += 1
+                state['metrics']['model_calls_review'] += 1
+                _record_timing('review_shot', int((time.monotonic() - t0) * 1000))
                 state['observations']['review_shot'] = {'state': 'FAILED', 'ready': False, 'reason': str(exc)}
                 _save_state(rd, state)
                 continue
+            state['model_calls_used'] += 1
+            state['metrics']['model_calls_review'] += 1
+            _record_timing('review_shot', int((time.monotonic() - t0) * 1000))
 
             state['history'].append(
                 {
@@ -1557,3 +1615,313 @@ def run_scene_edit_procedure(
             )
 
         raise ValueError(f'PROCEDURE_UNEXPECTED_NODE: {node_id}')
+
+
+# ---------------------------------------------------------------------------
+# Live multimodal model bridge & managed-skill preflight (SKL-04 Slice 2a)
+# ---------------------------------------------------------------------------
+
+_MULTIMODAL_CLI_ENDPOINTS = frozenset({'cli://codex', 'cli://claude', 'cli://agy'})
+
+_PROCEDURE_SYSTEM = (
+    'You are the creative/visual reasoning step inside tare host-controlled procedure pxl.scene_edit/v1. '
+    'The host runs pxl inspect, pxl edit --dry, pxl edit, pxl shot, and pxl check deterministically; '
+    'you never run shell commands or edit files directly here. '
+    'Return ONLY a single valid JSON object matching the requested schema (no prose outside JSON).'
+)
+
+
+def _extract_json_object(raw_text: str) -> dict:
+    """Parse one JSON object from model output (tolerating markdown ```json fences)."""
+    if not isinstance(raw_text, str) or not raw_text.strip():
+        raise ValueError('PROCEDURE_MODEL_JSON_INVALID: empty model response')
+    text = raw_text.strip()
+    fence = re.search(r'```(?:json)?\s*(\{.*?\})\s*```', text, re.S | re.I)
+    if fence:
+        try:
+            parsed = json.loads(fence.group(1))
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            pass
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except ValueError:
+        pass
+    decoder = json.JSONDecoder()
+    idx = text.find('{')
+    while idx != -1:
+        try:
+            obj, _ = decoder.raw_decode(text, idx)
+            if isinstance(obj, dict):
+                return obj
+        except ValueError:
+            pass
+        idx = text.find('{', idx + 1)
+    raise ValueError('PROCEDURE_MODEL_JSON_INVALID: no JSON object found in model output')
+
+
+def resolve_procedure_deployment(
+    *,
+    route: str | None = None,
+    min_model_class: str | None = None,
+    role: str = 'implementer',
+) -> tuple[str, dict]:
+    """Resolve an admitted multimodal CLI deployment via tare's existing routing policy."""
+    from .execution_scope import admit
+    from . import model_signals
+    from . import native_routes
+    from . import turn_engine
+
+    floor_rank = model_signals.ORDER.index(min_model_class) if min_model_class in model_signals.ORDER else -1
+
+    if route:
+        dep, why = turn_engine.available(route)
+        if dep is None:
+            raise ValueError(f'PROCEDURE_ROUTE_UNAVAILABLE: {route} ({why or "unavailable"})')
+        admit(dep, role)
+        endpoint = (dep.get('native_profile') or {}).get('endpoint')
+        if endpoint not in _MULTIMODAL_CLI_ENDPOINTS:
+            raise ValueError(
+                f'PROCEDURE_ROUTE_UNSUPPORTED_ENDPOINT: {route} uses {endpoint!r}; '
+                'requires a multimodal CLI route (cli://codex, cli://claude, or cli://agy)'
+            )
+        if floor_rank >= 0:
+            info = model_signals.klass(dep)
+            tier = (info or {}).get('class')
+            tier_rank = model_signals.ORDER.index(tier) if tier in model_signals.ORDER else -1
+            if tier_rank < floor_rank:
+                raise ValueError(
+                    f'PROCEDURE_ROUTE_BELOW_MIN_MODEL_CLASS: {route} has tier={tier or "unknown"} '
+                    f'< required {min_model_class}'
+                )
+        return route, dep
+
+    deployments, selection = native_routes.ranked(role)
+    catalog_by_id = {
+        row['selected_deployment']: row['catalog']
+        for row in (selection.get('candidates') or ())
+        if row.get('eligible') and row.get('selected_deployment')
+    }
+    failures: list[str] = []
+    for dep in deployments:
+        endpoint = (dep.get('native_profile') or {}).get('endpoint')
+        name = catalog_by_id.get(dep.get('id'), dep.get('id', '?'))
+        if endpoint not in _MULTIMODAL_CLI_ENDPOINTS:
+            failures.append(f'{name}: endpoint={endpoint}')
+            continue
+        if floor_rank >= 0:
+            info = model_signals.klass(dep)
+            tier = (info or {}).get('class')
+            tier_rank = model_signals.ORDER.index(tier) if tier in model_signals.ORDER else -1
+            if tier_rank < floor_rank:
+                failures.append(f'{name}: tier={tier or "unknown"} < {min_model_class}')
+                continue
+        try:
+            admit(dep, role)
+        except ValueError as exc:
+            failures.append(f'{name}: {exc}')
+            continue
+        return name, dep
+    detail = '; '.join(failures[:5]) if failures else 'no eligible multimodal CLI routes configured'
+    raise ValueError(f'PROCEDURE_NO_ELIGIBLE_ROUTE: {detail}')
+
+
+def _build_plan_ops_prompt(req: dict) -> str:
+    parts = [
+        f"Scene: {req['scene']} in {req['art_file']} (revision {req['revision']} of {req['max_revisions']}).",
+        f"User edit request:\n{req['prompt']}",
+        f"pxl inspect output (editable targets and allowed ops):\n{_bound_text(req.get('inspect_output', ''), 12000)}",
+    ]
+    if req.get('prior_feedback'):
+        parts.append(f"Feedback from previous attempt:\n{_bound_text(req['prior_feedback'], 4000)}")
+    if req.get('baseline_png'):
+        parts.append('The attached image is the current baseline render of the scene.')
+    parts.append(
+        'Respond with ONLY one JSON object:\n'
+        'Option A (structured pxl edit batch): '
+        '{"action":"edit","ops":[{"op":"move|flip|recolor|set|relation|swap|frame|as|add","target":"<id>",...}],'
+        '"crops":[[x,y,w,h]],"allow":[],"rationale":"short reason"}\n'
+        'Notes: `move` uses `"by":[dx,dy]`; `flip` flips horizontally; `recolor` uses `"swap":{"oldKey":"newKey"}`; '
+        'only edit targets listed by `pxl inspect` inside this file; `crops` (optional, max 4) requests zoomed verification PNGs.\n'
+        'Option B (if the request requires hand-drawn pixel grids, computed code, new art, or editing included files): '
+        '{"action":"escalate","reason":"why free .px.js editing is needed"}'
+    )
+    return '\n\n'.join(parts)
+
+
+def _build_review_shot_prompt(req: dict) -> str:
+    parts = [
+        f"Review revision {req['revision']} of {req['max_revisions']} for scene {req['scene']} in {req['art_file']}.",
+        f"Original user edit request:\n{req['prompt']}",
+        f"Dry-run / apply summary:\n{_bound_text(req.get('dry_output') or req.get('apply_output') or '', 4000)}",
+        f"pxl check exit code: {req.get('check_rc')}\npxl check output:\n{_bound_text(req.get('check_output') or '', 4000)}",
+        'Attached images: baseline render first, then the updated after-edit render (followed by any requested zoomed crops). '
+        'Inspect the actual pixels carefully (alignment, contact, facing, colors, unwanted shifts).',
+        'Respond with ONLY one JSON object:\n'
+        '- Accept (ONLY valid when check_rc == 0 and visual result matches request): {"action":"accept","summary":"what you verified visually"}\n'
+        '- Refine via another pxl edit pass: {"action":"refine","feedback":"exact pixel adjustment needed","rollback_before_refine":false}\n'
+        '- Escalate to free .px.js agent (e.g., visual artifact or cleanup outside pxl edit): '
+        '{"action":"escalate","reason":"why direct .px.js editing is needed","keep_edits":true}',
+    ]
+    return '\n\n'.join(parts)
+
+
+def make_model_hooks(
+    deployment: dict,
+    *,
+    role: str = 'implementer',
+    timeout_s: int = 240,
+    see_fn: Callable | None = None,
+) -> tuple[Callable[[dict], dict], Callable[[dict], dict]]:
+    """Build live plan_ops_fn and review_shot_fn callbacks backed by turn_engine.see()."""
+    if see_fn is None:
+        from . import turn_engine
+        see_fn = turn_engine.see
+
+    def plan_ops_fn(req: dict) -> dict:
+        imgs = []
+        base = req.get('baseline_png')
+        if base and Path(base).is_file():
+            imgs.append(Path(base))
+        try:
+            raw = see_fn(deployment, _build_plan_ops_prompt(req), imgs, timeout=timeout_s, system=_PROCEDURE_SYSTEM, role=role)
+        except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+            raise ValueError(f'PROCEDURE_MODEL_CALL_FAILED: {exc}') from exc
+        return _extract_json_object(raw)
+
+    def review_shot_fn(req: dict) -> dict:
+        imgs = []
+        for p in (req.get('baseline_png'), req.get('after_png'), *(req.get('crop_pngs') or ())):
+            if p and Path(p).is_file():
+                imgs.append(Path(p))
+        try:
+            raw = see_fn(deployment, _build_review_shot_prompt(req), imgs, timeout=timeout_s, system=_PROCEDURE_SYSTEM, role=role)
+        except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+            raise ValueError(f'PROCEDURE_MODEL_CALL_FAILED: {exc}') from exc
+        return _extract_json_object(raw)
+
+    return plan_ops_fn, review_shot_fn
+
+
+def resolve_managed_skill_for_procedure(
+    skill_id: str,
+    procedure_id: str = PROCEDURE_ID,
+    *,
+    verify_contract: bool = False,
+    storage_root=None,
+    node_bin: str | None = None,
+    runner_cmd=None,
+) -> dict:
+    """Resolve a managed skill's origin and enforce fail-closed CLI contract verification + live drift check."""
+    from . import managed_skills as managed
+    from . import skill_bundles as bundles
+
+    view = managed.effective_view(skill_id, storage_root=storage_root)
+    proc_info = view.get('procedure')
+    if not isinstance(proc_info, dict) or proc_info.get('procedure_id') != procedure_id:
+        raise ValueError(
+            f'PROCEDURE_SKILL_NOT_BOUND: managed skill {skill_id!r} does not bind {procedure_id!r} '
+            f'(run `tare skills procedure {skill_id} --bind {procedure_id}`)'
+        )
+    if verify_contract:
+        managed.verify_skill_procedure(
+            skill_id,
+            storage_root=storage_root,
+            node_bin=node_bin,
+            runner_cmd=runner_cmd,
+        )
+        view = managed.effective_view(skill_id, storage_root=storage_root)
+        proc_info = view.get('procedure') or {}
+
+    cstatus = proc_info.get('contract_status')
+    if cstatus == 'INCOMPATIBLE':
+        detail = ((proc_info.get('contract_verification') or {}).get('detail') or 'probe failed')
+        raise ValueError(f'PROCEDURE_CONTRACT_BROKEN: {skill_id} ({detail})')
+    if cstatus != 'VERIFIED':
+        raise ValueError(
+            f'PROCEDURE_CONTRACT_UNVERIFIED: {skill_id} contract is {cstatus} '
+            f'(run `tare skills procedure {skill_id} --verify` or pass --verify-contract)'
+        )
+    origin = view.get('origin') or {}
+    origin_path = origin.get('origin_path')
+    if not origin_path:
+        raise ValueError(f'PROCEDURE_SKILL_ROOT_MISSING: {skill_id} has no recorded origin_path')
+
+    drift = view.get('origin_drift') or {}
+    if drift.get('available') or drift.get('status') != 'in_sync':
+        raise ValueError(
+            f'PROCEDURE_SKILL_ORIGIN_DRIFT: live origin for {skill_id!r} drifted ({drift.get("status")}); '
+            f'run `tare skills update {skill_id} --from-origin --verify-procedure` first'
+        )
+    live_entry = _resolve_pxl_entrypoint(origin_path)
+    try:
+        snap_manifest = bundles.load_snapshot(
+            origin['bundle_id'], origin['snapshot_id'], storage_root=storage_root, verify=True,
+        )
+    except (OSError, ValueError) as exc:
+        raise ValueError(f'PROCEDURE_SKILL_SNAPSHOT_INVALID: {exc}') from exc
+    entry_digest = next(
+        (fentry.get('sha256') for fentry in (snap_manifest.get('files') or ()) if fentry.get('path') == 'bin/pxl.js'),
+        None,
+    )
+    if not entry_digest or _sha256_file(live_entry) != entry_digest:
+        raise ValueError(
+            f'PROCEDURE_SKILL_ORIGIN_DRIFT: live bin/pxl.js for {skill_id!r} does not match adopted snapshot '
+            f'{origin["snapshot_id"][:8]}; run `tare skills update {skill_id} --from-origin --verify-procedure` first'
+        )
+    recorded_tree_sha = (proc_info.get('contract_verification') or {}).get('runtime_tree_sha256')
+    live_tree_sha = _runtime_tree_fingerprint(origin_path)
+    if not recorded_tree_sha or live_tree_sha != recorded_tree_sha:
+        raise ValueError(
+            f'PROCEDURE_SKILL_ORIGIN_DRIFT: live executable sources (bin/src/dist) for {skill_id!r} '
+            f'do not match verified probe receipt; run `tare skills procedure {skill_id} --verify` first'
+        )
+    return {
+        'skill_id': skill_id,
+        'skill_root': origin_path,
+        'origin_git_head': origin.get('origin_git_head'),
+        'snapshot_id': origin.get('snapshot_id'),
+        'contract_status': cstatus,
+        'min_model_class': view.get('min_model_class'),
+    }
+
+
+def render_procedure_receipt(receipt: dict) -> str:
+    """Render a procedure receipt as concise plain ASCII text."""
+    lines = [
+        f"Procedure: {receipt['procedure_id']}  Status: {receipt['status']}",
+        f"Target: {receipt['art_file']} (scene={receipt['scene']})",
+    ]
+    if receipt.get('route_name') or receipt.get('model_name'):
+        lines.append(f"Route: {receipt.get('route_name') or '?'}  Model: {receipt.get('model_name') or '?'}")
+    lines.append(
+        f"Usage: revisions={receipt['revisions_used']}/{receipt['max_revisions']}, "
+        f"model_calls={receipt['model_calls_used']}/{receipt['max_model_calls']} "
+        f"(plan={receipt['model_calls_plan']}, review={receipt['model_calls_review']}), "
+        f"deterministic_steps={receipt['deterministic_steps_run']}, wall={receipt['wall_ms']} ms"
+    )
+    if receipt.get('check_rc') is not None:
+        lines.append(f"pxl check: rc={receipt['check_rc']}")
+    if receipt.get('final_summary'):
+        lines.append(f"Summary: {receipt['final_summary']}")
+    if receipt.get('escalate_reason'):
+        lines.append(f"Escalated to free .px.js editing: {receipt['escalate_reason']}")
+    if receipt.get('blocked_reason'):
+        lines.append(f"Blocked: {receipt['blocked_reason']}")
+    if receipt.get('awaiting_write_approval'):
+        if receipt.get('dry_output'):
+            lines.append('\nDry-run preview:\n' + _bound_text(receipt['dry_output'], 2000))
+        lines.append('\nRe-run with --resume --approve-write to apply these verified ops.')
+    if receipt['status'] == 'NEEDS_RECONCILIATION':
+        lines.append(
+            '\nRun `tare workflow reconcile-procedure --run-dir <DIR> --resolution rollback --approve-write` '
+            'or `--resolution accept_disk` before resuming.'
+        )
+    arts = receipt.get('artifacts') or {}
+    for k in ('baseline_png', 'after_png', 'state_path'):
+        if arts.get(k):
+            lines.append(f'Artifact {k}: {arts[k]}')
+    return '\n'.join(lines)

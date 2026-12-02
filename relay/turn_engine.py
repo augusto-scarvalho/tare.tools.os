@@ -1924,23 +1924,24 @@ def cli_env():
 VISION_SYSTEM = 'You describe images; you never change anything.'
 
 
-def see(deployment, prompt, paths, timeout=240):
+def see(deployment, prompt, paths, timeout=240, *, system=VISION_SYSTEM, role='vision'):
     """One vendor CLI's plain-text answer about local images, read-only and toolless beyond viewing them.
 
     Codex takes images with -i; Claude takes them as base64 blocks in stream-json input; the AGY CLI accepts only
     text blocks, so a view_file-only agent opens them from a folder added to its workspace."""
     from .execution_scope import admit
-    admit(deployment, 'vision')  # the routing profile's backstop: this call starts no session
+    admit(deployment, role)  # the routing profile's backstop: this call starts no session
     cli, model = deployment['native_cli']['executable'], deployment['native_profile']['model']
     endpoint = deployment['native_profile']['endpoint']
     with tempfile.TemporaryDirectory(prefix='tare-vision-') as folder:
         root = Path(folder)
         if endpoint == 'cli://codex':
             answer = root/'answer.txt'
+            full_prompt = prompt if system == VISION_SYSTEM else f'{system}\n\n{prompt}'
             argv = [cli, 'exec', *codex_isolation(route_effort(deployment)), '-m', model, '-s', 'read-only',
                     '--skip-git-repo-check', '--ephemeral',
                     '-o', str(answer), '-', *(a for p in paths for a in ('-i', str(p)))]  # -i is variadic
-            subprocess.run(argv, input=prompt.encode('utf-8'), cwd=folder, capture_output=True, timeout=timeout,
+            subprocess.run(argv, input=full_prompt.encode('utf-8'), cwd=folder, capture_output=True, timeout=timeout,
                            env=cli_env())
             text = answer.read_text(encoding='utf-8').strip() if answer.exists() else ''
         elif endpoint == 'cli://claude':
@@ -1950,7 +1951,7 @@ def see(deployment, prompt, paths, timeout=240):
             argv = [cli, '-p', '--model', model, '--tools', '', '--strict-mcp-config', '--mcp-config',
                     '{"mcpServers":{}}', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence',
                     '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-                    '--system-prompt', VISION_SYSTEM]  # not Claude Code's prompt, with tools it cannot use
+                    '--system-prompt', system]  # not Claude Code's prompt, with tools it cannot use
             out = subprocess.run(argv, input=(json.dumps(message) + '\n').encode(), cwd=folder, capture_output=True,
                                  timeout=timeout, env=cli_env())
             rows = [json.loads(line) for line in out.stdout.decode('utf-8', 'replace').splitlines()
@@ -1960,13 +1961,13 @@ def see(deployment, prompt, paths, timeout=240):
         elif endpoint == 'cli://agy':
             agent = root/'.agents/agents/tare-vision/agent.md'
             agent.parent.mkdir(parents=True)
-            agent.write_text('---\nname: tare-vision\ndescription: Describe attached images for tare.\n'
+            agent.write_text('---\nname: tare-vision\ndescription: Read-only multimodal helper for tare.\n'
                              'tools: [view_file]\nexcludeDefaultComponents: true\ninheritCustomizations: false\n'
                              'mainAgent: true\nsubagent: false\n'  # the user's rules, skills and MCP stay out
-                             'commandExecutionPolicy: "off"\n---\n' + VISION_SYSTEM + '\n',
+                             'commandExecutionPolicy: "off"\n---\n' + system + '\n',
                              encoding='utf-8')
             images = [str(shutil.copy(p, root/p.name)) for p in paths]
-            request = 'Open ' + ', '.join(images) + ' with view_file. ' + prompt
+            request = ('Open ' + ', '.join(images) + ' with view_file. ' + prompt) if images else prompt
             argv = [cli, '--add-dir', folder, '--agent', 'tare-vision', '--model', model, '--disable-slash-commands',
                     '--print-timeout', f'{timeout}s', '--output-format', 'stream-json', '--input-format', 'stream-json']
             out = subprocess.run(argv, input=(json.dumps({'event': 'user', 'message': {'content': request}}) + '\n')

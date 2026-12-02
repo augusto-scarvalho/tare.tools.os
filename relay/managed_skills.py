@@ -811,7 +811,7 @@ def verify_skill_procedure(
         entry['base_text'],
         base_git_head=expected_head,
     )
-    if drift.get('available') or drift.get('status') in {'origin_missing', 'skill_md_missing', 'unreadable'}:
+    if drift.get('available') or drift.get('status') != 'in_sync':
         raise ValueError(
             f'Live origin for {sid!r} does not match adopted snapshot {expected_snapshot[:8]} '
             f'({drift.get("status")}); run `tare skills update {sid} --from-origin --verify-procedure` first'
@@ -869,6 +869,7 @@ def verify_skill_procedure(
         'status': probe['status'],
         'origin_git_head': probe['origin_git_head'],
         'snapshot_id': probe['snapshot_id'],
+        'runtime_tree_sha256': probe.get('runtime_tree_sha256'),
         'verified_at': probe['verified_at'],
         'failed_step': probe['failed_step'],
         'detail': probe['detail'],
