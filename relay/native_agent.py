@@ -1126,6 +1126,48 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
             if shared_tools:  # every admitted child consumes the same parent call ceiling
                 from .delegation_tools import SharedModel
                 model = SharedModel(model, shared_tools)
+            from . import provider_spend as _provider_spend
+            if _provider_spend.account(deployment):
+                from compute_plane.native_usage import normalize_usage, price_usage, reported_cost
+                _cap_inner = model
+                _cap_contract_raw = deployment_contract(deployment)
+                _cap_contract = UsageContract(**_cap_contract_raw) if _cap_contract_raw else None
+
+                class DailyCapModel:
+                    def __getattr__(self, name):
+                        return getattr(_cap_inner, name)
+
+                    def generate(self, request, execution):
+                        if _provider_spend.daily_cap_exceeded(deployment):
+                            raise ModelFailure('DAILY_SPEND_CAP', not_started=True)
+                        reply = None
+                        try:
+                            reply = _cap_inner.generate(request, execution)
+                            return reply
+                        finally:
+                            try:
+                                usage = json.loads(reply.metadata_json).get('usage') if reply is not None else None
+                                if usage is None:
+                                    for rec in reversed(observations.snapshot().records):
+                                        ev = rec.event()
+                                        if ev.get('call_id') == request.call_id and ev.get('usage') is not None:
+                                            usage = ev['usage']
+                                            break
+                                if usage is not None:
+                                    normalized = normalize_usage(usage, _cap_contract) if _cap_contract else None
+                                    cost = reported_cost(usage, _cap_contract) if _cap_contract else None
+                                    if cost is None and normalized is not None and tariff is not None:
+                                        cost = price_usage(normalized, tariff)
+                                    if cost is not None or normalized is not None:
+                                        _provider_spend.post_call(
+                                            deployment,
+                                            {'call_id': request.call_id, 'normalized': normalized, 'cost': cost},
+                                            root,
+                                        )
+                            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                                pass
+
+                model = DailyCapModel()
             if invocation_call_ceiling is not None:
                 # Like SharedModel, count the request already journaled by Runtime.
                 # Summaries and retries consume this same cumulative ceiling.
@@ -1985,12 +2027,19 @@ def main(argv=None):
             # emitted onto the live TUI activity stream while preserving the original PNG in `<custody>/attachments/`.
             seer = (read_json(Path(custody)/'native-agent.json', 1024*1024)['deployment'] if args.resume
                     else deployment)
-            if args.resume:
-                refs, args.follow_up = describe_for_blind(
-                    refs, attachment_root, seer, args.follow_up, custody=custody, on_activity=emit)
-            else:
-                refs, prompt = describe_for_blind(
-                    refs, attachment_root, seer, prompt, custody=custody, on_activity=emit)
+            try:
+                if args.resume:
+                    refs, args.follow_up = describe_for_blind(
+                        refs, attachment_root, seer, args.follow_up, custody=custody, on_activity=emit,
+                        cancelled=cancel.is_cancelled)
+                else:
+                    refs, prompt = describe_for_blind(
+                        refs, attachment_root, seer, prompt, custody=custody, on_activity=emit,
+                        cancelled=cancel.is_cancelled)
+            except InterruptedError:
+                present({'status': 'CANCELLED', 'reason': 'CANCEL_REQUESTED', 'execution': 'agent_not_started',
+                         'model_calls': 0, 'authority': 'NONE'})
+                return 2
         from .execution_scope import current, user_choice
         activity_scope.enter_context(user_choice(role, named))  # the routing profile lets the user's own route start
         result = run_session(config, deployment, custody, prompt,

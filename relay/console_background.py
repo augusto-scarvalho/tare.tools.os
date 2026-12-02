@@ -45,6 +45,9 @@ class BackgroundRun:
     pending_request_id: str | None = None
     notified_request_id: str | None = None
     cancel_requested: bool = False
+    cancel_sent_at: float | None = None
+    force_killed: bool = False
+    kill_task: asyncio.Task | None = None
     watch_task: asyncio.Task | None = None
     ended_at: float | None = None
 
@@ -393,8 +396,22 @@ class BackgroundExecution:
                 self.backend.cancel(process)
             except (OSError, ProcessLookupError):
                 pass
+            grace = getattr(self, 'QUIT_KILL_GRACE_SECONDS', 10.0)
             try:
-                await process.communicate()
+                await asyncio.wait_for(process.communicate(), timeout=grace)
+            except asyncio.TimeoutError:
+                killer = getattr(self.backend, 'force_kill', None)
+                try:
+                    if callable(killer):
+                        killer(process)
+                    else:
+                        process.kill()
+                except (OSError, ProcessLookupError):
+                    pass
+                try:
+                    await asyncio.wait_for(process.communicate(), timeout=5.0)
+                except Exception:
+                    pass
             except Exception:
                 pass
             return False
@@ -581,28 +598,74 @@ class BackgroundExecution:
         if self.assistant_session == run.session:
             self._flush_background_run_to_view(run)
 
+    def _force_kill_background_process(self, run):
+        if run.process is None or run.process.returncode is not None:
+            return False
+        run.force_killed = True
+        run.detail = 'Forced termination sent; inspect saved custody before resuming.'
+        killer = getattr(self.backend, 'force_kill', None)
+        try:
+            if callable(killer):
+                killer(run.process)
+            else:
+                run.process.kill()
+            return True
+        except (OSError, ProcessLookupError):
+            return False
+
+    def _schedule_background_kill(self, run, *, grace):
+        if run.kill_task is not None and not run.kill_task.done():
+            return
+
+        async def _escalate():
+            await asyncio.sleep(grace)
+            if run.is_active and run.cancel_requested and not run.force_killed:
+                if self._force_kill_background_process(run):
+                    self._refresh_background_panel()
+
+        try:
+            run.kill_task = asyncio.create_task(_escalate())
+        except RuntimeError:
+            run.kill_task = None
+
     def stop_background_run(self, run):
         if not run.is_active:
             return
         run.cancel_requested = True
-        run.detail = 'Cancellation requested'
         if run.process is not None and run.process.returncode is None:
+            if run.cancel_sent_at is not None and not run.force_killed:
+                if self._force_kill_background_process(run):
+                    self.notify(f'Force-stopped background run: {run.title}.')
+                self._refresh_background_panel()
+                return
+            run.cancel_sent_at = time.monotonic()
+            run.detail = 'Cancellation requested (stop again to force-stop)'
             try:
                 self.backend.cancel(run.process)
                 self.notify(f'Stopping background run: {run.title}.')
+                grace = getattr(self, 'QUIT_KILL_GRACE_SECONDS' if self.close_after_run else 'CANCEL_KILL_GRACE_SECONDS', 15.0)
+                self._schedule_background_kill(run, grace=grace)
             except (OSError, ProcessLookupError) as exc:
                 self.notify(f'Could not stop background run: {exc}', severity='error')
+        else:
+            run.detail = 'Cancellation requested'
         self._refresh_background_panel()
 
     def cancel_background_runs(self):
+        grace = getattr(self, 'QUIT_KILL_GRACE_SECONDS' if self.close_after_run else 'CANCEL_KILL_GRACE_SECONDS', 10.0)
         for run in list(self.background_runs.values()):
             if run.is_active:
                 run.cancel_requested = True
                 if run.process is not None and run.process.returncode is None:
+                    if run.cancel_sent_at is not None and not run.force_killed:
+                        self._force_kill_background_process(run)
+                        continue
+                    run.cancel_sent_at = time.monotonic()
                     try:
                         self.backend.cancel(run.process)
                     except (OSError, ProcessLookupError):
                         pass
+                    self._schedule_background_kill(run, grace=grace)
 
     def open_background_panel(self):
         if isinstance(self.screen, BackgroundPanel):

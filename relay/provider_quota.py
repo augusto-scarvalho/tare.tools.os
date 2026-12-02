@@ -456,7 +456,9 @@ def refresh(now=None):
     # This reading joins the history the estimate is taken from, with the time the sampling took.
     plan_consumption.keep(accounts, now, done=now + (time.monotonic() - began))
     plan_consumption.annotate(accounts, now)
-    report = {'schema': SCHEMA, 'observed_at': now, 'accounts': accounts}
+    daily = provider_spend.daily_cap_status(now)
+    report = {'schema': SCHEMA, 'observed_at': now, 'accounts': accounts,
+              **({'daily_cap': daily} if daily is not None else {})}
     from .relay_io import write_json_atomic
     path = cache_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -808,6 +810,16 @@ def render(report, now=None):
                     row.get('consumption'), account=account.get('account'),
                     plan=account.get('plan'), window=row.get('window'), now=now))
             lines += ['    ' + note for note in account.get('notes', [])]
+    from . import provider_spend
+    cap = report['daily_cap'] if 'daily_cap' in report else provider_spend.daily_cap_status(now)
+    if isinstance(cap, dict):
+        state = 'reached - API routes paused until ' + clock(cap['resets_at'], now) if cap.get('exceeded') else (
+            f"US$ {cap['remaining_usd']:.2f} left today (resets {clock(cap['resets_at'], now)})"
+        )
+        lines += ([''] if lines else []) + [
+            'Daily API spend cap',
+            f"  US$ {cap['spent_usd']:.2f} / US$ {cap['limit_usd']:.2f} UTC today · {state} (subscriptions and local models unaffected)",
+        ]
     lines += ['', 'Read ' + clock(report['observed_at'], now) + ' from each provider; no model call was made.']
     return '\n'.join(lines)
 
@@ -830,6 +842,9 @@ def main(argv=None):
         'with --set: the credit lapses at the end of this day (YYYY-MM-DD, UTC) and never renews, as a promotional '
         'cloud credit does. While more is left than the share of the time to that day still to run, tare uses '
         'the account before cheaper routes'))
+    parser.add_argument('--daily-cap', metavar='AMOUNT|off', help=(
+        'set a machine-wide daily USD ceiling across all billed API accounts (UTC day), or off/unlimited to clear it; '
+        'subscriptions and local models are unaffected and session --unlimited does not lift it'))
     args = parser.parse_args(argv)
     if args.renews and (not args.set or len(args.renews) > 2):
         parser.error('--renews DAY [GRANT] goes with --set ACCOUNT AMOUNT')
@@ -845,6 +860,16 @@ def main(argv=None):
             provider_spend.declare(args.set[0], amount, renews=renews, expires=expires or None)
         except ValueError as exc:
             parser.error(str(exc))
+    if args.daily_cap is not None:
+        from . import provider_spend
+        raw_cap = args.daily_cap.strip().lower()
+        try:
+            if raw_cap in {'off', 'none', 'unlimited', 'clear'}:
+                provider_spend.set_daily_cap(None)
+            else:
+                provider_spend.set_daily_cap(float(raw_cap))
+        except ValueError as exc:
+            parser.error(str(exc))
     synced = None
     if args.sync:
         from . import console_credit
@@ -852,8 +877,26 @@ def main(argv=None):
         print(console_credit.describe(synced), file=sys.stderr)
     report = cached() if args.cached and not args.set and not args.sync else refresh()
     if report is None:
+        if args.daily_cap is not None:
+            from . import provider_spend
+            cap = provider_spend.daily_cap_status()
+            if args.json:
+                print(json.dumps({'daily_cap': cap}, indent=2))
+            elif cap is None:
+                print('Daily API spend cap cleared (unlimited).')
+            else:
+                print(f"Daily API spend cap set to US$ {cap['limit_usd']:.2f} UTC/day (spent US$ {cap['spent_usd']:.2f} today).")
+            return 0
         print('No reading yet. Run tare quota.', file=sys.stderr)
         return 1
+    if args.cached or args.daily_cap is not None:
+        from . import provider_spend
+        live_cap = provider_spend.daily_cap_status()
+        report = dict(report)
+        if live_cap is None:
+            report.pop('daily_cap', None)
+        else:
+            report['daily_cap'] = live_cap
     shown = json.dumps(report, indent=2) if args.json else render(report)
     if args.sync:  # the footer speaks of the providers' readings; the Console reading is one model call
         shown = shown.replace('no model call was made.', 'the Console reading made one model call (Haiku).')

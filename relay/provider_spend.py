@@ -9,13 +9,15 @@ that lapses on a day and never renews (a cloud's promotional credit) is stated w
 """
 import calendar
 import json
+import math
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # The account an API credential is billed to. A subscription or a local model has none.
 ACCOUNTS = {'OPENAI_API_KEY': 'openai-api', 'ANTHROPIC_API_KEY': 'anthropic-api', 'GEMINI_API_KEY': 'gemini-api',
             'AWS_BEARER_TOKEN_BEDROCK': 'bedrock', 'OPENROUTER_API_KEY': 'openrouter'}
+API_ACCOUNTS = frozenset(ACCOUNTS.values()) | {'opencode-api'}
 DECLARABLE = frozenset({'openai-api', 'anthropic-api', 'gemini-api', 'bedrock', 'opencode-api'})
 # The usage.opencode.billing_source values that name a plan (not 'balance', 'byok' or 'free').
 PLANS = ('go', 'go-plus')
@@ -55,18 +57,58 @@ def no_credit(deployment, failed, observations):
             or 'credit balance is too low' in str(reason.get('message') or '').lower())
 
 
+def _read_spend_marker(marker):
+    try:
+        data = json.loads(marker.read_text(encoding='utf-8'))
+        done = int(data.get('calls', 0)) if isinstance(data, dict) else 0
+        ids = set(str(x) for x in (data.get('call_ids') or ()) if isinstance(x, str) and x) if isinstance(data, dict) else set()
+        return done, ids
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0, set()
+
+
+def post_call(deployment, call, session, now=None):
+    """Immediately append one completed session call to provider-spend.jsonl with its own UTC timestamp.
+
+    Recorded call_ids are stored in `<session>/spend-posted.json` so the end-of-invocation `post()` never
+    double-counts them while concurrent sessions immediately see completed charges against the daily cap.
+    """
+    call_id = call.get('call_id') if isinstance(call, dict) else None
+    marker = Path(session)/'spend-posted.json'
+    done, seen = _read_spend_marker(marker)
+    if isinstance(call_id, str) and call_id and call_id in seen:
+        return 0
+    posted = record(deployment, [call], now=now)
+    if isinstance(call_id, str) and call_id:
+        seen.add(call_id)
+        try:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(json.dumps({'calls': done, 'call_ids': sorted(seen)}), encoding='utf-8')
+        except OSError:
+            pass
+    return posted
+
+
 def post(deployment, usage, session, now=None, since=None):
     """Add to the ledger the dollars of this session's calls that were not added yet (a session is resumed and its
     usage report is cumulative, so the session keeps how many calls it already posted)."""
     calls = usage.get('calls') or []
     marker = Path(session)/'spend-posted.json'
-    try:
-        done = int(json.loads(marker.read_text(encoding='utf-8'))['calls'])
-    except (OSError, ValueError, KeyError, TypeError):
-        done = 0
-    posted = record(deployment, calls[done:], now, since=since)
-    if len(calls) != done:
-        marker.write_text(json.dumps({'calls': len(calls)}), encoding='utf-8')
+    done, seen = _read_spend_marker(marker)
+    remaining_seen = set(seen)
+    pending = []
+    for c in calls[done:]:
+        cid = c.get('call_id') if isinstance(c, dict) else None
+        if isinstance(cid, str) and cid and cid in remaining_seen:
+            remaining_seen.discard(cid)
+            continue
+        pending.append(c)
+    posted = record(deployment, pending, now, since=since)
+    if len(calls) != done or remaining_seen != seen:
+        marker.write_text(
+            json.dumps({'calls': len(calls), **({'call_ids': sorted(remaining_seen)} if remaining_seen else {})}),
+            encoding='utf-8',
+        )
         if len(calls) > done and type(since) in (int, float):
             try:  # the energy is only shown; whatever goes wrong here never touches the session
                 record_energy(deployment, since, time.time() if now is None else now)
@@ -459,3 +501,108 @@ def remaining(name, now=None):
                 **({'reference_prices_read': ref_dates} if ref_dates else {}),
                 **({'reference_sources': ref_sources} if ref_sources else {})}
                if reference else {})}
+
+
+def day_window(now=None):
+    """(start, end) UTC epochs of the calendar day holding `now`: start <= now < end."""
+    when = datetime.fromtimestamp(time.time() if now is None else now, timezone.utc)
+    start = datetime(when.year, when.month, when.day, tzinfo=timezone.utc)
+    return start.timestamp(), (start + timedelta(days=1)).timestamp()
+
+
+def daily_cap():
+    """Machine-wide daily API spend ceiling {'usd': float, 'set_at': float}, or None when unset."""
+    path = folder()/'daily-spend-cap.json'
+    try:
+        value = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    if (isinstance(value, dict)
+            and type(value.get('usd')) in (int, float) and math.isfinite(value['usd']) and 0 < value['usd'] < 1e9
+            and type(value.get('set_at')) in (int, float) and math.isfinite(value['set_at'])):
+        return {'usd': float(value['usd']), 'set_at': float(value['set_at'])}
+    return None
+
+
+def set_daily_cap(usd, now=None):
+    """Set or clear (usd=None) the machine-wide daily USD ceiling across all billed API accounts.
+
+    Applies to real API dollar charges recorded in provider-spend.jsonl; subscriptions and local models
+    have no API billing account and are never gated by it.
+    """
+    path = folder()/'daily-spend-cap.json'
+    if usd is None:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        return None
+    if type(usd) not in (int, float) or not math.isfinite(usd) or not 0 < usd < 1e9:
+        raise ValueError('the daily spend cap must be a positive dollar amount (or off/unlimited to clear)')
+    entry = {'usd': round(float(usd), 6), 'set_at': time.time() if now is None else float(now)}
+    from .relay_io import write_json_atomic
+    folder().mkdir(parents=True, exist_ok=True)
+    write_json_atomic(path, entry)
+    return entry
+
+
+def spent_today(now=None):
+    """Total USD recorded by tare across all billed API accounts in the current UTC day.
+
+    Counts only real 'usd' rows on API accounts (never subscription 'equivalent'/'allowance' or local 'energy_wh').
+    """
+    start, end = day_window(now)
+    total = 0.0
+    try:
+        with open(folder()/'provider-spend.jsonl', encoding='utf-8') as ledger:
+            for line in ledger:
+                try:
+                    row = json.loads(line)
+                    if row.get('account') not in API_ACCOUNTS:
+                        continue
+                    at = float(row['at'])
+                    if not (start <= at < end):
+                        continue
+                    usd = float(row['usd'])
+                    if math.isfinite(usd) and usd > 0:
+                        total += usd
+                except (ValueError, KeyError, TypeError):
+                    continue
+    except OSError:
+        pass
+    return round(total, 6)
+
+
+def daily_cap_status(now=None, *, extra_usd=0.0):
+    """Live daily API spend cap status dict, or None when no daily cap is configured."""
+    cap = daily_cap()
+    if cap is None:
+        return None
+    now = time.time() if now is None else float(now)
+    start, end = day_window(now)
+    extra = float(extra_usd) if type(extra_usd) in (int, float) and math.isfinite(extra_usd) and extra_usd > 0 else 0.0
+    used = round(spent_today(now) + extra, 6)
+    limit = cap['usd']
+    return {
+        'currency': 'USD',
+        'limit_usd': limit,
+        'spent_usd': used,
+        'remaining_usd': round(max(0.0, limit - used), 6),
+        'exceeded': used >= limit,
+        'day_start': start,
+        'resets_at': end,
+        'set_at': cap['set_at'],
+    }
+
+
+def daily_cap_exceeded(deployment, now=None, *, extra_usd=0.0):
+    """UTC epoch when the machine daily API spend cap resets if `deployment` is gated by it, else None.
+
+    Only deployments billed to an API account are gated; subscriptions and local models always return None.
+    """
+    if not account(deployment):
+        return None
+    status = daily_cap_status(now, extra_usd=extra_usd)
+    if not status or not status['exceeded']:
+        return None
+    return status['resets_at']

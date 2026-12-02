@@ -89,6 +89,8 @@ def research(deployment, question, *, root, control, max_calls, refresh=False, o
                 delivery_schema_json=encode(REPORT), validate_delivery=validate_report,
                 observe=observer(deployment, client, observations.append))
             paid = compose(adapter, deployment, NativeJournal(directory/'spend.jsonl'))
+            from . import provider_spend as _provider_spend
+            posted_call_ids = set()
             limit_hit = False
             class BoundedModel:
                 def __getattr__(self, name):
@@ -98,7 +100,16 @@ def research(deployment, question, *, root, control, max_calls, refresh=False, o
                     if max_calls is not None and len(generations()) >= max_calls:
                         limit_hit = True
                         raise ModelFailure('RESEARCH_MODEL_CALL_LIMIT')
-                    return paid.generate(request, execution)
+                    if _provider_spend.daily_cap_exceeded(deployment):
+                        raise ModelFailure('DAILY_SPEND_CAP', not_started=True)
+                    reply = paid.generate(request, execution)
+                    try:
+                        usage_blob = json.loads(reply.metadata_json).get('usage')
+                        _provider_spend.record_receipt(deployment, {'attempt_id': request.call_id, 'usage': usage_blob})
+                        posted_call_ids.add(request.call_id)
+                    except (ValueError, TypeError, KeyError, AttributeError):
+                        pass
+                    return reply
             model = BoundedModel()
             journal = NativeJournal(directory/'journal.jsonl')
             from .execution_resources import selected
@@ -147,4 +158,5 @@ def research(deployment, question, *, root, control, max_calls, refresh=False, o
         finally:
             from .provider_spend import record_receipt
             for row in generations():
-                record_receipt(deployment, {'attempt_id': row.get('call_id'), 'usage': row.get('usage')})
+                if row.get('call_id') not in posted_call_ids:
+                    record_receipt(deployment, {'attempt_id': row.get('call_id'), 'usage': row.get('usage')})

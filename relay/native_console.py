@@ -149,6 +149,8 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
         return unicode_windows_driver(super().get_driver_class())
 
     TITLE = 'tare · assistant'
+    CANCEL_KILL_GRACE_SECONDS = 15.0
+    QUIT_KILL_GRACE_SECONDS = 10.0
     BINDINGS = [('ctrl+r', 'reload', 'Reload'), Binding('ctrl+x', 'cancel', 'Cancel run', priority=True),
                 Binding('ctrl+b', 'background', 'Background', priority=True),
                 ('ctrl+q', 'quit', 'Quit'), ('f1', 'conversations', 'Conversations'), ('f2', 'workspace', 'Settings'),
@@ -397,6 +399,9 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
         self.folder_note = ''
         self.last_progress = None
         self.cancel_requested = False
+        self._cancel_process = None
+        self._cancel_sent_at = None
+        self._cancel_force_killed = False
         self.reviewed_findings = None
         self.reviewed_plan = None
         self.reviewed_preparation = None
@@ -2216,6 +2221,9 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
             self.set_status(str(exc)); return
         self.controls(True)
         self.cancel_requested = False
+        self._cancel_process = None
+        self._cancel_sent_at = None
+        self._cancel_force_killed = False
         self.last_result = None
         if self.active.mode == 'work':
             self.reviewed_work_control = None
@@ -2424,7 +2432,12 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
             from .execution_scope import for_coordinator
             with for_coordinator(selection.execution_policy.get('coordinator', '')):
                 self.process = await self.backend.launch(args, selection.root)
+            self._cancel_process = None
+            self._cancel_sent_at = None
+            self._cancel_force_killed = False
             if self.cancel_requested:
+                self._cancel_process = self.process
+                self._cancel_sent_at = time.monotonic()
                 self.backend.cancel(self.process)
             output = self.query_one('#output', Transcript)
             sink = [self.assistant_activity, self.say]
@@ -2441,9 +2454,20 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
                                       and session_is_conversation_flow(selection, args)),
             }
             while not completion.done() and self._detached_session != selection.session:
-                await asyncio.wait({completion, wait_detach}, timeout=1, return_when=asyncio.FIRST_COMPLETED)
+                grace = (getattr(self, 'QUIT_KILL_GRACE_SECONDS', WorkConsole.QUIT_KILL_GRACE_SECONDS)
+                         if getattr(self, 'close_after_run', False)
+                         else getattr(self, 'CANCEL_KILL_GRACE_SECONDS', WorkConsole.CANCEL_KILL_GRACE_SECONDS))
+                poll = min(1.0, max(0.05, grace / 4.0)) if self.cancel_requested else 1.0
+                await asyncio.wait({completion, wait_detach}, timeout=poll, return_when=asyncio.FIRST_COMPLETED)
                 if self._detached_session == selection.session:
                     break
+                if (self.cancel_requested and not completion.done()
+                        and self.process is not None and self.process.returncode is None
+                        and not self._cancel_force_killed
+                        and self._cancel_process is self.process
+                        and self._cancel_sent_at is not None
+                        and (time.monotonic() - self._cancel_sent_at) >= grace):
+                    WorkConsole._escalate_process_kill(self, self.process)
                 await self.refresh_messages(force=False)
                 self.refresh_command_permission()
                 if selection.mode == 'session' and self.selection().mode == 'assistant':
@@ -2552,6 +2576,9 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
                 self._detached_session = None
                 self.process = None
                 self.cancel_requested = False
+                self._cancel_process = None
+                self._cancel_sent_at = None
+                self._cancel_force_killed = False
                 self.controls(False)
                 return
             preflight_refused = (self.last_result or {}).get('execution') == 'agent_not_started'
@@ -2573,7 +2600,14 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
             if self.process is not None and self.process.returncode is None:
                 # Do not unlock the UI while an unsuccessfully observed child can still edit.
                 self.backend.cancel(self.process)
-                await self.process.wait()
+                grace = (getattr(self, 'QUIT_KILL_GRACE_SECONDS', WorkConsole.QUIT_KILL_GRACE_SECONDS)
+                         if getattr(self, 'close_after_run', False)
+                         else getattr(self, 'CANCEL_KILL_GRACE_SECONDS', WorkConsole.CANCEL_KILL_GRACE_SECONDS))
+                try:
+                    await asyncio.wait_for(self.process.wait(), timeout=grace)
+                except asyncio.TimeoutError:
+                    WorkConsole._escalate_process_kill(self, self.process)
+                    await self.process.wait()
             if completion is not None:
                 if not completion.done():
                     completion.cancel()
@@ -2581,6 +2615,9 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
             self.query_one('#output', Transcript).finish_stream()
             self.finish_activity()
             self.process = None
+            self._cancel_process = None
+            self._cancel_sent_at = None
+            self._cancel_force_killed = False
             await self.refresh_messages()
             if selection.mode == 'session' and selection.session:
                 # Refresh without selecting an unrelated newest session.
@@ -2817,6 +2854,9 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
             return
         # A new explicit apply must not inherit a completed operation's cancellation.
         self.cancel_requested = False
+        self._cancel_process = None
+        self._cancel_sent_at = None
+        self._cancel_force_killed = False
         self.controls(True)
         self.query_one('#cancel', Button).disabled = True
         self.apply_graph(directory, digest)
@@ -2849,6 +2889,22 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
             elif completed and not self.cancel_requested:
                 self.follow_demand()
 
+    def _escalate_process_kill(self, process):
+        if process is None or process.returncode is not None:
+            return False
+        self._cancel_force_killed = True
+        try:
+            killer = getattr(self.backend, 'force_kill', None)
+            if callable(killer):
+                killer(process)
+            else:
+                process.kill()
+            self.set_status('Runner did not stop after cancellation; forced termination sent. Inspect saved custody before resuming.')
+            return True
+        except (OSError, ProcessLookupError) as exc:
+            self.set_status('Forced termination failed: '+str(exc))
+            return False
+
     def action_cancel(self):
         self.cancel_requested = True
         self.cancel_generation = getattr(self, 'cancel_generation', 0) + 1
@@ -2857,10 +2913,17 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
             self.set_status('Interpretation cancellation requested; no flow will start.')
         if self.busy and self.process is None and self.entry_cancel is None:
             self.set_status('Cancellation requested; waiting for the current operation to finish. No next stage will start.')
-        if self.process is not None:
+        if self.process is not None and self.process.returncode is None:
+            if (self._cancel_process is self.process and self._cancel_sent_at is not None
+                    and not self._cancel_force_killed):
+                self._escalate_process_kill(self.process)
+                return
             try:
+                self._cancel_process = self.process
+                self._cancel_sent_at = time.monotonic()
+                self._cancel_force_killed = False
                 self.backend.cancel(self.process)
-                self.set_status('Cancellation requested; waiting for the runner to record its result. Remote inference may still finish.')
+                self.set_status('Cancellation requested; waiting for the runner to record its result (press Cancel again to force-stop). Remote inference may still finish.')
             except (OSError, ProcessLookupError) as exc:
                 self.set_status('Cancellation request failed: '+str(exc))
 
@@ -2950,6 +3013,9 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
             return
         # A new explicit confirmation must not inherit a prior cancellation.
         self.cancel_requested = False
+        self._cancel_process = None
+        self._cancel_sent_at = None
+        self._cancel_force_killed = False
         self.controls(True)
         self.query_one('#cancel', Button).disabled = True
         self.save_preparation(view)
@@ -3187,6 +3253,9 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
     def use_findings(self, *, start_plan=False):
         if not self.busy and self.reviewed_findings:
             self.cancel_requested = False
+            self._cancel_process = None
+            self._cancel_sent_at = None
+            self._cancel_force_killed = False
         return self._use_findings(start_plan, getattr(self, 'cancel_generation', 0))
 
     @work(group='findings-save')

@@ -134,10 +134,22 @@ new from their tools (`UNLIMITED_STAGNANT_TURNS`, a looser limit than the defaul
 this as "Paused: no progress", not as a failure: nothing is lost, and sending any message continues it and starts a
 new count. `--max-stagnant-turns unlimited` still removes the stop.
 
+Also holding (machine-wide daily cap and Cancel escalation):
+
+- An optional machine-wide daily USD ceiling (`tare quota --daily-cap AMOUNT|off`, UTC day) caps total billed API
+  spend recorded by tare across sessions and direct calls (`provider-spend.jsonl` plus in-flight session calls), and
+  is not lifted by session `--unlimited`. Subscriptions and local models are unaffected, so auto-routing can fall back
+  to them. As with per-account balances, tare only sees its own recorded API usage (external use of the same key or
+  unpriced provider billing adjustments stay outside tare's view).
+- Cancel and Quit in the TUI first request graceful termination so normal runs can record a cancellation receipt, and
+  escalate to forced process-tree termination on a second Cancel or after a bounded grace window (`15 s` on Cancel,
+  `10 s` on Quit) when a child stays wedged (including active background runs). Forced termination never fabricates a
+  clean receipt: saved custody stays on disk for inspection before resuming.
+- Image description for models that cannot see (`turn_engine.see()`, `describe_files()`, `describe_for_blind()`, and
+  `VisionTools`) polls cancellation while the vision CLI runs, kills its process tree on cancel, and stops trying
+  fallback vision routes instead of blocking for 240-270 s per route.
+
 Known limits, not covered:
 
-- There is no ceiling above one session (per day or per machine) in calls or dollars.
 - `tare serve` turns cannot be cancelled and their per-message limits renew.
 - On Linux and WSL, children and provider process groups outlive a killed owner.
-- Cancel and Quit wait for the child without escalating to a kill.
-- Image description for models that cannot see ignores Cancel for up to 240-270 s per route.

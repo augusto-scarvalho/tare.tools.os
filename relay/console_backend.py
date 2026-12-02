@@ -662,6 +662,32 @@ class Backend:
         if process.returncode is None:
             process.send_signal(signal.CTRL_BREAK_EVENT if os.name == 'nt' else signal.SIGINT)
 
+    def force_kill(self, process):
+        """Force-terminate a stalled child process tree after graceful cancellation fails to stop it."""
+        if process is None or process.returncode is not None:
+            return False
+        pid = getattr(process, 'pid', None)
+        if isinstance(pid, int) and pid > 0:
+            if os.name == 'nt':
+                try:
+                    subprocess.run(
+                        ['taskkill', '/PID', str(pid), '/T', '/F'],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=5,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            else:
+                _kill_posix_tree(pid)
+        if process.returncode is None:
+            try:
+                process.kill()
+            except (OSError, ProcessLookupError):
+                pass
+        return True
+
     def progress(self, selection):
         if selection.mode == 'ship':
             from . import ship_state
@@ -846,3 +872,46 @@ class Backend:
     def apply_revision(self, view):
         from .work_change import apply
         return apply(view)
+
+
+def _kill_posix_tree(root_pid):
+    """Best-effort SIGKILL of `root_pid`, its process group, and descendant sessions on POSIX."""
+    own_pgid = None
+    try:
+        own_pgid = os.getpgrp()
+    except OSError:
+        pass
+    descendants = []
+    try:
+        out = subprocess.run(
+            ['ps', '-eo', 'pid=,ppid='],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3,
+        ).stdout
+        children = {}
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                children.setdefault(int(parts[1]), []).append(int(parts[0]))
+        seen = {root_pid}
+        stack = [root_pid]
+        while stack:
+            cur = stack.pop()
+            for child in children.get(cur, ()):
+                if child not in seen:
+                    seen.add(child)
+                    descendants.append(child)
+                    stack.append(child)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    # Kill leaves and their session/process groups first (covers child processes started with start_new_session=True).
+    for target in (*reversed(descendants), root_pid):
+        try:
+            pgid = os.getpgid(target)
+            if own_pgid is None or pgid != own_pgid:
+                os.killpg(pgid, signal.SIGKILL)
+        except (OSError, ProcessLookupError):
+            pass
+        try:
+            os.kill(target, signal.SIGKILL)
+        except (OSError, ProcessLookupError):
+            pass
