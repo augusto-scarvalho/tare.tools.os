@@ -1530,6 +1530,22 @@ def main(argv=None) -> int:
                         help='Run deterministic CLI contract probe against the skill origin')
     p_proc.add_argument('--json', action='store_true', dest='as_json')
 
+    p_derive = sub.add_parser(
+        'derive-procedure',
+        help='Analyze any managed skill and derive a local pure-data procedure spec (dry-run by default)',
+    )
+    p_derive.add_argument('skill_id', help='Managed skill id to analyze')
+    p_derive.add_argument('--route', default=None, help='Explicit admitted CLI route name (default: ranked frontier route)')
+    p_derive.add_argument('--adopt', action='store_true',
+                          help='Explicitly store, bind, and verify the derived spec in local user storage (requires passing probe)')
+    p_derive.add_argument('--no-probe', action='store_true', dest='no_probe',
+                          help='Validate derived spec statically without running the isolated CLI contract probe')
+    p_derive.add_argument('--out', type=Path, dest='out_file', default=None,
+                          help='Write the candidate pure-data procedure spec JSON to this local file path')
+    p_derive.add_argument('--max-attempts', type=int, default=2, dest='max_attempts',
+                          help='Maximum derivation/repair model calls (1..3, default 2)')
+    p_derive.add_argument('--json', action='store_true', dest='as_json')
+
     p_remove = sub.add_parser('remove', help='Remove a managed skill config (inert snapshots stay intact)')
     p_remove.add_argument('skill_id', help='Managed skill id')
     p_remove.add_argument('--json', action='store_true', dest='as_json')
@@ -1870,6 +1886,37 @@ def main(argv=None) -> int:
                     for row in local_specs:
                         print(f"  - {row['procedure_id']} ({row['runtime']}:{row['entrypoint']}, sha={row['spec_sha256'][:12]})")
             return 0
+        if args.action == 'derive-procedure':
+            from . import skill_procedure as _proc
+            from . import skill_procedure_deriver as _deriver
+            report = _deriver.derive_procedure_spec(
+                args.skill_id,
+                route=args.route,
+                adopt=bool(args.adopt),
+                run_probe=not bool(args.no_probe),
+                max_attempts=args.max_attempts,
+            )
+            if args.out_file is not None and report.get('spec') is not None:
+                out_p = args.out_file
+                if os.path.lexists(out_p) and _is_link_or_reparse(out_p):
+                    raise ValueError(f'Refusing to overwrite symlink/reparse output file: {out_p}')
+                resolved_out = out_p.resolve()
+                skills_storage_root = snapshots_root(None).parent.resolve()
+                if resolved_out.is_relative_to(skills_storage_root):
+                    raise ValueError(
+                        f'Refusing --out inside managed skill storage ({skills_storage_root}); '
+                        'use --adopt or `tare skills procedure --import-spec` instead'
+                    )
+                repo_root = Path(__file__).resolve().parent.parent
+                if (repo_root / '.git').exists() and resolved_out.is_relative_to(repo_root):
+                    raise ValueError(
+                        f'Refusing --out inside repository root ({repo_root}); '
+                        'keep derived skill specs strictly outside tare.tools.os'
+                    )
+                _proc._atomic_write_json(resolved_out, report['spec'])
+                report['written_out_path'] = str(resolved_out)
+            print(json.dumps(report, indent=2, ensure_ascii=False) if args.as_json else _deriver.format_derivation(report))
+            return 0 if report['status'] in ('DERIVED_VERIFIED', 'DERIVED_UNPROBED', 'DECLINED') else 2
         if args.action == 'remove':
             removed = managed.remove_managed(args.skill_id)
             if args.as_json:

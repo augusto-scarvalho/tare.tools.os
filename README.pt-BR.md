@@ -25,6 +25,11 @@ do TUI têm versão em português em [docs/pt-BR](docs/pt-BR/).
 - **Evidência, não promessa.** Cada chamada de modelo, efeito de ferramenta, check e revisão fica registrado. Uma
   mudança só é aplicada depois que os checks passam e uma revisão independente aceita, e uma execução interrompida
   nunca é repetida em silêncio.
+- **Skills procedurais derivadas de qualquer CLI local.** Importe qualquer skill local e deixe o Tare analisar a CLI
+  dela, derivar um spec declarativo puro no seu storage local, prová-lo num probe isolado e executar os passos
+  determinísticos no host (`observe -> dry-run -> apply -> verify`) deixando o modelo focado no planejamento e na
+  revisão — sem nada hardcoded por skill no Tare e com saída `escalate` para edição livre. Veja
+  [skills gerenciadas](docs/guides/SKILLS.md) e [skills procedurais](docs/guides/SKILL_PROCEDURES.md).
 - **Histórico durável.** Conversas, planos e recibos ficam fora dos seus projetos e sobrevivem a reinícios e
   atualizações.
 
@@ -79,6 +84,7 @@ A instalação gerenciada (bundles prontos, com atualização automática e roll
 | `tare` / `tare console` | O TUI: conversas, aprovações, histórico, escolha de modelos e papéis. |
 | `tare-ops agent` | Uma sessão nativa de agente, a partir de um script ou outro terminal. |
 | `tare-ops run <WorkId>` | Executar e assentar um Work explícito de um grafo de backlog ([guia](docs/guides/WORK_RUN.md)). |
+| `tare skills` e `tare workflow run-procedure` | Capturar skills gerenciadas, derivar procedimentos locais automaticamente e rodar workflows procedurais fail-closed ([skills](docs/guides/SKILLS.md), [skills procedurais](docs/guides/SKILL_PROCEDURES.md)). |
 | `tare serve`, CLI e MCP | Outros frontends e editores ([CLI e MCP](docs/guides/CLI_MCP.md)). |
 
 ## Estrutura do repositório

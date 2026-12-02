@@ -88,3 +88,17 @@ Opt-in automatic selection evaluates lightweight metadata (`triggers`, `skill_id
 - **TUI (`/skills`):** inspect project skills (**Add to draft** still appends an atomic hash-checked snapshot up to 16 KiB), capture local folders into inert snapshots (**Capture**), promote snapshots to managed skills (**Manage**), edit overlays (**Edit** / **Save**), configure per-skill roles and global/project role policies (**Roles**), inspect diffs and per-runtime bindings (**View**), apply upstream updates (**Update**), and **Activate / Deactivate** managed skills for new conversations.
 - **Frozen per session:** when a new session starts, tare verifies each selected skill's backing inert snapshot and freezes its rendered text, SHA-256, parameters, effective roles, and origin into `native-agent.json`. Later edits, parameter changes, role edits, or upstream updates never reach already-started or resumed sessions.
 - **Runtime support (`tare skills bindings`):** portable skill text is frozen into the session system prompt across Claude CLI, Codex CLI (where Codex's own `skills_instructions` are left out by default via `/guidance`), AGY CLI, Direct HTTP API, and Local Gateway. Auxiliary scripts and external bindings remain inert data unless authorized separately through host permissions.
+
+## 6. Procedural skills and automatic local derivation (`SKL-04` / `SKL-07`)
+
+Managed skills backed by a deterministic local CLI (such as visual asset editors, formatters, or config/schema tools with a non-mutating `--dry` check) can be compiled into host-controlled declarative procedures without adding any skill-specific code to `tare.tools.os`:
+
+```powershell
+tare skills derive-procedure <skill-id>                # read-only analysis + isolated CLI probe (dry-run)
+tare skills derive-procedure <skill-id> --adopt        # store pure-data spec locally, bind, and verify
+tare skills procedure <skill-id> --verify              # re-probe CLI contract (0 LLM tokens)
+tare skills update <skill-id> --from-origin --verify-procedure
+tare workflow run-procedure <procedure-id> --workspace <DIR> --target <PATH> --prompt "..." --run-dir <DIR> --skill <skill-id>
+```
+
+Derived `tare.tools/skill-procedure-spec/1` specs live strictly in local user storage (`<storage>/serve/skills/procedures/<skill_id>/`). Pure-prose or non-CLI skills cleanly return `DECLINED` and remain free-agent managed skills. See the complete user guide in [Procedural skills: deriving and running host-controlled CLI workflows](SKILL_PROCEDURES.md).
