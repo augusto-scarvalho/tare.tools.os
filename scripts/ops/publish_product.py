@@ -218,14 +218,23 @@ def refresh_tools(state, *, force=False, peers=()):
 CI_PASSED = 'CI passed on main: '  # installed copies take only releases whose notes carry it (native_product.py)
 
 
-def ci_passed(commit):
+def ci_passed(commit, *, retries=4, delay=5.0, sleep=time.sleep):
     """The URL of a successful tare.tools CI run of this OS commit on main; None while it runs, failed or never ran."""
-    runs = json.loads(subprocess.run(['gh', 'run', 'list', '--repo', f"{OWNER}/{REPOS['os']}", '--commit', commit,
-                                      '--workflow', 'ci.yml', '--event', 'push',  # a pull request's branch may be named main too
-                                      '--json', 'conclusion,headBranch,url'],
-                                     check=True, capture_output=True, text=True, timeout=120).stdout or '[]')
-    return next((run['url'] for run in runs
-                 if run.get('conclusion') == 'success' and run.get('headBranch') == 'main'), None)
+    attempts = max(1, int(retries))
+    for attempt in range(attempts):
+        runs = json.loads(subprocess.run(['gh', 'run', 'list', '--repo', f"{OWNER}/{REPOS['os']}", '--commit', commit,
+                                          '--workflow', 'ci.yml', '--event', 'push',  # a pull request's branch may be named main too
+                                          '--json', 'conclusion,headBranch,url'],
+                                         check=True, capture_output=True, text=True, timeout=120).stdout or '[]')
+        url = next((run['url'] for run in runs
+                    if run.get('conclusion') == 'success' and run.get('headBranch') == 'main'), None)
+        if url is not None:
+            return url
+        # GitHub Actions run listing can briefly lag behind workflow_run completion (empty or missing main row).
+        if any(run.get('headBranch') == 'main' for run in runs) or attempt + 1 >= attempts:
+            return None
+        sleep(delay)
+    return None
 
 
 def last_release(state):
@@ -364,6 +373,12 @@ def main(argv=None):
     result = publish(args.state.resolve(), force=args.force, peers=args.peer, tooling_commit=args.tooling_commit,
                      commit=args.commit, bundle_out=args.bundle_out, draft=args.draft or here)
     print(json.dumps(result, indent=2), flush=True)
+    if not here and result.get('status') == 'waiting for CI':
+        print(
+            f"::warning::Nothing published for {result.get('commit')}: "
+            'no completed successful tare.tools CI run on main was observed (status=waiting for CI).',
+            file=sys.stderr, flush=True,
+        )
     if here and result['status'] == 'published':
         # Only CI holds the signing key, and installed copies skip a release without bundle.zip.sig without a word.
         print(f"{result.get('tag', 'The release')} is a DRAFT without bundle.zip.sig: no installed copy takes it yet. "

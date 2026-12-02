@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 453,
+  "total_modules": 454,
   "modules": [
     {
       "name": "acceptances.py",
@@ -3991,8 +3991,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 99533,
-      "sha256": "b849c1136195e4803772abe3813bb6bd668365bd70d764944e9c53e445463216"
+      "size_bytes": 102623,
+      "sha256": "f3d957263daa71b686cd2e54916aa26dcaff833ee0719fe5fe3226df7ff0356d"
     },
     {
       "name": "skill_scanner.py",
@@ -4533,6 +4533,16 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 120125,
       "sha256": "b2c8de04af8917885e91cc894a41606956d237f667e11d56a132c48533b493e5"
+    },
+    {
+      "name": "skill_procedure_deriver.py",
+      "path": "tare.tools.os/relay/skill_procedure_deriver.py",
+      "summary": "Agnostic read-only skill analyzer and pure-data procedure spec deriver with isolated CLI probe verification.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 29730,
+      "sha256": "2aa2b27443c899d3cb93f820db465e374df987fb43de354975409a9b857035e6"
     }
   ]
 }

@@ -453,3 +453,41 @@ def test_the_workflow_learns_from_github_output_whether_a_release_was_created(
     assert output.read_text() == 'earlier=1\n' + expected and seen['draft'] is True
     monkeypatch.delenv('GITHUB_OUTPUT')
     assert publisher.main(['--state', str(tmp_path)]) == 0 and seen['draft'] is False
+
+
+def test_ci_passed_retries_bounded_when_first_query_is_empty(monkeypatch):
+    responses = iter([
+        '[]',
+        json.dumps([{'conclusion': 'success', 'headBranch': 'main', 'url': 'https://ci/runs/9'}]),
+    ])
+    sleeps = []
+    monkeypatch.setattr(
+        publisher.subprocess, 'run',
+        lambda argv, **kw: subprocess.CompletedProcess(argv, 0, stdout=next(responses)),
+    )
+    assert publisher.ci_passed('a' * 40, retries=3, delay=1.5, sleep=sleeps.append) == 'https://ci/runs/9'
+    assert sleeps == [1.5]
+
+    # Stops cleanly at the retry bound when the API keeps returning empty.
+    calls = []
+    sleeps.clear()
+    def always_empty(argv, **kw):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout='[]')
+    monkeypatch.setattr(publisher.subprocess, 'run', always_empty)
+    assert publisher.ci_passed('b' * 40, retries=3, delay=2.0, sleep=sleeps.append) is None
+    assert len(calls) == 3 and sleeps == [2.0, 2.0]
+
+
+def test_main_emits_explicit_warning_when_ci_publish_waits_for_ci(tmp_path, monkeypatch, capsys):
+    output = tmp_path / 'github_output'
+    monkeypatch.setenv('GITHUB_OUTPUT', str(output))
+    monkeypatch.setenv('GITHUB_ACTIONS', 'true')
+    monkeypatch.setattr(
+        publisher, 'publish',
+        lambda state, **k: {'status': 'waiting for CI', 'commit': 'd' * 40, 'tag': 'product-old'},
+    )
+    assert publisher.main(['--state', str(tmp_path), '--draft']) == 0
+    err = capsys.readouterr().err
+    assert '::warning::Nothing published' in err and 'd' * 40 in err
+    assert output.read_text() == 'published=false\n'
