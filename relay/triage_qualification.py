@@ -171,22 +171,46 @@ def _finding_paths(finding: Any) -> list[str]:
     return paths
 
 
-def _build_user_request(req: dict[str, Any], claim: str) -> tuple[str, bool]:
-    """Build bounded obligation context from `request.json`; returns `(text, criteria_scoped)`."""
-    objective = str(req.get('objective') or '').strip()
+def _recover_latest_instruction(req: dict[str, Any], input_dir: Path | None) -> tuple[str, bool]:
+    """Return `(latest_user_instruction, incomplete)` without silently clipping tail requirements."""
     latest = str(req.get('latest_user_instruction') or '').strip()
+    if req.get('latest_user_instruction_truncated') is not True:
+        return latest, False
+    # Attempt to recover the full last user message from sibling input/user_instructions.json when safe.
+    if input_dir is not None:
+        ref = req.get('latest_user_instruction_ref')
+        ref_rel = ref.get('path') if isinstance(ref, dict) else None
+        cand_name = ref_rel if isinstance(ref_rel, str) and ref_rel and '/' not in ref_rel and '\\' not in ref_rel and ref_rel not in ('.', '..') else 'user_instructions.json'
+        cand = input_dir / cand_name
+        data = _read_json(cand)
+        if isinstance(data, list) and data:
+            last = str(data[-1] or '').strip()
+            if last:
+                return last, False
+    return latest, True
+
+
+def _build_user_request(req: dict[str, Any], claim: str, *, input_dir: Path | None = None) -> tuple[str, bool, bool]:
+    """Build obligation context from `request.json` without clipping `latest_user_instruction`.
+
+    Returns `(text, criteria_scoped, user_instruction_incomplete)`. If preserving the full
+    instruction pushes the packet over 8 KiB, `build_materiality_packet()` fails closed via
+    `validate_request()` rather than silently dropping tail requirements.
+    """
+    objective = str(req.get('objective') or '').strip()
+    latest, latest_incomplete = _recover_latest_instruction(req, input_dir)
     criteria = [str(c).strip() for c in (req.get('criteria') or ()) if isinstance(c, str) and c.strip()]
     parts = []
     if objective:
         parts.append(f'Objective: {objective}')
     if latest and latest != objective:
-        parts.append(f'Latest user instruction: {latest[:1000]}')
+        parts.append(f'Latest user instruction: {latest}')
     full_criteria_block = ''
     if criteria:
         full_criteria_block = 'Criteria:\n' + '\n'.join(f'{i}. {c}' for i, c in enumerate(criteria, 1))
     full_text = '\n\n'.join([*parts, *([full_criteria_block] if full_criteria_block else [])])
     if len(full_text.encode('utf-8')) <= 2400 or not criteria:
-        return full_text, False
+        return full_text, False, latest_incomplete
 
     # Select explicitly referenced criterion numbers (1-indexed) to avoid overflowing 8 KiB with unrelated criteria.
     cited_nums = {int(m.group(1)) for m in _CRITERION_REF_RE.finditer(claim) if m.group(1).isdigit()}
@@ -195,8 +219,8 @@ def _build_user_request(req: dict[str, Any], claim: str) -> tuple[str, bool]:
     ]
     if selected:
         scoped_block = f'Referenced criteria (of {len(criteria)} total):\n' + '\n'.join(selected)
-        return '\n\n'.join([*parts, scoped_block]), True
-    return '\n\n'.join(parts), True
+        return '\n\n'.join([*parts, scoped_block]), True, latest_incomplete
+    return '\n\n'.join(parts), True, latest_incomplete
 
 
 def _session_applied_paths(session_dir: Path) -> tuple[bool, set[str]]:
@@ -243,6 +267,8 @@ def build_materiality_packet(case: dict[str, Any], *, diff_mode: str = 'scoped')
         'options': MATERIALITY,
     }
     raw_bytes = len(json.dumps(packet, ensure_ascii=False).encode('utf-8'))
+    if case.get('user_instruction_incomplete'):
+        return packet, raw_bytes, 'INCOMPLETE_USER_INSTRUCTION_CONTEXT'
     try:
         validate_request(packet)
     except ValueError as exc:
@@ -295,7 +321,9 @@ def extract_revise_findings(storage_root: str | Path, *, limit: int | None = Non
                 paths = _finding_paths(finding)
                 repeated = finding.get('repeated') if isinstance(finding, dict) and isinstance(finding.get('repeated'), bool) else None
                 scoped_diff, matched_paths = slice_unified_diff(diff_text, paths or changed_files)
-                user_req, criteria_scoped = _build_user_request(req, claim)
+                user_req, criteria_scoped, user_instruction_incomplete = _build_user_request(
+                    req, claim, input_dir=input_dir
+                )
                 overlap_applied = any_applied and (
                     not (paths or changed_files)
                     or bool(set(paths or changed_files) & applied_paths)
@@ -315,6 +343,7 @@ def extract_revise_findings(storage_root: str | Path, *, limit: int | None = Non
                     'repeated': repeated,
                     'user_request': user_req,
                     'criteria_scoped': criteria_scoped,
+                    'user_instruction_incomplete': user_instruction_incomplete,
                     'full_diff': diff_text,
                     'scoped_diff': scoped_diff,
                     'full_diff_bytes': len(diff_text.encode('utf-8')),
