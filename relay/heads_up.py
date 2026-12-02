@@ -558,13 +558,14 @@ def _spent(deployment, receipt):
     the quota display subtracts from the declared balance."""
     found = {}
     try:
-        from compute_plane.native_usage import UsageContract, deployment_contract, normalize_usage
+        from compute_plane.native_usage import UsageContract, deployment_contract, normalize_usage, reported_cost
         contract = deployment_contract(deployment)
-        values = normalize_usage(receipt.get('usage'), UsageContract(**contract) if contract else None)['tokens']
+        usage_contract = UsageContract(**contract) if contract else None
+        values = normalize_usage(receipt.get('usage'), usage_contract)['tokens']
         tokens = {k: values[k] for k in TOKENS if values.get(k) is not None}
         if tokens:
             found['tokens'] = tokens
-        cost = receipt.get('cost') or {}
+        cost = reported_cost(receipt.get('usage'), usage_contract) or receipt.get('cost') or {}
         if cost.get('currency') == 'USD' and cost.get('known_amount') is not None:
             found['usd'] = float(cost['known_amount'])
             from .provider_prices import is_reference
@@ -573,8 +574,8 @@ def _spent(deployment, receipt):
     except Exception:  # ponytail: a heads-up never fails the turn it reports on; a call without a record is unknown
         return found
     try:
-        from .provider_spend import record
-        record(deployment, [{'call_id': receipt.get('attempt_id'), 'cost': receipt.get('cost'), 'normalized': {'tokens': values}}])
+        from .provider_spend import record_receipt
+        record_receipt(deployment, receipt)
     except Exception:  # ponytail: the ledger missing a call never loses the note; the log row still has the dollars
         pass
     return found

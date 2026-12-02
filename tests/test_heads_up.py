@@ -790,6 +790,47 @@ def test_a_paid_route_posts_to_the_ledger_and_a_subscription_posts_nothing(monke
     assert not writer.ledger.exists()
 
 
+def test_openrouter_reported_cost_without_tariff_posts_once_and_triggers_daily_cap(monkeypatch, writer, tmp_path):
+    from relay import native_generation, provider_spend
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'sk-or-test-dummy')
+    provider_spend.set_daily_cap(0.01)
+    or_contract = {'layout': 'openrouter-inclusive', 'source': 'test'}
+    dep = {
+        'id': 'w',
+        'runner': 'native-http',
+        'native_credential_env': 'OPENROUTER_API_KEY',
+        'native_profile': {
+            'endpoint': 'https://openrouter.ai/api/v1/chat/completions',
+            'protocol': 'openai-chat',
+            'model': 'm',
+            'context_window': 32768,
+            'output_tokens': 4096,
+            'source': 'test',
+        },
+        'native_usage_contract': or_contract,
+    }
+    writer(native_credential_env='OPENROUTER_API_KEY', native_usage_contract=or_contract)
+    receipt = {
+        'attempt_id': 'or-1',
+        'usage': {'prompt_tokens': 1200, 'completion_tokens': 80, 'cost': 0.02},
+        'cost': {'currency': 'USD', 'known_amount': None, 'complete': False},
+    }
+    with monkeypatch.context() as scoped:
+        answers(scoped, receipt)
+        notes, [attempt] = heads_up.write('{}', [])
+    assert notes == ['The verifier failed.']
+    assert attempt['usd'] == 0.02
+    rows = [json.loads(line) for line in writer.ledger.read_text(encoding='utf-8').splitlines() if line.strip()]
+    assert len(rows) == 1
+    assert (rows[0]['account'], rows[0]['usd'], rows[0]['basis'], rows[0]['call']) == ('openrouter', 0.02, 'charged', 'or-1')
+    assert provider_spend.daily_cap_exceeded(dep) is not None
+    ok, _content, blocked = native_generation.generate_text(dep, 'm', 'next paid call', 30, attempt_dir=tmp_path / 'next')
+    assert ok is False
+    assert blocked['failure_class'] == 'DAILY_SPEND_CAP'
+    assert blocked['generation_not_started'] is True
+    assert blocked['generation_calls'] == 0
+
+
 def test_a_ledger_failure_does_not_lose_the_note(monkeypatch, writer):
     answers(monkeypatch, RECEIPT)
 
