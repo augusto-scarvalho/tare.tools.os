@@ -3031,8 +3031,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 74482,
-      "sha256": "b014a45a4644b6f3c1b488774df8b749d805a04817862fafd2c49afb4f820b35"
+      "size_bytes": 74504,
+      "sha256": "d8097a4b4bd500dbf2eab55bed8eb60ebd7ab4ed17123b94ca3ce78af916a04d"
     },
     {
       "name": "model_choices.py",
@@ -4161,8 +4161,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns the product turn coordination shared by its frontends; the agent loop stays in the runtime.",
-      "size_bytes": 136085,
-      "sha256": "f3a25d13691fde669d25b2d1e9eacf30ff400c4e312e7f837ea22d716a00db72"
+      "size_bytes": 136228,
+      "sha256": "93b104406a163e522e36b57d3fbaa36eeb31f38e96fb0929bbd982008226f484"
     },
     {
       "name": "vendor_models.py",
@@ -4451,8 +4451,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 11590,
-      "sha256": "edd2bb107f69c2ef88a20d272d3a240c0f76d6dc4cc3a74c18d099156bcb5356"
+      "size_bytes": 17624,
+      "sha256": "c4e9c1e367a0b5004a04d82956dc0734d3119a8c1c805643d5aeecd7a9274b04"
     },
     {
       "name": "workflow_ir.py",
@@ -4531,8 +4531,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 67359,
-      "sha256": "6660afe8c28a862c8be4a6acb53a395760d8717c1fc7f1427fa9c30a6585f465"
+      "size_bytes": 84541,
+      "sha256": "7cc63c68c9dc641eef2a6960652754cad9dff7e03dd5f22daeb253dd5c8eed1b"
     }
   ]
 }

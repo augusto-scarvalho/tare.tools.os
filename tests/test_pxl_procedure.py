@@ -826,3 +826,244 @@ def test_codex_review_regressions_confinement_approval_unknown_and_verify_races(
     with pytest.raises(ValueError, match='unbound while probe ran'):
         managed.verify_skill_procedure('pxl-race', storage_root=storage, runner_cmd=[sys.executable])
     assert managed.effective_view('pxl-race', storage_root=storage)['procedure'] is None
+
+
+def test_slice2a_model_hooks_managed_skill_preflight_and_workflow_cli(tmp_path, monkeypatch, capsys):
+    # 1. JSON extraction handles fenced JSON, prose-wrapped JSON, and fails closed on garbage.
+    assert proc._extract_json_object('```json\n{"action":"escalate","reason":"hand edit"}\n```')['action'] == 'escalate'
+    assert proc._extract_json_object('Here is the verdict: {"action":"accept","summary":"ok"} thanks')['action'] == 'accept'
+    with pytest.raises(ValueError, match='PROCEDURE_MODEL_JSON_INVALID'):
+        proc._extract_json_object('not json at all')
+
+    # 2. Managed-skill preflight enforces binding + VERIFIED contract status (fail-closed on UNVERIFIED/INCOMPATIBLE).
+    storage = tmp_path / 'storage-s2a'
+    skill_root = _make_fake_skill(tmp_path / 'claude-pxl')
+    snap = bundles.capture_bundle(skill_root, name='pxl-pixel-art', storage_root=storage)
+    managed.adopt_snapshot('pxl-pixel-art', snap['snapshot_id'], storage_root=storage)
+
+    with pytest.raises(ValueError, match='PROCEDURE_SKILL_NOT_BOUND'):
+        proc.resolve_managed_skill_for_procedure('pxl-pixel-art', storage_root=storage)
+
+    managed.bind_procedure('pxl-pixel-art', 'pxl.scene_edit/v1', storage_root=storage)
+    with pytest.raises(ValueError, match='PROCEDURE_CONTRACT_UNVERIFIED'):
+        proc.resolve_managed_skill_for_procedure('pxl-pixel-art', storage_root=storage)
+
+    resolved_skill = proc.resolve_managed_skill_for_procedure(
+        'pxl-pixel-art',
+        verify_contract=True,
+        storage_root=storage,
+        runner_cmd=[sys.executable],
+    )
+    assert resolved_skill['contract_status'] == 'VERIFIED'
+    assert Path(resolved_skill['skill_root']) == skill_root.resolve()
+
+    # Live bin/pxl.js, src/node/cli.ts, or missing SKILL.md drift after verification must fail closed.
+    orig_pxl_js = (skill_root / 'bin' / 'pxl.js').read_text(encoding='utf-8')
+    (skill_root / 'bin' / 'pxl.js').write_text(orig_pxl_js + '\n# post-verify drift\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='PROCEDURE_SKILL_ORIGIN_DRIFT'):
+        proc.resolve_managed_skill_for_procedure('pxl-pixel-art', storage_root=storage)
+    (skill_root / 'bin' / 'pxl.js').write_text(orig_pxl_js, encoding='utf-8')
+
+    src_cli = skill_root / 'src' / 'node' / 'cli.ts'
+    src_cli.parent.mkdir(parents=True, exist_ok=True)
+    src_cli.write_text('export const v = 1;\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='PROCEDURE_SKILL_ORIGIN_DRIFT'):
+        proc.resolve_managed_skill_for_procedure('pxl-pixel-art', storage_root=storage)
+    src_cli.unlink()
+
+    skill_md = skill_root / 'SKILL.md'
+    orig_skill_md = skill_md.read_text(encoding='utf-8')
+    skill_md.unlink()
+    with pytest.raises(ValueError, match='PROCEDURE_SKILL_ORIGIN_DRIFT'):
+        proc.resolve_managed_skill_for_procedure('pxl-pixel-art', storage_root=storage)
+    skill_md.write_text(orig_skill_md, encoding='utf-8')
+
+    # 3. End-to-end `tare workflow run-procedure` (dry-run default -> --resume --approve-write -> ACCEPTED)
+    #    plus `tare workflow reconcile-procedure` CLI, using mocked turn_engine.see() + fake pxl.js.
+    ws, art = _make_workspace(tmp_path)
+    orig_text = art.read_text(encoding='utf-8')
+    run_dir = tmp_path / 'cli-run'
+
+    fake_dep = {
+        'id': 'codex-sol-test',
+        'native_profile': {'endpoint': 'cli://codex', 'model': 'gpt-6.2-sol'},
+        'native_cli': {'executable': 'codex'},
+    }
+    monkeypatch.setattr(proc, 'resolve_procedure_deployment', lambda **kw: ('codex-sol', fake_dep))
+    orig_resolve_prefix = proc._resolve_runner_prefix
+    monkeypatch.setattr(proc, '_resolve_runner_prefix', lambda sr, **kw: orig_resolve_prefix(sr, runner_cmd=[sys.executable]))
+
+    see_calls = []
+
+    def fake_see(deployment, prompt_text, paths, timeout=240, *, system='', role='implementer'):
+        see_calls.append({'role': role, 'images': [p.name for p in paths], 'prompt': prompt_text[:120]})
+        if 'Review revision' in prompt_text:
+            return '```json\n{"action":"accept","summary":"Dot shifted cleanly at x=6"}\n```'
+        return json.dumps({
+            'action': 'edit',
+            'ops': [{'op': 'move', 'target': 'dot', 'by': [2, 0]}],
+            'rationale': 'Move dot +2 px right',
+        })
+
+    import relay.turn_engine as te
+    monkeypatch.setattr(te, 'see', fake_see)
+
+    # First call omits --approve-write -> runs inspect -> plan_ops -> dry_run and blocks (exit 2), leaving art untouched.
+    rc1 = workflow_compiler.main([
+        'run-procedure', 'pxl.scene_edit/v1',
+        '--workspace', str(ws),
+        '--art', 'scene.px.js',
+        '--scene', 'demo',
+        '--prompt', 'Move dot 2 px right',
+        '--skill-root', str(skill_root),
+        '--run-dir', str(run_dir),
+        '--format', 'json',
+    ])
+    assert rc1 == 2
+    out1 = json.loads(capsys.readouterr().out)
+    assert out1['status'] == 'BLOCKED'
+    assert out1['awaiting_write_approval'] is True
+    assert out1['route_name'] == 'codex-sol'
+    assert out1['model_name'] == 'gpt-6.2-sol'
+    assert out1['model_calls_plan'] == 1 and out1['model_calls_review'] == 0
+    assert art.read_text(encoding='utf-8') == orig_text
+    assert see_calls[0]['images'] == ['baseline.png']
+
+    # Resuming with --approve-write skips plan_ops, applies verified ops, renders, reviews with baseline+after PNGs, accepts!
+    rc2 = workflow_compiler.main([
+        'run-procedure', 'pxl.scene_edit/v1',
+        '--workspace', str(ws),
+        '--art', 'scene.px.js',
+        '--scene', 'demo',
+        '--prompt', 'Move dot 2 px right',
+        '--skill-root', str(skill_root),
+        '--run-dir', str(run_dir),
+        '--approve-write',
+        '--resume',
+        '--format', 'text',
+    ])
+    assert rc2 == 0
+    txt2 = capsys.readouterr().out
+    assert 'Status: ACCEPTED' in txt2
+    assert 'Blocked:' not in txt2
+    assert 'Dot shifted cleanly at x=6' in txt2
+    assert 'stamp("dot", 6, 4)' in art.read_text(encoding='utf-8')
+    assert len(see_calls) == 2
+    assert see_calls[1]['images'] == ['baseline.png', 'rev_1_after.png']
+
+    # 4. Malformed model output and ordinary vendor RuntimeError fail closed cleanly and count the model call.
+    monkeypatch.setattr(te, 'see', lambda *a, **k: 'sorry, I cannot output json')
+    rc_bad = workflow_compiler.main([
+        'run-procedure', 'pxl.scene_edit/v1',
+        '--workspace', str(ws),
+        '--art', 'scene.px.js',
+        '--scene', 'demo',
+        '--prompt', 'Move dot',
+        '--skill-root', str(skill_root),
+        '--run-dir', str(tmp_path / 'cli-run-badjson'),
+        '--format', 'json',
+    ])
+    assert rc_bad == 2
+    out_bad = json.loads(capsys.readouterr().out)
+    assert out_bad['status'] == 'BLOCKED'
+    assert out_bad['model_calls_plan'] == 1
+    assert 'PROCEDURE_MODEL_JSON_INVALID' in (out_bad['blocked_reason'] or '')
+
+    def raise_no_desc(*a, **k):
+        raise RuntimeError('no description returned')
+
+    monkeypatch.setattr(te, 'see', raise_no_desc)
+    rc_rt = workflow_compiler.main([
+        'run-procedure', 'pxl.scene_edit/v1',
+        '--workspace', str(ws),
+        '--art', 'scene.px.js',
+        '--scene', 'demo',
+        '--prompt', 'Move dot',
+        '--skill-root', str(skill_root),
+        '--run-dir', str(tmp_path / 'cli-run-runtimeerr'),
+        '--format', 'json',
+    ])
+    assert rc_rt == 2
+    out_rt = json.loads(capsys.readouterr().out)
+    assert out_rt['status'] == 'BLOCKED'
+    assert out_rt['model_calls_plan'] == 1
+    assert 'PROCEDURE_MODEL_CALL_FAILED' in (out_rt['blocked_reason'] or '')
+
+    # Resume refuses applying prior approved ops under a different skill snapshot or mutated runtime tree.
+    with pytest.raises(ValueError, match='PROCEDURE_RESUME_SKILL_MISMATCH'):
+        proc.run_scene_edit_procedure(
+            workspace_root=ws,
+            art_file='scene.px.js',
+            scene='demo',
+            prompt='Move dot 2 px right',
+            skill_root=skill_root,
+            skill_snapshot_id='different-snapshot-id',
+            run_dir=run_dir,
+            plan_ops_fn=lambda _: {},
+            review_shot_fn=lambda _: {},
+            allow_write=True,
+            resume=True,
+            runner_cmd=[sys.executable],
+        )
+
+    # 5. CLI `tare workflow reconcile-procedure` reconciles an UNKNOWN run cleanly.
+    st_path = tmp_path / 'cli-run-rec'
+    st_path.mkdir()
+    snap_p = st_path / 'snap.px.js'
+    snap_p.write_text(orig_text, encoding='utf-8')
+    art.write_text(orig_text.replace('4, 4', '6, 4'), encoding='utf-8')
+    proc._atomic_write_json(st_path / 'procedure_state.json', {
+        'schema': proc.RUN_SCHEMA,
+        'procedure_id': proc.PROCEDURE_ID,
+        'workspace_root': str(ws.resolve()),
+        'art_file': 'scene.px.js',
+        'scene': 'demo',
+        'status': 'NEEDS_RECONCILIATION',
+        'observations': {'apply_edit': {'state': 'UNKNOWN', 'ready': False}},
+        'snapshots': [{'revision': 1, 'path': str(snap_p), 'sha256': proc._sha256_file(snap_p)}],
+        'metrics': {'rolled_back': 0},
+    })
+    assert workflow_compiler.main([
+        'reconcile-procedure', '--run-dir', str(st_path), '--resolution', 'rollback', '--approve-write', '--format', 'json',
+    ]) == 0
+    rec_out = json.loads(capsys.readouterr().out)
+    assert rec_out['status'] == 'FAILED'
+    assert art.read_text(encoding='utf-8') == orig_text
+
+
+def test_resolve_procedure_deployment_honors_min_model_class_and_multimodal_endpoints(monkeypatch):
+    import relay.execution_scope as escope
+    import relay.model_signals as msignals
+    import relay.native_routes as nroutes
+    import relay.turn_engine as te
+
+    http_dep = {'id': 'http-dep', 'native_profile': {'endpoint': 'https://api.example.com', 'model': 'opus-4-7'}}
+    cheap_cli = {'id': 'cheap-cli', 'native_profile': {'endpoint': 'cli://codex', 'model': 'small-fast'}}
+    frontier_cli = {'id': 'front-cli', 'native_profile': {'endpoint': 'cli://claude', 'model': 'claude-opus-4-7'}}
+    selection = {
+        'candidates': [
+            {'eligible': True, 'selected_deployment': 'http-dep', 'catalog': 'http-route'},
+            {'eligible': True, 'selected_deployment': 'cheap-cli', 'catalog': 'cheap-route'},
+            {'eligible': True, 'selected_deployment': 'front-cli', 'catalog': 'frontier-route'},
+        ]
+    }
+    monkeypatch.setattr(nroutes, 'ranked', lambda role: ([http_dep, cheap_cli, frontier_cli], selection))
+    monkeypatch.setattr(escope, 'admit', lambda dep, role: None)
+    monkeypatch.setattr(
+        msignals,
+        'klass',
+        lambda dep, saved=None: {'class': 'cheap'} if dep['id'] == 'cheap-cli' else {'class': 'frontier'},
+    )
+
+    name, dep = proc.resolve_procedure_deployment(min_model_class='frontier', role='implementer')
+    assert name == 'frontier-route'
+    assert dep['id'] == 'front-cli'
+
+    # Explicit route must still reject non-multimodal HTTP endpoints and tiers below min_model_class.
+    monkeypatch.setattr(te, 'available', lambda route: (http_dep, None))
+    with pytest.raises(ValueError, match='PROCEDURE_ROUTE_UNSUPPORTED_ENDPOINT'):
+        proc.resolve_procedure_deployment(route='http-route', role='implementer')
+
+    monkeypatch.setattr(te, 'available', lambda route: (cheap_cli, None))
+    with pytest.raises(ValueError, match='PROCEDURE_ROUTE_BELOW_MIN_MODEL_CLASS'):
+        proc.resolve_procedure_deployment(route='cheap-route', min_model_class='frontier', role='implementer')
