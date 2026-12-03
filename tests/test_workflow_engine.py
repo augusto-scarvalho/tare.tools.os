@@ -736,3 +736,118 @@ def test_codex_regressions_lock_gate_epoch_host_logs_transitive_sandbox_and_owne
     }
     dirs = eng._referenced_artifact_dirs(trans_plan['nodes'][2], fake_state)
     assert dirs == [src_file.parent.resolve()]
+
+
+def test_retry_node_blocks_param_change_when_settled_node_outside_subgraph_depends_on_it(tmp_path):
+    """Changing a shared run-level param via retry-node must fail closed if a settled sibling or upstream node used it."""
+    ws = tmp_path / 'ws'
+    ws.mkdir()
+    (ws / 'write_seed.py').write_text(
+        'import pathlib, sys\n'
+        'out_dir, val = pathlib.Path(sys.argv[1]), sys.argv[2]\n'
+        '(out_dir / "seed.txt").write_text(f"seed={val}\\n", encoding="utf-8")\n',
+        encoding='utf-8',
+    )
+
+    # 1. Two independent branches both reading {param:seed}: retrying only branch_b with seed=77 must fail closed.
+    shared_plan = {
+        'schema': ir2.SCHEMA, 'id': 'shared-seed-branches', 'revision': 1,
+        'params': {'seed': {'type': 'int', 'default': 1}},
+        'nodes': [
+            {
+                'id': 'branch_a', 'operator_ref': ir2.OP_COMMAND, 'depends_on': [],
+                'spec': {'runtime': 'python', 'argv': ['write_seed.py', '{node_dir}', '{param:seed}']},
+                'outputs': {'out': {'path': 'seed.txt', 'scope': 'run'}},
+            },
+            {
+                'id': 'branch_b', 'operator_ref': ir2.OP_COMMAND, 'depends_on': [],
+                'spec': {'runtime': 'python', 'argv': ['write_seed.py', '{node_dir}', '{param:seed}']},
+                'outputs': {'out': {'path': 'seed.txt', 'scope': 'run'}},
+            },
+        ],
+    }
+    run_shared = tmp_path / 'run_shared'
+    eng.create_run(shared_plan, workspace_root=ws, run_dir=run_shared)
+    done = eng.execute_run(run_shared)
+    assert done['status'] == 'COMPLETED'
+    assert (run_shared / 'nodes/branch_a/seed.txt').read_text(encoding='utf-8') == 'seed=1\n'
+    assert (run_shared / 'nodes/branch_b/seed.txt').read_text(encoding='utf-8') == 'seed=1\n'
+
+    with pytest.raises(ValueError, match=r'WORKFLOW_V2_RETRY_PARAM_CONFLICT.*seed.*branch_a \(SUCCEEDED\)'):
+        eng.retry_node(run_shared, 'branch_b', param_overrides={'seed': 77})
+
+    # State and params must remain untouched on conflict.
+    after_refusal = eng.inspect_run(run_shared)
+    assert after_refusal['params'] == {'seed': 1}
+    assert after_refusal['nodes']['branch_a']['status'] == 'SUCCEEDED'
+    assert after_refusal['nodes']['branch_b']['status'] == 'SUCCEEDED'
+    assert (run_shared / 'nodes/branch_a/seed.txt').read_text(encoding='utf-8') == 'seed=1\n'
+
+    # 2. Upstream node reading {param:seed} -> downstream node: retrying downstream with seed=77 must fail closed,
+    #    while retrying upstream (which resets both) succeeds cleanly.
+    chain_plan = {
+        'schema': ir2.SCHEMA, 'id': 'chain-seed', 'revision': 1,
+        'params': {'seed': {'type': 'int', 'default': 1}},
+        'nodes': [
+            {
+                'id': 'upstream', 'operator_ref': ir2.OP_COMMAND, 'depends_on': [],
+                'spec': {'runtime': 'python', 'argv': ['write_seed.py', '{node_dir}', '{param:seed}']},
+                'outputs': {'out': {'path': 'seed.txt', 'scope': 'run'}},
+            },
+            {
+                'id': 'downstream', 'operator_ref': ir2.OP_COMMAND, 'depends_on': ['upstream'],
+                'spec': {'runtime': 'python', 'argv': ['write_seed.py', '{node_dir}', '{param:seed}']},
+                'outputs': {'out': {'path': 'seed.txt', 'scope': 'run'}},
+            },
+        ],
+    }
+    run_chain = tmp_path / 'run_chain'
+    eng.create_run(chain_plan, workspace_root=ws, run_dir=run_chain)
+    assert eng.execute_run(run_chain)['status'] == 'COMPLETED'
+
+    with pytest.raises(ValueError, match=r'WORKFLOW_V2_RETRY_PARAM_CONFLICT.*upstream \(SUCCEEDED\)'):
+        eng.retry_node(run_chain, 'downstream', param_overrides={'seed': 77})
+
+    retried = eng.retry_node(run_chain, 'upstream', param_overrides={'seed': 77})
+    assert retried['reset_nodes'] == ['upstream', 'downstream']
+    redone = eng.execute_run(run_chain)
+    assert redone['status'] == 'COMPLETED'
+    assert (run_chain / 'nodes/upstream/seed.txt').read_text(encoding='utf-8') == 'seed=77\n'
+    assert (run_chain / 'nodes/downstream/seed.txt').read_text(encoding='utf-8') == 'seed=77\n'
+
+    # 3. Separate per-branch parameters (seed_a vs seed_b) still allow targeted retry of branch_b only.
+    split_plan = {
+        'schema': ir2.SCHEMA, 'id': 'split-seed-branches', 'revision': 1,
+        'params': {'seed_a': {'type': 'int', 'default': 1}, 'seed_b': {'type': 'int', 'default': 2}},
+        'nodes': [
+            {
+                'id': 'branch_a', 'operator_ref': ir2.OP_COMMAND, 'depends_on': [],
+                'spec': {'runtime': 'python', 'argv': ['write_seed.py', '{node_dir}', '{param:seed_a}']},
+                'outputs': {'out': {'path': 'seed.txt', 'scope': 'run'}},
+            },
+            {
+                'id': 'branch_b', 'operator_ref': ir2.OP_COMMAND, 'depends_on': [],
+                'spec': {'runtime': 'python', 'argv': ['write_seed.py', '{node_dir}', '{param:seed_b}']},
+                'outputs': {'out': {'path': 'seed.txt', 'scope': 'run'}},
+            },
+        ],
+    }
+    run_split = tmp_path / 'run_split'
+    eng.create_run(split_plan, workspace_root=ws, run_dir=run_split)
+    assert eng.execute_run(run_split)['status'] == 'COMPLETED'
+    res_split = eng.retry_node(run_split, 'branch_b', param_overrides={'seed_b': 77})
+    assert res_split['reset_nodes'] == ['branch_b']
+    done_split = eng.execute_run(run_split)
+    assert done_split['status'] == 'COMPLETED'
+    assert len(done_split['nodes']['branch_a']['attempts']) == 1
+    assert len(done_split['nodes']['branch_b']['attempts']) == 2
+    assert (run_split / 'nodes/branch_a/seed.txt').read_text(encoding='utf-8') == 'seed=1\n'
+    assert (run_split / 'nodes/branch_b/seed.txt').read_text(encoding='utf-8') == 'seed=77\n'
+
+    # 4. Output-path {param:...} references are also detected (Codex review finding).
+    out_param_node = {
+        'id': 'n_out', 'operator_ref': ir2.OP_COMMAND, 'depends_on': [],
+        'spec': {'runtime': 'python', 'argv': ['-c', 'pass']},
+        'outputs': {'art': {'path': '{param:variant}.txt', 'scope': 'run'}},
+    }
+    assert ir2.referenced_params(out_param_node) == {'variant'}

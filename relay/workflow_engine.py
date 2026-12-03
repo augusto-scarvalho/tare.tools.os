@@ -43,6 +43,7 @@ from .workflow_ir_v2 import (
     compile_workflow_v2,
     descendants_of,
     is_exclusive_resource,
+    referenced_params,
     resolve_params,
     to_reducer_plan,
     validate_relative_path,
@@ -1326,7 +1327,8 @@ def retry_node(run_dir: Path, node_id: str, *, param_overrides: dict[str, Any] |
             if ns['status'] in ('RUNNING', 'UNKNOWN'):
                 raise ValueError(f'WORKFLOW_V2_RETRY_BLOCKED_BY_ACTIVE_OR_UNKNOWN: {nid} ({ns["status"]})')
 
-        params_changed = False
+        new_params = dict(state['params'])
+        changed_params: set[str] = set()
         if param_overrides:
             merged = dict(state['params'])
             declared = compiled.get('params') or {}
@@ -1335,17 +1337,40 @@ def retry_node(run_dir: Path, node_id: str, *, param_overrides: dict[str, Any] |
                     raise ValueError('WORKFLOW_V2_PARAM_UNKNOWN: ' + k)
                 merged[k] = v
             new_params = resolve_params(compiled, merged, from_cli=from_cli)
-            params_changed = new_params != state['params']
-            state['params'] = new_params
+            changed_params = {k for k in new_params if new_params[k] != state['params'].get(k)}
 
         affected = {node_id} | descendants_of(compiled, node_id)
-        if params_changed:
+        if changed_params:
             # Invalidate any open human gates (and their dependents) so stale
             # approval tokens from prior parameter values cannot authorize new params.
             for gid, gns in state['nodes'].items():
                 if gns['operator_ref'] == OP_HUMAN and gns['status'] == 'WAITING':
                     affected.add(gid)
                     affected.update(descendants_of(compiled, gid))
+            # Fail closed if changing a run-level parameter would leave settled outputs
+            # outside the retried subgraph produced under stale parameter values.
+            conflict_nodes: list[str] = []
+            conflict_params: set[str] = set()
+            for node in compiled['nodes']:
+                nid = node['id']
+                if nid in affected:
+                    continue
+                nst = state['nodes'][nid]['status']
+                if nst == 'PENDING':
+                    continue
+                overlap = referenced_params(node) & changed_params
+                if overlap:
+                    conflict_nodes.append(f'{nid} ({nst})')
+                    conflict_params.update(overlap)
+            if conflict_nodes:
+                raise ValueError(
+                    'WORKFLOW_V2_RETRY_PARAM_CONFLICT: cannot change '
+                    + ', '.join(sorted(conflict_params))
+                    + ' while settled node(s) outside the retried subgraph depend on them: '
+                    + ', '.join(conflict_nodes)
+                    + '. Start a new workflow run instead, or use separate parameters per branch.'
+                )
+            state['params'] = new_params
         reset_order = [n['id'] for n in compiled['nodes'] if n['id'] in affected]
         for nid in reset_order:
             ns = state['nodes'][nid]

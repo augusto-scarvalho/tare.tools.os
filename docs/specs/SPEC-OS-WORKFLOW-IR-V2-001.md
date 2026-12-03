@@ -91,7 +91,7 @@ Design boundaries:
 - `run_dir` must lie outside `workspace_root` (default `<storage_root>/workflow-runs/<workflow_id>-<hex>/`).
 - `workflow_state.json` (`tare.tools/workflow-run/2`) freezes the compiled plan, `workflow_sha256`, validated `params`, and per-node attempts/artifacts under `custody_lock(run_dir)`.
 - Write-ahead reservation records `status = "RUNNING"` and `upstream_digests` before spawning any operator. An interrupted `RUNNING` attempt without a finalized receipt is observed as `UNKNOWN` (vetoing all further dispatch until explicit `tare workflow reconcile --node <id> --resolution reset|fail`), except when an underlying durable owner (`work.execute/v1` or `skill.procedure/v1`) reports a concrete `RECOVERABLE`, `WAITING`, or `SUCCEEDED` state.
-- `tare workflow retry-node --node <id> [--param k=v]` refuses while any node is `RUNNING` or `UNKNOWN`, preserves prior attempts in history, resets `<id>` and its transitive downstream dependents to `PENDING`, and leaves unrelated/upstream `SUCCEEDED` nodes untouched.
+- `tare workflow retry-node --node <id> [--param k=v]` refuses while any node is `RUNNING` or `UNKNOWN`, refuses fail-closed (`WORKFLOW_V2_RETRY_PARAM_CONFLICT`) if changing a run-level parameter would leave any already-settled node outside the retried subgraph depending on that parameter (directing the operator to start a new run or split parameters per branch), preserves prior attempts in history, resets `<id>` and its transitive downstream dependents to `PENDING`, and leaves unrelated/upstream `SUCCEEDED` nodes untouched.
 
 ---
 
