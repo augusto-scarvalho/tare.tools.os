@@ -23,11 +23,10 @@ import time
 
 SCHEMA = 'tare.tools/guidance/1'
 READING_SCHEMA = 'tare.tools/vendor-guidance-reading/1'
-READ_ENDPOINTS = ('cli://claude', 'cli://codex', 'cli://agy')  # AGY: only its version without tokens
-# The routes whose CLI makes the real reading, cheapest first (Codex needs none: its zero-token reading matched a
-# real call). The call runs at low effort and costs a few hundred tokens, once per CLI version.
-REAL_ROUTES = {'cli://claude': ('claude-haiku-5-5-cli', 'claude-sonnet-5-5-cli'),
-               'cli://agy': ('agy-cli', 'agy-gemini-4-argon-cli')}
+READ_ENDPOINTS = ('cli://claude', 'cli://codex', 'cli://agy')  # all three read without tokens
+# The routes whose CLI still makes one minimal real reading per CLI version, cheapest first (Codex and AGY match a
+# real call in their zero-token readings; Claude Code still adds `total_tokens_reminder` only on real calls).
+REAL_ROUTES = {'cli://claude': ('claude-haiku-5-5-cli', 'claude-sonnet-5-5-cli')}
 # tare's own defaults for the blocks a CLI adds (None: left out), with why. Applied only where the startup reading
 # proved the installed version leaves the block out: an installed copy that updates by itself may run a CLI that
 # ignores the switch, and the Kernel then refuses every call. The owner can send a block again from /guidance.
@@ -161,7 +160,7 @@ def _merge(last, value):
             items[key] = {**{k: v for k, v in old.items() if k != 'new'}, 'absent': True,
                           'seen_at': old.get('seen_at') or last.get('read_at'),
                           'seen_version': old.get('seen_version') or last.get('cli_version')}
-    return {**{k: value[k] for k in ('cli', 'cli_version', 'note', 'usage') if k in value},
+    return {**{k: value[k] for k in ('cli', 'cli_version', 'model', 'note', 'usage') if k in value},
             'read_at': now, 'items': items}
 
 
@@ -182,20 +181,19 @@ def _read_real(endpoint, last):
         if deployment is None:
             raise ValueError('no ready route of this CLI')
         model = deployment['native_profile']['model']
-        if endpoint == 'cli://agy':
-            model = re.sub(r'-(high|medium)$', '-low', model)  # the route's model at its low tier: low effort
         value = read_real(endpoint, deployment['native_cli']['executable'], model=model)
+        if 'model' not in value:
+            value = {**value, 'model': model}
     except Exception as exc:  # the last real reading stays, with why this one failed
         return {**(last or {}), **_failure(exc)}
-    # Compared with the last real reading; AGY's first one, with the starting point it replaces.
-    known = last if (last or {}).get('items') is not None else starting_point() if endpoint == 'cli://agy' else {}
+    known = last if (last or {}).get('items') is not None else {}
     return _merge(known, value)
 
 
 def refresh_readings(endpoints=READ_ENDPOINTS):
-    """Read what each installed CLI adds now, in the background when the TUI opens: without tokens each time, and with
-    one small real call when the CLI's version differs from that of its last real reading (Claude Code, AGY), never
-    more than once per CLI per start. A CLI that cannot be read keeps its last reading with the error."""
+    """Read what each installed CLI adds now, in the background when the TUI opens: without tokens each time
+    (Claude Code, Codex, AGY), and with one small real call when a CLI in REAL_ROUTES (Claude Code) changes version,
+    never more than once per CLI per start. A CLI that cannot be read keeps its last reading with the error."""
     from compute_plane.vendor_guidance import read
     from .cli_discovery import locate
     stored = readings()
@@ -207,9 +205,18 @@ def refresh_readings(endpoints=READ_ENDPOINTS):
         try:
             value = read(endpoint, executable)
         except Exception as exc:  # a reading is a convenience: the last one stays, with why this one failed
-            stored[endpoint] = {**last, **_failure(exc)}
+            cli_name = {'cli://claude': 'Claude Code', 'cli://codex': 'Codex', 'cli://agy': 'AGY'}.get(endpoint, endpoint)
+            stored[endpoint] = {'cli': cli_name, **last, **_failure(exc)}
             continue
-        stored[endpoint] = {**_merge(last, value), **({'real': last['real']} if 'real' in last else {})}
+        # On AGY's first zero-token reading with items, compare against any prior legacy real reading or the starting
+        # point so known blocks are not falsely marked new while real changes still produce a `previous` diff.
+        known = last
+        if endpoint == 'cli://agy' and not last.get('items') and value.get('items'):
+            known = last['real'] if (last.get('real') or {}).get('items') else starting_point()
+        merged = _merge(known, value)
+        if 'real' in last and (endpoint in REAL_ROUTES or not merged['items']):
+            merged['real'] = last['real']
+        stored[endpoint] = merged
         if endpoint in REAL_ROUTES and (last.get('real') or {}).get('cli_version') != value['cli_version']:
             stored[endpoint]['real'] = _read_real(endpoint, last.get('real'))
         if endpoint in PROVED:
@@ -260,17 +267,18 @@ def _applied(endpoint, reading, wanted):
 
 
 def _blocks(reading):
-    """The blocks shown for one CLI: the zero-token reading's, then those only a real call showed; for AGY, which
-    has no zero-token reading, the real reading's or, until one exists, the starting point's. Each says its source."""
+    """The blocks shown for one CLI: the zero-token reading's, then those only a real call showed; for AGY, the
+    starting point is shown only until a zero-token (or legacy real) reading exists. Each says its source."""
+    local = reading.get('items') or {}
     real = reading.get('real') or {}
-    if reading.get('cli') == 'AGY' and not real.get('items'):
+    if reading.get('cli') == 'AGY' and not local and not real.get('items'):
         real = starting_point()
-    seen = {False: 'Seen only in a real call: tare\'s reading without tokens does not show it.',
-            True: 'Read from AGY\'s own record of a real call.'}[reading.get('cli') == 'AGY']
+    model_note = f' (on {real["model"]})' if real.get('model') else ''
+    seen = {False: f'Seen only in a real call{model_note}: tare\'s reading without tokens does not show it.',
+            True: f'Read from AGY\'s own record of a real call{model_note}.'}[reading.get('cli') == 'AGY']
     if real.get('starting_point'):
-        seen = (f'From what AGY {real["cli_version"]} sent on {real["read_at"]}: tare has not read your AGY in a '
-                'real call yet.')
-    local, found = reading.get('items') or {}, (real.get('items') or {}).items()
+        seen = (f'From what AGY {real["cli_version"]} sent on {real["read_at"]}: tare has not read your AGY yet.')
+    found = (real.get('items') or {}).items()
     shown = {k: {**v, 'seen': ''} for k, v in local.items() if not v.get('absent')}
     shown.update({k: {**v, 'seen': seen} for k, v in found if not v.get('absent') and k not in shown})
     gone = {}
