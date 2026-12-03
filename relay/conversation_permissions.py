@@ -132,7 +132,7 @@ def answer(root, request_id, choice, *, project, directory, control_root, change
         request = pending(root)
         if not request or request['id'] != request_id or Path(request['project']) != Path(project).resolve():
             raise ValueError('This permission request changed or ended. Nothing was authorized.')
-        if choice == 'change' and 'artifact' not in request:
+        if choice == 'change' and 'artifact' not in request and request.get('kind') != 'workflow_run':
             raise ValueError('This request shows no plan to change. Nothing was authorized.')
         if request.get('kind') == 'audit' and choice not in ('once', 'deny'):
             raise ValueError('Apply the change or do not apply it. Nothing was authorized.')
@@ -140,6 +140,8 @@ def answer(root, request_id, choice, *, project, directory, control_root, change
             raise ValueError('Allow the undeclared file deletion or decline it. Nothing was authorized.')
         if request.get('kind') == 'checks' and choice not in ('once', 'deny'):
             raise ValueError('Save .tare/checks.json or do not save it. Nothing was changed.')
+        if request.get('kind') == 'workflow_run' and choice not in ('once', 'change', 'deny'):
+            raise ValueError('Run the workflow, revise the proposal, or decline it. Nothing was started.')
         stall = request.get('kind') == 'stall'
         if (stall and choice not in ('once', 'deny', 'outside', 'background')
                 or choice == 'outside' and not (stall and request['stall'].get('outside'))
@@ -721,3 +723,295 @@ def confirm_checks(root, state, *, project, proposal, from_role, summary, reason
         'manual_checks': sorted(parsed['manual']),
         'next': next_msg,
     }
+
+
+def _workflow_cli_hint(workflow_id: str, params: dict, *, approve_write: bool, max_parallel: int) -> str:
+    import shlex
+    parts = ['tare', 'workflow', 'run', '--name', workflow_id]
+    for key in sorted(params):
+        val = params[key]
+        raw = json.dumps(val) if isinstance(val, bool) else str(val)
+        parts += ['--param', f'{key}={raw}']
+    if max_parallel > 1:
+        parts += ['--max-parallel', str(max_parallel)]
+    if approve_write:
+        parts.append('--approve-write')
+    return ' '.join(shlex.quote(p) for p in parts)
+
+
+def _summarize_workflow_outcome(state: dict) -> dict:
+    """Build a bounded, operator-readable summary of a Workflow IR v2 execution result."""
+    plan = state.get('plan') or {}
+    nodes_state = state.get('nodes') or {}
+    nodes_out = []
+    pending_gates = []
+    artifacts = {}
+    for pnode in plan.get('nodes') or []:
+        nid = pnode['id']
+        ns = nodes_state.get(nid) or {}
+        entry = {
+            'id': nid,
+            'operator_ref': pnode['operator_ref'],
+            'resource_class': pnode['resource_class'],
+            'status': ns.get('status'),
+        }
+        if ns.get('reason'):
+            entry['reason'] = str(ns['reason'])[:240]
+        nodes_out.append(entry)
+        gate = ns.get('gate')
+        if isinstance(gate, dict) and gate.get('status') == 'WAITING_FOR_HUMAN':
+            pending_gates.append({
+                'node_id': nid,
+                'prompt': str(gate.get('prompt') or '')[:400],
+                'request_sha256': str(gate.get('request_sha256') or ''),
+                'choices': sorted((gate.get('choices') or {}).keys()),
+                'review_artifacts': [
+                    {'ref': item.get('ref'), 'path': item.get('path'), 'sha256': item.get('sha256')}
+                    for item in (gate.get('review_artifacts') or [])[:8]
+                ],
+            })
+        for aname, info in (ns.get('artifacts') or {}).items():
+            if isinstance(info, dict) and info.get('path'):
+                artifacts[f'{nid}.{aname}'] = {
+                    'path': info['path'],
+                    'rel_path': info.get('rel_path', ''),
+                    'scope': info.get('scope', ''),
+                    'sha256': info.get('sha256', ''),
+                }
+    frontier = state.get('frontier') or {}
+    status = str(state.get('status') or 'UNKNOWN')
+    if status == 'WAITING':
+        next_msg = (
+            'The workflow paused at a human gate (0 tokens while waiting). '
+            'The user can review artifacts and approve/select variants in /workflows or via `tare workflow approve`.'
+        )
+    elif status == 'BLOCKED':
+        next_msg = (
+            'The workflow blocked on an unapproved workspace write or missing precondition. '
+            'The user can inspect and resume it in /workflows (Resume + write) or via `tare workflow resume --approve-write`.'
+        )
+    elif status == 'NEEDS_RECONCILIATION':
+        next_msg = (
+            'A node entered UNKNOWN state. The user must inspect and reconcile it via `tare workflow reconcile` '
+            'or in /workflows before resuming.'
+        )
+    elif status == 'COMPLETED':
+        next_msg = 'The workflow completed. Report produced artifact paths and hashes honestly.'
+    else:
+        next_msg = f'The workflow ended with status {status}. Report the recorded node status and reason.'
+    return {
+        'status': status,
+        'started': True,
+        'run_id': state.get('run_id'),
+        'run_dir': state.get('run_dir'),
+        'workflow_id': state.get('workflow_id'),
+        'workflow_sha256': state.get('workflow_sha256'),
+        'reason': state.get('reason'),
+        'nodes': nodes_out,
+        'pending_gates': pending_gates,
+        'blocked': dict(frontier.get('blocked') or {}),
+        'artifacts': artifacts,
+        'next': next_msg,
+    }
+
+
+def confirm_workflow(root, state, *, project, workflow_id, reason, params=None,
+                     approve_write=False, max_parallel=1, effect_id, control, directory, task=None):
+    """Validate a discovered `.tare/workflows/*.json` run proposal, ask the user inline in the TUI
+    (revisable: Run / Revise proposal / Do not run), and execute only on explicit approval (`choice == 'once'`).
+    Headless (`directory is None`) always refuses fail-closed without creating or starting a run.
+    """
+    from graph_backlog.jsonutil import sha256_canonical
+    from . import workflow_engine as eng
+    from .workflow_ir_v2 import OP_COMMAND, OP_HUMAN, resolve_params
+
+    if not isinstance(workflow_id, str) or not workflow_id.strip() or len(workflow_id) > 128 or '/' in workflow_id or '\\' in workflow_id:
+        raise ValueError('Give a discovered workflow id from .tare/workflows/ (no path separators).')
+    workflow_id = workflow_id.strip()
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 1000:
+        raise ValueError('Give a short reason (1-1000 characters) explaining why this workflow should run.')
+    reason = reason.strip()
+    if type(approve_write) is not bool:
+        raise ValueError('approve_write must be a boolean.')
+    if type(max_parallel) is not int or not (1 <= max_parallel <= 4):
+        raise ValueError('max_parallel must be an integer between 1 and 4.')
+    if params is not None and not isinstance(params, dict):
+        raise ValueError('params must be an object mapping parameter names to typed values.')
+
+    ws = Path(project).resolve()
+    discovered = eng.discover_workflows(ws)
+    valid_entries = [entry for entry in discovered if entry.get('valid')]
+    matches = [entry for entry in valid_entries if entry['id'] == workflow_id]
+    if not matches:
+        available = [entry['id'] for entry in valid_entries]
+        if available:
+            raise ValueError(f'Unknown workflow {workflow_id!r}. Available under .tare/workflows/: ' + ', '.join(available) + '.')
+        raise ValueError(f'Unknown workflow {workflow_id!r}. No valid workflows found under .tare/workflows/.')
+    if len(matches) > 1:
+        paths = ', '.join(m['path'] for m in matches)
+        raise ValueError(f'Multiple workflow files share id {workflow_id!r}: {paths}. Disambiguate them before proposing.')
+
+    entry = matches[0]
+    wf_path = Path(entry['abs_path'])
+    compiled = eng.load_workflow_file(wf_path)
+    workflow_sha256 = sha256_canonical(compiled)
+    resolved_params = resolve_params(compiled, params or {}, from_cli=False)
+
+    node_rows = []
+    mutating_nodes = []
+    unsandboxed_command_nodes = []
+    has_human_gates = False
+    for node in compiled['nodes']:
+        is_mut = eng._node_requires_write(node)
+        if is_mut:
+            mutating_nodes.append(node['id'])
+        if node['operator_ref'] == OP_HUMAN:
+            has_human_gates = True
+        sandbox_flag = None
+        if node['operator_ref'] == OP_COMMAND:
+            sandbox_flag = bool((node.get('spec') or {}).get('sandbox', False))
+            if not sandbox_flag:
+                unsandboxed_command_nodes.append(node['id'])
+        row = {
+            'id': node['id'],
+            'operator_ref': node['operator_ref'],
+            'resource_class': node['resource_class'],
+            'mutating': is_mut,
+            'depends_on': list(node.get('depends_on') or []),
+            'outputs': sorted((node.get('outputs') or {}).keys()),
+        }
+        if sandbox_flag is not None:
+            row['sandbox'] = sandbox_flag
+        node_rows.append(row)
+
+    cli_command = _workflow_cli_hint(workflow_id, resolved_params,
+                                     approve_write=approve_write, max_parallel=max_parallel)
+    proposal_view = {
+        'workflow_id': workflow_id,
+        'title': str(compiled.get('title') or ''),
+        'path': entry['path'],
+        'workflow_sha256': workflow_sha256,
+        'reason': reason,
+        'params': resolved_params,
+        'approve_write': approve_write,
+        'max_parallel': max_parallel,
+        'has_mutating_nodes': bool(mutating_nodes),
+        'mutating_nodes': mutating_nodes,
+        'unsandboxed_command_nodes': unsandboxed_command_nodes,
+        'has_human_gates': has_human_gates,
+        'nodes': node_rows,
+        'cli_command': cli_command,
+    }
+    base = {
+        'workflow_id': workflow_id,
+        'path': entry['path'],
+        'workflow_sha256': workflow_sha256,
+        'params': resolved_params,
+        'approve_write': approve_write,
+        'max_parallel': max_parallel,
+        'cli_command': cli_command,
+    }
+    if directory is None:
+        return {
+            **base,
+            'status': 'CONSENT_REQUIRED',
+            'started': False,
+            'workflow_proposal': proposal_view,
+            'next': (
+                'No interactive TUI is connected, so the workflow was not started. '
+                'Present the workflow proposal, parameters, and CLI command to the user for explicit execution.'
+            ),
+        }
+
+    folder = regular(Path(root) / 'execution-permission')
+    folder.mkdir(exist_ok=True)
+    request = {
+        'schema': SCHEMA,
+        'kind': 'workflow_run',
+        'session': state['session_id'],
+        'effect': effect_id,
+        'task': (task or {}).get('id', ''),
+        'plan': workflow_sha256,
+        'project': str(ws),
+        'paths': [entry['path']],
+        'checks': {},
+        'tests': [],
+        'objective': f'Run workflow {workflow_id}: {reason}'[:2000],
+        'status': 'WAITING',
+        'workflow_proposal': proposal_view,
+    }
+    if len(json.dumps({**request, 'id': '0' * 64}, ensure_ascii=False, indent=2).encode('utf-8')) > 30000:
+        raise ValueError(
+            'Workflow proposal is too large to display completely for approval; '
+            'run it from /workflows or `tare workflow run` directly.'
+        )
+    value = wait_for_answer(folder, request, control)
+    if not value:
+        return {
+            **base,
+            'status': 'CANCELLED',
+            'started': False,
+            'reason': 'No decision was recorded before cancellation or timeout. The workflow was not started.',
+        }
+    if value['choice'] == 'change':
+        changes = str(value.get('changes') or '').strip()
+        return {
+            **base,
+            'status': 'CHANGE_REQUESTED',
+            'started': False,
+            'changes': changes,
+            'next': (
+                'The user asked to revise this workflow proposal before running it'
+                + (f': {changes}' if changes else '.')
+                + ' Adjust parameters/options or discuss with the user before proposing again.'
+            ),
+        }
+    if value['choice'] != 'once':
+        return {
+            **base,
+            'status': 'DENIED',
+            'started': False,
+            'reason': 'The user chose not to run this workflow. Do not propose it again in this turn.',
+        }
+    if control.should_stop():
+        return {
+            **base,
+            'status': 'CANCELLED',
+            'started': False,
+            'reason': 'Cancelled before starting the workflow.',
+        }
+
+    # TOCTOU guard: re-discover & re-hash the workflow file before creating a run.
+    rediscovered = [
+        e for e in eng.discover_workflows(ws)
+        if e.get('valid') and e['id'] == workflow_id and e['path'] == entry['path']
+    ]
+    if len(rediscovered) != 1:
+        return {
+            **base,
+            'status': 'DRIFTED',
+            'started': False,
+            'reason': 'The workflow file disappeared or became ambiguous after approval; nothing was started.',
+        }
+    reloaded = eng.load_workflow_file(Path(rediscovered[0]['abs_path']))
+    if sha256_canonical(reloaded) != workflow_sha256:
+        return {
+            **base,
+            'status': 'DRIFTED',
+            'started': False,
+            'reason': 'The workflow file changed on disk after it was proposed; nothing was started. Inspect and propose again.',
+        }
+
+    created = eng.create_run(
+        reloaded,
+        workspace_root=ws,
+        params=resolved_params,
+        allow_write=approve_write,
+        max_parallel=max_parallel,
+    )
+    final_state = eng.execute_run(
+        Path(created['run_dir']),
+        allow_write=approve_write,
+        max_parallel=max_parallel,
+    )
+    return _summarize_workflow_outcome(final_state)

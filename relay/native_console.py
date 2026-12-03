@@ -1037,6 +1037,7 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
         yield SystemCommand('Challenger mode', 'Configure automatic experiments and resource limits', self.action_challenger)
         yield SystemCommand('Storage and cleanup', 'Inspect disk usage and preview safe cleanup', self.action_storage)
         yield SystemCommand('Ship · pull requests & CI', 'Inspect tracked pull requests, triage receipts, and ship this branch', self.action_ship)
+        yield SystemCommand('Workflows · IR v2 pipelines & gates', 'Inspect project workflows, run progress, and approve human gates', self.action_workflows)
         yield SystemCommand('Planning and exploration', 'Choose delegated models and shared task limits', self.action_delegation)
         yield SystemCommand('Skills', 'Inspect project skills, capture inert bundles, and manage active skills', self.action_skills)
         yield SystemCommand('Available tools', 'Inspect effective conversation tools and project instructions', self.action_tools)

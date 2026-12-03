@@ -126,9 +126,13 @@ def _check_run_dir(run_dir: Path, workspace_root: Path) -> tuple[Path, Path]:
     return rd_res, ws_res
 
 
-def default_run_dir(workflow_id: str) -> Path:
+def workflow_runs_root() -> Path:
     from .native_installation import storage_root
-    return (storage_root() / 'workflow-runs' / f'{workflow_id}-{uuid4().hex[:12]}').resolve()
+    return (storage_root() / 'workflow-runs').resolve()
+
+
+def default_run_dir(workflow_id: str) -> Path:
+    return (workflow_runs_root() / f'{workflow_id}-{uuid4().hex[:12]}').resolve()
 
 
 def load_workflow_file(path: Path) -> dict[str, Any]:
@@ -193,6 +197,100 @@ def discover_workflows(workspace_root: Path) -> list[dict[str, Any]]:
                 'error': str(exc),
             })
     return entries
+
+
+def list_runs(workspace_root: Path | None = None, *, runs_root: Path | None = None,
+              limit: int = 40) -> list[dict[str, Any]]:
+    """Read-only listing of saved Workflow IR v2 runs under `<storage>/workflow-runs/`.
+
+    When `workspace_root` is provided, only runs bound to that canonical workspace
+    are returned. Corrupt, symlinked, or unreadable run directories are skipped.
+    """
+    cap = max(1, min(int(limit), 100))
+    base = Path(runs_root) if runs_root is not None else workflow_runs_root()
+    if base.is_symlink() or not base.is_dir():
+        return []
+    ws_norm: str | None = None
+    if workspace_root is not None:
+        ws_norm = os.path.normcase(str(Path(workspace_root).resolve()))
+    items: list[dict[str, Any]] = []
+    try:
+        children = list(base.iterdir())
+    except OSError:
+        return []
+    for child in children:
+        if child.is_symlink() or not child.is_dir():
+            continue
+        state_path = child / STATE_FILE
+        if state_path.is_symlink() or not state_path.is_file():
+            continue
+        try:
+            state = _read_state(child.resolve())
+        except (ValueError, OSError, json.JSONDecodeError):
+            continue
+        run_ws = state.get('workspace_root') or ''
+        if ws_norm is not None:
+            if not isinstance(run_ws, str) or not run_ws.strip():
+                continue
+            try:
+                if os.path.normcase(str(Path(run_ws).resolve())) != ws_norm:
+                    continue
+            except OSError:
+                continue
+        nodes = state.get('nodes') or {}
+        plan = state.get('plan') or {}
+        plan_nodes = plan.get('nodes') or []
+        waiting_gates: list[dict[str, Any]] = []
+        declined_gates: list[dict[str, Any]] = []
+        unknown_nodes: list[str] = []
+        succeeded = 0
+        for pnode in plan_nodes:
+            nid = pnode['id']
+            ns = nodes.get(nid) or {}
+            st = ns.get('status')
+            if st == 'SUCCEEDED':
+                succeeded += 1
+            elif st == 'UNKNOWN':
+                unknown_nodes.append(nid)
+            gate = ns.get('gate')
+            if isinstance(gate, dict):
+                gst = gate.get('status')
+                if gst == 'WAITING_FOR_HUMAN':
+                    waiting_gates.append({
+                        'node_id': nid,
+                        'prompt': str(gate.get('prompt') or ''),
+                        'request_sha256': str(gate.get('request_sha256') or ''),
+                        'choices': sorted((gate.get('choices') or {}).keys()),
+                    })
+                elif gst == 'HUMAN_DECLINED':
+                    declined_gates.append({
+                        'node_id': nid,
+                        'request_sha256': str(gate.get('request_sha256') or ''),
+                    })
+        frontier = state.get('frontier') or {}
+        blocked = dict(frontier.get('blocked') or {})
+        items.append({
+            'run_id': str(state.get('run_id') or ''),
+            'run_dir': str(child.resolve()),
+            'workflow_id': str(state.get('workflow_id') or ''),
+            'title': str(plan.get('title') or ''),
+            'workflow_sha256': str(state.get('workflow_sha256') or ''),
+            'workspace_root': run_ws,
+            'status': str(state.get('status') or 'UNKNOWN'),
+            'reason': state.get('reason'),
+            'allow_write': bool(state.get('allow_write')),
+            'max_parallel': int(state.get('max_parallel') or 1),
+            'created_at': str(state.get('created_at') or ''),
+            'updated_at': str(state.get('updated_at') or ''),
+            'node_count': len(plan_nodes),
+            'succeeded_count': succeeded,
+            'waiting_gates': waiting_gates,
+            'declined_gates': declined_gates,
+            'blocked_nodes': blocked,
+            'unknown_nodes': unknown_nodes,
+        })
+    items.sort(key=lambda r: (r['updated_at'], r['created_at'], r['run_id']), reverse=True)
+    return items[:cap]
 
 
 def _read_state(run_dir: Path) -> dict[str, Any]:

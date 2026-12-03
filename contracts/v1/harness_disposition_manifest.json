@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 461,
+  "total_modules": 462,
   "modules": [
     {
       "name": "acceptances.py",
@@ -2311,8 +2311,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns experience and flow selection; native text inference and execution owners are reused.",
-      "size_bytes": 21237,
-      "sha256": "e6cf08605001613867288580794ce60f143d4e584fb62d329d44d53eef436905"
+      "size_bytes": 21460,
+      "sha256": "0f6130a4d4cf71d0813b28ee1a9643b54c293f7e19d7b4447b08d1763050fd15"
     },
     {
       "name": "console_fleet.py",
@@ -2391,8 +2391,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS presents existing conversation checkpoints; execution and recovery remain with their owners.",
-      "size_bytes": 32067,
-      "sha256": "a8bbddb9e1fa40c07eb5f73b59a83c615aa670326e359f1840456bb0ee88bb25"
+      "size_bytes": 32193,
+      "sha256": "18aa5c6f09e2755e4c88cf8a9e0d582465999662a94f1b9cb7ce82859e50a770"
     },
     {
       "name": "console_output.py",
@@ -2417,8 +2417,8 @@
     {
       "name": "console_permissions.py",
       "path": "tare.tools.os/relay/console_permissions.py",
-      "size_bytes": 14292,
-      "sha256": "a8497c3087f21a3793f12a66b69ee0c213af9c40d15db1ccb74a24079999066b",
+      "size_bytes": 14710,
+      "sha256": "baa900fbb33686eba31338e0ab262d398d162a2f9a01e1e3d7028bf9f6fa1376",
       "summary": "Compose project permission defaults with new-session controls.",
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
@@ -2551,8 +2551,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator views and draft composition; Runtime retains execution authority.",
-      "size_bytes": 48699,
-      "sha256": "fd5520fc1063fb9f110d0ec6573ea9218cc475404c99b27f547b816a863e6cc6"
+      "size_bytes": 48848,
+      "sha256": "c58f7638d48f8d68d7a7db196b9e608684190345edbd473ad09a91a079b56942"
     },
     {
       "name": "context_recall.py",
@@ -2591,8 +2591,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 41751,
-      "sha256": "fba2866fcdab96f578222d317a687267611614534fcc7044ee1e6cdaf87f9de8"
+      "size_bytes": 54295,
+      "sha256": "52cd9f8195747ed9cfe85c166badc1e0def38c15868ed3f9510ae9c667f0d412"
     },
     {
       "name": "conversation_recheck.py",
@@ -2631,8 +2631,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 156182,
-      "sha256": "1db51b51406f505fab73ab306fdf520e4eb8b79d22bfd62254631ff69f597c8e"
+      "size_bytes": 163285,
+      "sha256": "4232b32ae0df5a7f88ef5376f9a2da118ad38107f59e93f8f64a76a57207033b"
     },
     {
       "name": "conversation_workspace.py",
@@ -2791,8 +2791,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 19181,
-      "sha256": "0c0363acd7a1347d85abbaa8bfa9687aa3f288b3fe8b608a8780156316b65692"
+      "size_bytes": 23441,
+      "sha256": "1d7a9c94f906167ab935d7e42a8ccc34d9d014be2ac56a1d8ca9a39486439f86"
     },
     {
       "name": "execution_preflight.py",
@@ -3201,8 +3201,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "Native flows/TUI composition qualified in the post-Aider roadmap; provider and tactical loop owners remain Kernel and Runtime.",
-      "size_bytes": 200971,
-      "sha256": "f5e889d7ff46d3e7b797b54af9baf248f08538201de5b5dc011d48af42021fb0"
+      "size_bytes": 201130,
+      "sha256": "80bf16a7deb43c9912451b39afc5f70857278f33abc0d429b339c311f6081f33"
     },
     {
       "name": "native_continuity.py",
@@ -4601,8 +4601,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 69008,
-      "sha256": "0e220ffe1171451917b7428dd144705ddc5798d235962c7f8faaf2a426046bc7"
+      "size_bytes": 73123,
+      "sha256": "337cf4da60b0772d404623ff1a00ebf881d1ecf0b84218c782896da3a773adf8"
     },
     {
       "name": "media_comfyui.py",
@@ -4613,6 +4613,16 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 32874,
       "sha256": "786f66e5b29b62175b5eff7233d15cc0434576fd3c6a42d0711821bfc9d0e95c"
+    },
+    {
+      "name": "console_workflows.py",
+      "path": "tare.tools.os/relay/console_workflows.py",
+      "summary": "/workflows TUI panel for discovering project workflows, inspecting runs, and approving human.gate/v1 checkpoints",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 35421,
+      "sha256": "531538d54e2567d4e2455546b43fa937ae8382d68aa630b46800125da8cfb0c9"
     }
   ]
 }
