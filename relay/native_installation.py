@@ -116,7 +116,7 @@ def main(argv=None):
         sys.modules['relay_mesh'] = relay_mesh
         root = Path(selected).resolve()
         graph_optional = remaining[:1] in (['models'], ['prove'], ['console'], ['agent'], ['sessions'], ['plan'], ['profiles'], ['mcp'], ['serve'], ['ci'], ['ship'], ['gpu'], ['quota'], ['fleet'], ['setup'],
-                                           ['parallel-explore'], ['research-flow'], ['findings'], ['workflow'])
+                                           ['parallel-explore'], ['research-flow'], ['findings'], ['workflow'], ['memory'])
         if not (root/'work-graph.json').is_file() and not graph_optional:
             raise ValueError('native_os_control_root_missing')
         relay_mesh.rebind_root(root)

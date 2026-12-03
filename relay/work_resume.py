@@ -24,8 +24,10 @@ def resume_settlement(work_id, receipt, stage, cancellation, *, repository_root=
         raise ValueError('WORK_RESUME_GRAPH_CHANGED')
     state = json.loads((train/'STATE.json').read_bytes())
     train_id = work_run.train_id_for(work_id, graph_path=graph_path)
-    if (origin.get('schema') not in {'tare.tools/work-run-origin/1', 'tare.tools/work-run-origin/2'}
-            or (origin.get('schema') == 'tare.tools/work-run-origin/2') != ('shared_context' in origin)
+    if (origin.get('schema') not in {'tare.tools/work-run-origin/1', 'tare.tools/work-run-origin/2', 'tare.tools/work-run-origin/3'}
+            or (origin.get('schema') == 'tare.tools/work-run-origin/1' and ('shared_context' in origin or 'advisory_notes' in origin))
+            or (origin.get('schema') == 'tare.tools/work-run-origin/2' and ('shared_context' not in origin or 'advisory_notes' in origin))
+            or (origin.get('schema') == 'tare.tools/work-run-origin/3' and 'advisory_notes' not in origin)
             or origin['work_id'] != work_id
             or descriptor.work_id != work_id or descriptor.train_id != train_id
             or state['train_id'] != train_id or state.get('task_ids') != [work_id]
@@ -37,6 +39,9 @@ def resume_settlement(work_id, receipt, stage, cancellation, *, repository_root=
     if 'shared_context' in origin:
         from .work_context_reuse import snapshot
         receipt['shared_context'] = snapshot(origin['shared_context'])
+    if 'advisory_notes' in origin:
+        from .advisory_memory import snapshot_advisory_notes
+        receipt['advisory_notes'] = snapshot_advisory_notes(origin['advisory_notes'])
     if repository_root is not None and Path(repository_root).resolve() != root:
         raise ValueError('WORK_RESUME_REPOSITORY_CHANGED')
     if 'workflow_sha256' in origin:
@@ -281,6 +286,7 @@ def _prepared_candidate(train, descriptor, origin, receipt, stage, cancellation,
         audit = plan_audit(origin['native_deployment'], train, descriptor.execution_repository,
             Path(origin['repository_root']), plan_custody, limits=limits['plan'],
             **({'shared_context': origin['shared_context']} if 'shared_context' in origin else {}),
+            **({'advisory_notes': origin['advisory_notes']} if 'advisory_notes' in origin else {}),
             max_compactions=limits['max_compactions_per_stage'], cancellation=cancellation,
             resume=(plan_custody/'native-agent.json').exists(),
             **work_control.ports(train, origin, plan_custody))

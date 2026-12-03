@@ -128,7 +128,7 @@ def validate_source(source, project):
         raise ValueError('The activity belongs to another Work.')
     from .work_run import train_dir_for
     origin = read_json(train_dir_for(work_id, graph_path=source.get('graph_path') or None)/'WORK_RUN.json')
-    if (origin.get('schema') != 'tare.tools/work-run-origin/1' or origin['work_id'] != work_id
+    if (origin.get('schema') not in {'tare.tools/work-run-origin/1', 'tare.tools/work-run-origin/2', 'tare.tools/work-run-origin/3'} or origin['work_id'] != work_id
             or Path(origin['repository_root']).resolve() != project):
         raise ValueError('The Work belongs to another project.')
     implementation = Path(origin['implementation_custody']).resolve()

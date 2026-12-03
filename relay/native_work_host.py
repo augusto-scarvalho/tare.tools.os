@@ -71,7 +71,7 @@ def resolve_plan_auditor(deployment):
 
 def plan_audit(deployment, train_dir, repository, repository_root, custody, *,
                limits=None, unlimited=False, max_compactions=native_limits.UNSET, cancellation=None, resume=False, recover_plan_source=True,
-               pause_requested=None, receive_message=None, shared_context=None):
+               pause_requested=None, receive_message=None, shared_context=None, advisory_notes=None):
     from compute_plane.native_journal import save_json
     from .native_agent import read_json, run_session
     from .blocker_rubric import BLOCKER_RUBRIC
@@ -114,6 +114,8 @@ def plan_audit(deployment, train_dir, repository, repository_root, custody, *,
         'repositories': roots, 'writable': {}, 'typed_output': True}
     if shared_context is not None:
         config['shared_context'] = shared_context
+    if advisory_notes is not None:
+        config['advisory_notes'] = advisory_notes
     # The audit reads the audited repository's rules, never those of the OS that runs it (the OS's AGENTS.md
     # reached every plan audit). A session started before keeps its configuration on resume.
     if not resume or 'instruction_repositories' in read_json(Path(custody)/'native-agent.json', 1024*1024)['config']:
@@ -167,7 +169,7 @@ def create_runner(deployment, work_id, custody, *, budget=None, timeout=native_l
                   limits=None, unlimited=False, max_compactions=native_limits.UNSET, resume=False,
                   verification_timeout=native_limits.UNSET, graph_path=None,
                   command_protection=None, command_protection_deployment=None,
-                  pause_requested=None, receive_message=None, shared_context=None):
+                  pause_requested=None, receive_message=None, shared_context=None, advisory_notes=None):
     from compute_plane.native_journal import NativeObservationJournal, NativeJournal, custody_lock, save_json
     from compute_plane.native_models import NativeHttpClient
     from tare_tools_agent_runtime import CancellationToken, ContextPolicy, ExecutionControl, ModelFailure, NativeBudget
@@ -191,21 +193,34 @@ def create_runner(deployment, work_id, custody, *, budget=None, timeout=native_l
     if saved:
         if shared_context is not None and shared_context != saved.get('shared_context'):
             raise ValueError('NATIVE_WORK_SHARED_CONTEXT_CHANGED')
+        if advisory_notes is not None and advisory_notes != saved.get('advisory_notes'):
+            raise ValueError('NATIVE_WORK_ADVISORY_NOTES_CHANGED')
         shared_context = saved.get('shared_context')
-    elif shared_context is not None:
-        from .work_context_reuse import snapshot, deployment_for_context
-        shared_context = snapshot(shared_context)
-        deployment = deployment_for_context(deployment, shared_context, 'implementer')
+        advisory_notes = saved.get('advisory_notes')
+    else:
+        if shared_context is not None:
+            from .work_context_reuse import snapshot, deployment_for_context
+            shared_context = snapshot(shared_context)
+            deployment = deployment_for_context(deployment, shared_context, 'implementer')
+        if advisory_notes is not None:
+            from .advisory_memory import snapshot_advisory_notes, deployment_for_advisory_notes
+            advisory_notes = snapshot_advisory_notes(advisory_notes)
+            deployment = deployment_for_advisory_notes(deployment, advisory_notes, 'implementer')
     if saved:
-        if saved.get('schema') not in {'tare.tools/native-work-host/1', 'tare.tools/native-work-host/2'} or saved['work_id'] != work_id:
+        if saved.get('schema') not in {'tare.tools/native-work-host/1', 'tare.tools/native-work-host/2', 'tare.tools/native-work-host/3'} or saved['work_id'] != work_id:
             raise ValueError('NATIVE_WORK_RECOVERY_IDENTITY_CHANGED')
-        if saved['schema'] == 'tare.tools/native-work-host/2' and shared_context is None:
-            raise ValueError('NATIVE_WORK_SHARED_CONTEXT_MISSING')
-        if saved['schema'] == 'tare.tools/native-work-host/1' and shared_context is not None:
-            raise ValueError('NATIVE_WORK_SHARED_CONTEXT_CHANGED')
+        if saved['schema'] == 'tare.tools/native-work-host/2' and (shared_context is None or advisory_notes is not None):
+            raise ValueError('NATIVE_WORK_SHARED_CONTEXT_MISSING' if shared_context is None else 'NATIVE_WORK_ADVISORY_NOTES_CHANGED')
+        if saved['schema'] == 'tare.tools/native-work-host/1' and (shared_context is not None or advisory_notes is not None):
+            raise ValueError('NATIVE_WORK_SHARED_CONTEXT_CHANGED' if shared_context is not None else 'NATIVE_WORK_ADVISORY_NOTES_CHANGED')
+        if saved['schema'] == 'tare.tools/native-work-host/3' and advisory_notes is None:
+            raise ValueError('NATIVE_WORK_ADVISORY_NOTES_MISSING')
         if shared_context is not None:
             from .work_context_reuse import snapshot
             shared_context = snapshot(shared_context)
+        if advisory_notes is not None:
+            from .advisory_memory import snapshot_advisory_notes
+            advisory_notes = snapshot_advisory_notes(advisory_notes)
         if saved.get('command_protection') is not None:
             from .command_protection import saved as saved_policy, prepare, digest
             policy = saved_policy(saved['command_protection'])
@@ -260,7 +275,10 @@ def create_runner(deployment, work_id, custody, *, budget=None, timeout=native_l
                 raise ValueError('NATIVE_WORK_BINDING_UNAVAILABLE')
             try:
                 native_work_credentials.write(binding.binding_id, {'token': binding.token})
-                saved = {'schema': 'tare.tools/native-work-host/2' if shared_context is not None else 'tare.tools/native-work-host/1', 'work_id': work_id,
+                host_schema = ('tare.tools/native-work-host/3' if advisory_notes is not None
+                               else 'tare.tools/native-work-host/2' if shared_context is not None
+                               else 'tare.tools/native-work-host/1')
+                saved = {'schema': host_schema, 'work_id': work_id,
                     'session_id': uuid4().hex, 'deployment': deployment, 'limits': resolved,
                     'compactions': compactions, 'binding': binding_identity(binding),
                     'model_context_policy': model_context_policy(deployment),
@@ -277,6 +295,8 @@ def create_runner(deployment, work_id, custody, *, budget=None, timeout=native_l
                             'deployment': command_protection_deployment}))
                 if shared_context is not None:
                     saved['shared_context'] = shared_context
+                if advisory_notes is not None:
+                    saved['advisory_notes'] = advisory_notes
                 from .execution_scope import current
                 from .native_routes import executed_attempt, selected_decision
                 saved['executed_decision'] = selected_decision(deployment, pinned=bool(current().pin('implementer')))
@@ -319,6 +339,8 @@ def create_runner(deployment, work_id, custody, *, budget=None, timeout=native_l
         settings['pause_requested'] = pause_requested
     if shared_context is not None:
         settings['shared_context'] = shared_context
+    if advisory_notes is not None:
+        settings['advisory_notes'] = advisory_notes
     if receive_message is not None:
         settings['receive_message'] = receive_message
     from .challenger import local

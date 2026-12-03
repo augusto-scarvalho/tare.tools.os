@@ -51,6 +51,7 @@ def run_native_attempt(*, resume=False, rebind=False, authority_gate=None, on_pr
             'context_policy': asdict(settings['context_policy']), 'budget': asdict(settings['budget']),
             'source_refs': settings.get('source_refs', ()),
             **({'shared_context': settings['shared_context']} if settings.get('shared_context') is not None else {}),
+            **({'advisory_notes': settings['advisory_notes']} if settings.get('advisory_notes') is not None else {}),
             'read_only_repositories': {k: str(Path(v).resolve()) for k,v in (settings.get('read_only_repositories') or {}).items()},
             'index_state_dirs': {k: str(Path(v).resolve()) for k,v in (settings.get('index_state_dirs') or {}).items()},
             'specgraph_edit_context': settings.get('specgraph_edit_context', True),

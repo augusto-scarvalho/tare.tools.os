@@ -55,6 +55,7 @@ def resume_execution(train, descriptor, origin, receipt, stage, cancellation, *,
         plan_custody = Path(origin['plan_custody'])
         audit = plan_audit(origin['native_deployment'], train, descriptor.execution_repository, root, plan_custody,
             **({'shared_context': origin['shared_context']} if 'shared_context' in origin else {}),
+            **({'advisory_notes': origin['advisory_notes']} if 'advisory_notes' in origin else {}),
             limits=limits['plan'], max_compactions=limits['max_compactions_per_stage'], cancellation=cancellation,
             resume=(plan_custody/'native-agent.json').exists(),
             **work_control.ports(train, origin, plan_custody))
@@ -100,6 +101,7 @@ def resume_execution(train, descriptor, origin, receipt, stage, cancellation, *,
                      if chosen and chosen == origin['native_deployment'].get('id') else None):
         runner = create_runner(None if resuming else origin['native_deployment'], descriptor.work_id, custody,
             **({'shared_context': origin['shared_context']} if 'shared_context' in origin else {}),
+            **({'advisory_notes': origin['advisory_notes']} if 'advisory_notes' in origin else {}),
             resume=resuming, limits=limits['implementation'], max_compactions=limits['max_compactions_per_stage'],
             cancellation=cancellation, verification_timeout=limits['candidate_verification_seconds'], graph_path=relay_mesh.RELAY_ROOT / descriptor.work_graph, **protection_options,
             **work_control.ports(train, origin, custody))
