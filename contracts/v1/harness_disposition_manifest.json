@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 456,
+  "total_modules": 457,
   "modules": [
     {
       "name": "acceptances.py",
@@ -3033,6 +3033,16 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns settlement policy while Runtime and Kernel remain evidence producers."
+    },
+    {
+      "name": "local_decision_qualify.py",
+      "path": "tare.tools.os/relay/local_decision_qualify.py",
+      "summary": "Read-only SKL-08 / DEC-11 / AQA-11 qualification harness for local resident decision bindings under real GPU load, energy, calibration, and fallback safety.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded decision-binding qualification, honest GPU resource/energy accounting, and opt-in admissibility reduction without modifying routing defaults.",
+      "size_bytes": 73823,
+      "sha256": "fc15a2e07b0e57a7a306538bf07784096990f4af5774e32f69e286ce2fdd03a1"
     },
     {
       "name": "managed_skills.py",

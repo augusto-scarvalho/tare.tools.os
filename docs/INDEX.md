@@ -159,6 +159,9 @@ documents are the reference.
 - [AQA-09: external-oracle guidance and skill evaluation](guides/AQA09_GUIDANCE_EVAL.md): opt-in single-technique
   guidance catalog (`acceptance-stop-rule-v1`), negative-lineage gate, whole-tree accounting, and `KEEP`/`ADAPT`/`RETIRE`
   decision reducer (`relay/guidance_eval.py`).
+- [SKL-08 / DEC-11 / AQA-11: local decision-binding qualification](guides/SKL08_LOCAL_DECISION_QUALIFICATION.md):
+  read-only qualification harness for local resident decision bindings (LitJEV on 3090 vs hosted incumbent) with
+  cold/warm separation, Brier/ECE calibration, GPU energy/VRAM accounting, and safe contention fallback (`relay/local_decision_qualify.py`).
 - [FLOW-23 conditional backend decision](guides/FLOW23_BACKEND_DECISION.md): native state preserved; no
   external durable backend adopted.
   - [FLOW-23 native review observation, 2026-10-22](guides/FLOW23_NATIVE_REVIEW_2026-10-22.md)
