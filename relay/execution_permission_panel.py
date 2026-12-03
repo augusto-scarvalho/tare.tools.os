@@ -35,6 +35,7 @@ class ExecutionPermissionPanel(SupportPanel):
         command=value.get('kind')=='command'
         audit=value.get('kind')=='audit'  # local-only: apply a change whose audit was not independent?
         checks_proposal=value.get('checks_proposal') if value.get('kind')=='checks' else None
+        workflow_proposal=value.get('workflow_proposal') if value.get('kind')=='workflow_run' else None
         deletions=value.get('deletions') if value.get('kind')=='deletions' else None
         sandbox=value.get('kind')=='sandbox'  # a check the sandbox blocked: run it outside?
         gui_check=value.get('gui_check') if value.get('kind')=='gui_check' else None  # declared mode="gui" check
@@ -48,6 +49,8 @@ class ExecutionPermissionPanel(SupportPanel):
                          'Run this command?' if command else 'Apply this change?' if audit else
                          ('Update .tare/checks.json?' if checks_proposal.get('existed') else 'Create .tare/checks.json?')
                          if checks_proposal is not None else
+                         ('Run workflow ' + str(workflow_proposal.get('workflow_id') or '') + '?')
+                         if workflow_proposal is not None else
                          ('Delete undeclared file?' if len((deletions.get('paths') or ())) == 1 else 'Delete undeclared files?')
                          if deletions is not None else
                          'Run this GUI check on your desktop?' if gui_check is not None else
@@ -147,6 +150,64 @@ class ExecutionPermissionPanel(SupportPanel):
                         + '\n\nExact changes:\n' + str(checks_proposal.get('diff') or '')
                         + '\n\n' + effect_note + 'Choosing Do not save leaves the project unchanged.',
                         markup=False)
+                elif workflow_proposal is not None:
+                    wp = workflow_proposal
+                    params = wp.get('params') or {}
+                    params_lines = (
+                        '\n'.join(f'  {k} = {v!r}' for k, v in sorted(params.items()))
+                        if params else '  (none)'
+                    )
+                    nodes = wp.get('nodes') or []
+                    node_lines = []
+                    for idx, node in enumerate(nodes, 1):
+                        mut_tag = ' [WRITE]' if node.get('mutating') else ''
+                        sbx_tag = (
+                            ' [SANDBOXED]' if node.get('sandbox') is True
+                            else ' [UNSANDBOXED]' if node.get('sandbox') is False
+                            else ''
+                        )
+                        deps = ', '.join(node.get('depends_on') or []) or 'none'
+                        node_lines.append(
+                            f"  {idx}. {node.get('id')} [{node.get('operator_ref')}] "
+                            f"resource={node.get('resource_class')}{mut_tag}{sbx_tag} depends_on=[{deps}]"
+                        )
+                    mut_nodes = wp.get('mutating_nodes') or []
+                    unsandboxed_cmds = wp.get('unsandboxed_command_nodes') or []
+                    notes = []
+                    if wp.get('approve_write'):
+                        notes.append(
+                            'WARNING — workspace writes ENABLED (--approve-write)'
+                            + (f" for mutating node(s): {', '.join(mut_nodes)}." if mut_nodes else '.')
+                        )
+                    elif mut_nodes:
+                        notes.append(
+                            'Declared mutating node(s) ('
+                            + ', '.join(mut_nodes)
+                            + ') will block until you approve writes in /workflows or CLI.'
+                        )
+                    if unsandboxed_cmds:
+                        notes.append(
+                            'WARNING — unsandboxed command node(s) ('
+                            + ', '.join(unsandboxed_cmds)
+                            + ') run directly under your local account (sandbox=false; '
+                            'write confinement is NOT OS-enforced even when approve_write=false).'
+                        )
+                    if not notes:
+                        notes.append('No workspace writes declared and no unsandboxed local commands.')
+                    write_note = '\n'.join(notes)
+                    yield Static(
+                        'Project: ' + value['project']
+                        + '\nWorkflow: ' + str(wp.get('workflow_id') or '')
+                        + (f" — {wp['title']}" if wp.get('title') else '')
+                        + '\nFile: ' + str(wp.get('path') or '')
+                        + f" (sha256:{str(wp.get('workflow_sha256') or '')[:12]})"
+                        + f"\nMax parallel: {wp.get('max_parallel', 1)}"
+                        + ('\n\nReason:\n' + str(wp['reason']) if wp.get('reason') else '')
+                        + '\n\nParameters:\n' + params_lines
+                        + '\n\nNodes (' + str(len(nodes)) + '):\n' + ('\n'.join(node_lines) or '  (none)')
+                        + '\n\n' + write_note
+                        + '\nChoosing Revise proposal or Do not run starts nothing.',
+                        markup=False)
                 elif deletions is not None:
                     del_paths = deletions.get('paths') or value.get('paths') or []
                     yield Static(
@@ -167,18 +228,26 @@ class ExecutionPermissionPanel(SupportPanel):
                 checks = '\n'.join('Validate Backlog Graph format' if n == BACKLOG_CHECK else n+': '+repr(argv)
                                    for n, argv in value.get('checks',{}).items())
                 from .execution_scope import current
-                if not command and not audit and checks_proposal is None and deletions is None and not sandbox and gui_check is None and stall is None and baseline is None:yield Static('Checks: '+(checks or 'host diff check; any tests named in the plan')+
+                if not command and not audit and checks_proposal is None and workflow_proposal is None and deletions is None and not sandbox and gui_check is None and stall is None and baseline is None:yield Static('Checks: '+(checks or 'host diff check; any tests named in the plan')+
                     ('\nTest targets: '+', '.join(value['tests']) if value.get('tests') else '')+
                     ('\nThe candidate is checked and audited before applying; an audit by the same model family is '
                      'not independent, so tare asks you before applying it.' if current().only == 'local' else
                      '\nThe candidate is checked and independently audited before applying.'), markup=False)
-            if plan is not None:
-                yield Input(placeholder='What should change? (optional, sent with Change the plan)',
-                            max_length=480, id='permission-changes')
+            if plan is not None or workflow_proposal is not None:
+                yield Input(
+                    placeholder=('What should change? (optional, sent with Revise proposal)'
+                                 if workflow_proposal is not None
+                                 else 'What should change? (optional, sent with Change the plan)'),
+                    max_length=480, id='permission-changes')
             with Horizontal(classes='permission-buttons'):
                 if checks_proposal is not None:
                     yield Button('Save .tare/checks.json', id='permission-once')
                     yield Button('Do not save', id='permission-deny')
+                    return
+                if workflow_proposal is not None:
+                    yield Button('Run workflow', id='permission-once')
+                    yield Button('Revise proposal', id='permission-change')
+                    yield Button('Do not run', id='permission-deny')
                     return
                 if deletions is not None:
                     yield Button('Allow deletion', id='permission-once')
@@ -230,7 +299,7 @@ class ExecutionPermissionPanel(SupportPanel):
         # nothing) start on the safe answer; a process with no activity starts on keeping it running, and failing
         # tests the plan itself names start on Continue (a bug fix: the change is meant to make them pass).
         unaccepted=self.request.get('kind')=='audit' and self.request['audit']['verdict']!='ACCEPT'
-        safe=unaccepted or self.request.get('kind') in {'sandbox', 'gui_check', 'checks', 'deletions'} or (
+        safe=unaccepted or self.request.get('kind') in {'sandbox', 'gui_check', 'checks', 'workflow_run', 'deletions'} or (
             self.request.get('kind')=='baseline' and not self.request['baseline'].get('named'))
         self.query_one('#permission-deny' if safe else '#permission-once', Button).focus()
 
