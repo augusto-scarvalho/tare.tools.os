@@ -81,7 +81,7 @@ def configuration(value):
     if (value.get('schema') != 'tare.tools/native-agent-config/1' or set(value) - {
             'schema', 'role', 'repositories', 'writable', 'verifiers', 'index_states',
             'context_policy', 'specgraph_edit_context', 'typed_output', 'input_artifacts', 'capabilities', 'terminal', 'project_graph',
-            'folder_access', 'instruction_repositories', 'command_protection', 'command_context', 'command_runtimes', 'project_admission', 'shared_context', 'delegated_verifiers',
+            'folder_access', 'instruction_repositories', 'command_protection', 'command_context', 'command_runtimes', 'project_admission', 'shared_context', 'advisory_notes', 'delegated_verifiers',
             'same_family_audit', 'managed_skills', 'auto_skills', 'guidance_technique', 'agent_signals', 'image_inspection', 'file_confinement'}):
         raise ValueError('explicit_native_agent_configuration_required')
     if 'file_confinement' in value:
@@ -204,6 +204,9 @@ def configuration(value):
     if value.get('shared_context') is not None:
         from .work_context_reuse import snapshot
         value['shared_context'] = snapshot(value['shared_context'])
+    if value.get('advisory_notes') is not None:
+        from .advisory_memory import snapshot_advisory_notes
+        value['advisory_notes'] = snapshot_advisory_notes(value['advisory_notes'])
     if not isinstance(inputs, list) or len(inputs) > 4 or len(encode({'inputs':inputs}).encode()) > 32768:
         raise ValueError('native_agent_input_artifacts_over_budget')
     if not isinstance(context, dict) or set(context) - {'margin', 'trigger', 'target', 'keep_recent_turns', 'max_compactions', 'allow_estimated_counts'}:
@@ -430,6 +433,9 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
             if deployment is not None and state['config'].get('shared_context'):
                 from .work_context_reuse import deployment_for_context
                 deployment = deployment_for_context(deployment, state['config']['shared_context'], state['config']['role'])
+            if deployment is not None and state['config'].get('advisory_notes'):
+                from .advisory_memory import deployment_for_advisory_notes
+                deployment = deployment_for_advisory_notes(deployment, state['config']['advisory_notes'], state['config']['role'])
             if state.get('continued_to'):
                 raise ValueError('Continue in the saved successor: '+state['continued_to'])
             from .native_continuity import ensure_link
@@ -466,6 +472,9 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
             if config.get('shared_context'):
                 from .work_context_reuse import deployment_for_context
                 deployment = deployment_for_context(deployment, config['shared_context'], config['role'])
+            if config.get('advisory_notes'):
+                from .advisory_memory import deployment_for_advisory_notes
+                deployment = deployment_for_advisory_notes(deployment, config['advisory_notes'], config['role'])
             if config.get('command_protection') is not None:
                 from .command_protection import prepare
                 config = {**config, 'command_protection': prepare(config['command_protection'], deployment)}
@@ -1235,8 +1244,13 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
             # reusable advisory prefix before the task-specific instruction so
             # fresh related sessions can actually share a provider prefix.
             session_instruction = instruction
+            prefix_parts = []
             if config.get('shared_context', {}).get('reports'):
-                session_instruction = config['shared_context']['prefix'] + '\n\nCurrent task:\n' + instruction
+                prefix_parts.append(config['shared_context']['prefix'])
+            if config.get('advisory_notes', {}).get('notes'):
+                prefix_parts.append(config['advisory_notes']['prefix'])
+            if prefix_parts:
+                session_instruction = '\n\n'.join(prefix_parts) + '\n\nCurrent task:\n' + instruction
             session = NativeSession(session_id=session_id, instruction=session_instruction, capabilities=tools.names,
                 model=model, tools=tools, journal=wrap(journal, session_id, config['role']), budget=selected_budget,
                 context=NativeContext(policy, counter=model.count, summarizer=model,
@@ -1703,6 +1717,11 @@ def main(argv=None):
     parser.add_argument('--input-artifact', action='append', type=Path, default=[], help='Read a native handoff as unverified context')
     parser.add_argument('--findings', type=Path, help='Reviewed project-exploration findings for this new session')
     parser.add_argument('--findings-sha256', help='Reviewed findings manifest identity')
+    advisory_grp = parser.add_mutually_exclusive_group()
+    advisory_grp.add_argument('--advisory-notes', dest='advisory_notes', action='store_true', default=None,
+                              help='Project eligible project_gotcha advisory notes for this new session')
+    advisory_grp.add_argument('--no-advisory-notes', dest='advisory_notes', action='store_false',
+                              help='Disable project_gotcha advisory note projection for this new session')
     instruction = parser.add_mutually_exclusive_group()
     instruction.add_argument('--instruction')
     instruction.add_argument('--instruction-file', type=Path)
@@ -1974,6 +1993,17 @@ def main(argv=None):
                 raise ValueError('Findings require a new session in one project.')
             from .work_context_reuse import prepare
             config['shared_context'] = prepare(args.findings, args.findings_sha256, next(iter(config['repositories'].values())))
+        if not args.resume and not continuation_request and config and len(config.get('repositories') or {}) == 1:
+            if args.advisory_notes is True:
+                from .advisory_memory import project_advisory_notes
+                config['advisory_notes'] = project_advisory_notes(next(iter(config['repositories'].values())))
+            elif args.advisory_notes is None:
+                from .advisory_memory import is_enabled as advisory_notes_enabled, project_advisory_notes
+                repo_root = next(iter(config['repositories'].values()))
+                if advisory_notes_enabled(repo_root):
+                    config['advisory_notes'] = project_advisory_notes(repo_root)
+        elif args.advisory_notes is not None and (args.resume or continuation_request):
+            raise ValueError('Advisory notes configuration is persisted; start a new session to change it.')
         if args.input_artifact:
                 from .native_artifacts import read_input
                 config['input_artifacts'] = [read_input(path) for path in args.input_artifact]

@@ -368,11 +368,13 @@ def _run_work(work_id, *, deployment="local-qwen", repository_root=None, workspa
               max_compactions=native_limits.UNSET, cancellation=None, resume=False, retry_plan=False,
               wait_before_implement='', expected_work_sha256=None, audit_deployments=None, retry_audit=False, run_id=None, graph_path=None,
               prepared_implementation=None, preparation_source=None, command_protection=None,
-              findings=None, findings_sha256=None, reattest=False):
+              findings=None, findings_sha256=None, advisory_notes=None, reattest=False):
     if bool(findings) != bool(findings_sha256):
         raise ValueError('Provide reviewed findings and their SHA-256 together.')
     if resume and findings is not None:
         raise ValueError('WORK_RESUME_REUSES_ORIGINAL_FINDINGS')
+    if resume and advisory_notes is not None:
+        raise ValueError('WORK_RESUME_REUSES_ORIGINAL_ADVISORY_NOTES')
     if command_protection is not None:
         if resume:
             raise ValueError('WORK_RESUME_REUSES_ORIGINAL_EXECUTION_OPTIONS')
@@ -547,6 +549,27 @@ def _run_work(work_id, *, deployment="local-qwen", repository_root=None, workspa
             shared_context = prepare(findings, findings_sha256, root)
             host_options['shared_context'] = shared_context
             receipt['shared_context'] = shared_context
+        resolved_advisory_notes = None
+        if advisory_notes is not False:
+            if isinstance(advisory_notes, dict):
+                if not use_native_default:
+                    raise ValueError('Advisory notes require managed native Work execution.')
+                from .advisory_memory import snapshot_advisory_notes
+                resolved_advisory_notes = snapshot_advisory_notes(advisory_notes)
+            elif advisory_notes is True:
+                if not use_native_default:
+                    raise ValueError('Advisory notes require managed native Work execution.')
+                from .advisory_memory import project_advisory_notes
+                tracked_targets = sorted(node["repository_scopes"][0].get("target_paths") or node.get("target_paths") or [])
+                resolved_advisory_notes = project_advisory_notes(root, target_paths=tracked_targets or None)
+            elif advisory_notes is None and use_native_default:
+                from .advisory_memory import is_enabled as advisory_notes_enabled, project_advisory_notes
+                if advisory_notes_enabled(root):
+                    tracked_targets = sorted(node["repository_scopes"][0].get("target_paths") or node.get("target_paths") or [])
+                    resolved_advisory_notes = project_advisory_notes(root, target_paths=tracked_targets or None)
+            if resolved_advisory_notes is not None:
+                host_options['advisory_notes'] = resolved_advisory_notes
+                receipt['advisory_notes'] = resolved_advisory_notes
         if prepared is not None and Path(prepared['repository_root']).resolve() != root.resolve():
             raise ValueError('PREPARED_REPOSITORY_CHANGED')
         if not (root / ".git").exists():
@@ -604,8 +627,11 @@ def _run_work(work_id, *, deployment="local-qwen", repository_root=None, workspa
         if use_native_default:
             receipt.update(_review_metadata(node, native_deployment))
             from .execution_scope import chosen
+            origin_schema = ('tare.tools/work-run-origin/3' if resolved_advisory_notes is not None
+                             else 'tare.tools/work-run-origin/2' if shared_context is not None
+                             else 'tare.tools/work-run-origin/1')
             save_json(train_dir/'WORK_RUN.json', {
-                'schema': 'tare.tools/work-run-origin/2' if shared_context is not None else 'tare.tools/work-run-origin/1',
+                'schema': origin_schema,
                 'graph_path': selected_graph, 'work_id': work_id, 'run_id': run_id,
                 'descriptor_sha256': digest, 'repository_root': str(root.resolve()),
                 'implementation_custody': prepared['session'] if prepared is not None else str((custody/'implement').resolve()),
@@ -617,6 +643,7 @@ def _run_work(work_id, *, deployment="local-qwen", repository_root=None, workspa
                 'preparation_sessions': receipt.get('preparation_sessions', []),
                 'workflow_sha256': receipt['workflow_sha256'],
                 **({'shared_context': shared_context} if shared_context is not None else {}),
+                **({'advisory_notes': resolved_advisory_notes} if resolved_advisory_notes is not None else {}),
                 # The user named this implementer: a resume in a later process marks it again (routing profile).
                 **({'implementer_chosen': native_deployment['id']} if chosen('implementer', native_deployment) else {}),
                 **protection_origin,

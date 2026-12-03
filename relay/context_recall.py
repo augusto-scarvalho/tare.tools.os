@@ -163,6 +163,33 @@ def _explain_shared_context(shared_context: dict | None) -> dict | None:
     }
 
 
+def _explain_advisory_notes(advisory_notes: dict | None) -> dict | None:
+    if not isinstance(advisory_notes, dict):
+        return None
+    notes = advisory_notes.get('notes') if isinstance(advisory_notes.get('notes'), list) else []
+    omitted_raw = advisory_notes.get('omitted') if isinstance(advisory_notes.get('omitted'), list) else []
+    byte_count = advisory_notes.get('bytes')
+    if byte_count is None and isinstance(advisory_notes.get('prefix'), str):
+        byte_count = len(advisory_notes['prefix'].encode('utf-8'))
+    reviewed_count = sum(1 for n in notes if isinstance(n, dict) and n.get('review_state') == 'reviewed')
+    unreviewed_count = sum(1 for n in notes if isinstance(n, dict) and n.get('review_state') == 'unreviewed')
+    return {
+        'schema': advisory_notes.get('schema'),
+        'family': advisory_notes.get('family'),
+        'notes_included': len(notes),
+        'reviewed_included': reviewed_count,
+        'agent_unreviewed_included': unreviewed_count,
+        'included_ids': [n.get('id') for n in notes if isinstance(n, dict)],
+        'notes_omitted': len(omitted_raw),
+        'omitted_details': [
+            {'id': o.get('id'), 'reason': o.get('reason')}
+            for o in omitted_raw if isinstance(o, dict)
+        ],
+        'withdrawn_excluded': int(advisory_notes.get('withdrawn_excluded') or 0),
+        'bytes': byte_count,
+    }
+
+
 def _count_covered_duplicate_reads(succeeded_effects: list[tuple[str, str, dict, dict]]) -> int:
     """Count earlier succeeded line-based reads covered by a later read on the same unchanged file,
     matching Kernel `compute_plane.native_models._reads_covered_later` span-merge & mutation reset semantics."""
@@ -210,7 +237,7 @@ def _count_covered_duplicate_reads(succeeded_effects: list[tuple[str, str, dict,
     return duplicates
 
 
-def explain_context(custody_dir: str | Path, *, shared_context: dict | None = None) -> dict:
+def explain_context(custody_dir: str | Path, *, shared_context: dict | None = None, advisory_notes: dict | None = None) -> dict:
     """Explain exactly what context was selected, delivered, elided, or omitted from existing session records (MEM-02)."""
     custody = _safe_dir(custody_dir)
     state = _read_json(custody / 'native-agent.json', MAX_STATE_BYTES)
@@ -219,10 +246,11 @@ def explain_context(custody_dir: str | Path, *, shared_context: dict | None = No
     if not journal_path.is_file():
         raise ValueError(f'Session journal does not exist: {journal_path}')
 
-    if shared_context is None:
-        cfg = state.get('config') if isinstance(state.get('config'), dict) else {}
-        if isinstance(cfg.get('shared_context'), dict):
-            shared_context = cfg['shared_context']
+    cfg = state.get('config') if isinstance(state.get('config'), dict) else {}
+    if shared_context is None and isinstance(cfg.get('shared_context'), dict):
+        shared_context = cfg['shared_context']
+    if advisory_notes is None and isinstance(cfg.get('advisory_notes'), dict):
+        advisory_notes = cfg['advisory_notes']
 
     journal_bytes = journal_path.stat().st_size
     snapshot = NativeJournal(journal_path).snapshot()
@@ -321,6 +349,7 @@ def explain_context(custody_dir: str | Path, *, shared_context: dict | None = No
     continuity_history_bytes = hist_path.stat().st_size if hist_path.is_file() and not hist_path.is_symlink() else 0
 
     shared_summary = _explain_shared_context(shared_context)
+    advisory_summary = _explain_advisory_notes(advisory_notes)
     usage_summary = _summarize_usage(custody, state)
     usage_summary.update(
         checkpoint_bytes=checkpoint_bytes,
@@ -337,6 +366,7 @@ def explain_context(custody_dir: str | Path, *, shared_context: dict | None = No
             'continued_from': continuation.get('source') if continuation else None,
             'continuation_brief_bytes': continuation.get('brief_bytes') if continuation else None,
             'shared_context_reuse': shared_summary,
+            'advisory_notes_reuse': advisory_summary,
         },
         'selected_items': {
             'scoped_project_instructions': [
@@ -370,6 +400,7 @@ def explain_context(custody_dir: str | Path, *, shared_context: dict | None = No
             'edited_reads_superseded': edited_reads_superseded,
             'compaction_events': compaction,
             'stale_shared_reports_omitted': (shared_summary['reports_omitted_stale'] if shared_summary else 0),
+            'advisory_notes_omitted': (advisory_summary['notes_omitted'] if advisory_summary else 0),
         },
         'obligations_preserved': {
             'scoped_instructions_preserved': instructions_preserved,
@@ -585,10 +616,15 @@ def qualify_recall(custody_dir: str | Path) -> dict:
     }
 
 
-def inspect_session_context(custody_dir: str | Path, *, shared_context: dict | None = None) -> dict:
+def inspect_session_context(
+    custody_dir: str | Path,
+    *,
+    shared_context: dict | None = None,
+    advisory_notes: dict | None = None,
+) -> dict:
     """Build the complete read-only MEM-01/MEM-02/AQA-10 report for a saved session custody directory."""
     custody = _safe_dir(custody_dir)
-    explanation = explain_context(custody, shared_context=shared_context)
+    explanation = explain_context(custody, shared_context=shared_context, advisory_notes=advisory_notes)
     recall = qualify_recall(custody)
     obligations = explanation['obligations_preserved']
     obligation_gaps: list[dict] = []
@@ -648,6 +684,14 @@ def render_report(report: dict) -> str:
         lines.append(
             f"Shared context reuse: {sc['reports_included']} included, "
             f"{sc['reports_omitted_stale']} stale omitted ({sc.get('bytes')} B)"
+        )
+    if pol.get('advisory_notes_reuse'):
+        an = pol['advisory_notes_reuse']
+        lines.append(
+            f"Advisory project notes ({an.get('family') or 'project_gotcha'}): "
+            f"{an['notes_included']} included ({an['reviewed_included']} reviewed, "
+            f"{an['agent_unreviewed_included']} agent_unreviewed), "
+            f"{an['notes_omitted']} omitted, {an['withdrawn_excluded']} withdrawn excluded ({an.get('bytes')} B)"
         )
     if cost.get('usage_recorded'):
         costs_str = ', '.join(f'{c} {v}' for c, v in sorted(cost['known_cost_by_currency'].items())) or 'Unknown'

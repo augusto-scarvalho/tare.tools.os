@@ -31,8 +31,10 @@ def _binding(work_id, graph_path, repository_root):
     selected_root = Path(repository_root).resolve() if repository_root is not None else Path.cwd().resolve()
     if selected_root != root:
         raise ValueError('WORK_CONTROL_REPOSITORY_CHANGED')
-    if (origin.get('schema') not in {'tare.tools/work-run-origin/1', 'tare.tools/work-run-origin/2'}
-            or (origin.get('schema') == 'tare.tools/work-run-origin/2') != ('shared_context' in origin)
+    if (origin.get('schema') not in {'tare.tools/work-run-origin/1', 'tare.tools/work-run-origin/2', 'tare.tools/work-run-origin/3'}
+            or (origin.get('schema') == 'tare.tools/work-run-origin/1' and ('shared_context' in origin or 'advisory_notes' in origin))
+            or (origin.get('schema') == 'tare.tools/work-run-origin/2' and ('shared_context' not in origin or 'advisory_notes' in origin))
+            or (origin.get('schema') == 'tare.tools/work-run-origin/3' and 'advisory_notes' not in origin)
             or origin.get('work_id') != work_id or not isinstance(origin.get('run_id'), str)
             or len(origin['run_id']) != 32 or any(c not in '0123456789abcdef' for c in origin['run_id'])
             or origin.get('node') != node
@@ -47,6 +49,9 @@ def _binding(work_id, graph_path, repository_root):
     if 'shared_context' in origin:
         from .work_context_reuse import snapshot
         snapshot(origin['shared_context'])
+    if 'advisory_notes' in origin:
+        from .advisory_memory import snapshot_advisory_notes
+        snapshot_advisory_notes(origin['advisory_notes'])
     if state.get('status') not in {'PLAN_AUDIT_PENDING', 'PLAN_APPROVED', 'IN_PROGRESS_IMPLEMENTER', 'AUDIT_PENDING', 'READY_FOR_LANDING'}:
         raise ValueError('WORK_CONTROL_TERMINAL_OR_UNCERTAIN')
     validate_descriptor_for_train(descriptor, train_id=tid, task_ids=[work_id], work_graph_file=graph)
@@ -234,7 +239,7 @@ def _files(origin, custody):
 def _state(path, kind):
     value = read_json(regular(path), LIMIT)
     if (not isinstance(value, dict) or 'deadline_utc' not in value
-            or (kind == 'host' and value.get('schema') != 'tare.tools/native-work-host/1')
+            or (kind == 'host' and value.get('schema') not in {'tare.tools/native-work-host/1', 'tare.tools/native-work-host/2', 'tare.tools/native-work-host/3'})
             or (kind == 'agent' and value.get('schema') not in {'tare.tools/native-agent/1', 'tare.tools/native-agent/2'})
             or (kind == 'attempt' and (not isinstance(value.get('identity'), dict) or not isinstance(value.get('attempts'), list)))):
         raise ValueError('WORK_CONTROL_CUSTODY_CHANGED')

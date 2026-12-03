@@ -241,7 +241,7 @@ def main(argv=None):
               "profiles": "relay.native_profiles", "mcp": "relay.native_mcp", "serve": "relay.native_serve", "ci": "relay.ci_watch", "ship": "relay.ship_state", "gpu": "relay.gpu", "quota": "relay.provider_quota", "fleet": "relay.fleet", "storage": "relay.storage", "skills": "relay.skill_bundles",
               "agent": "relay.agent", "audit": "relay.audit_cases", "audit-evidence": "relay.native_audit_access", "hook": "compute_plane.hook_cli",
               "backlog": "graph_backlog.cli", "specgraph": "specgraph.cli",
-              "test-selection": "relay.test_selection_pilot", "workflow": "relay.workflow_compiler"}
+              "test-selection": "relay.test_selection_pilot", "workflow": "relay.workflow_compiler", "memory": "relay.advisory_memory_cli"}
     if argv and argv[0] in owners:
         try:
             return importlib.import_module(owners[argv[0]]).main(argv[1:])
@@ -301,6 +301,11 @@ def main(argv=None):
     run.add_argument("--repo-root", type=Path)
     run.add_argument('--findings', type=Path, help='Reviewed project-exploration findings reused by this Work')
     run.add_argument('--findings-sha256', help='Reviewed findings manifest identity')
+    adv_notes = run.add_mutually_exclusive_group()
+    adv_notes.add_argument('--advisory-notes', dest='advisory_notes', action='store_true', default=None,
+                           help='Project eligible project_gotcha advisory notes into this Work')
+    adv_notes.add_argument('--no-advisory-notes', dest='advisory_notes', action='store_false',
+                           help='Disable project_gotcha advisory note projection for this Work')
     run.add_argument("--verify", action="append", default=[],
                      help="criterion=argv words or criterion=[\"argv\", ...] JSON, repeatable")
     run.add_argument("--dry-run", action="store_true", help="stop after descriptor and plan audit; no workspace")
@@ -422,6 +427,7 @@ def main(argv=None):
                                       native_deployment=implementer,
                                       limits=limits, unlimited=args.unlimited, wait_before_implement=args.wait_before_implement, run_id=args.run_id,
                                       findings=args.findings, findings_sha256=args.findings_sha256,
+                                      advisory_notes=args.advisory_notes,
                                       audit_deployments=audits,
                                       max_compactions=getattr(args, 'max_compactions', native_limits.UNSET), cancellation=cancel, resume=args.resume, retry_plan=args.retry_plan, retry_audit=args.retry_audit, reattest=args.reattest, **policy_options)
             finally:

@@ -2,8 +2,18 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 462,
+  "total_modules": 464,
   "modules": [
+    {
+      "name": "frugal_assurance.py",
+      "path": "relay/frugal_assurance.py",
+      "summary": "Ways of working, phase 2: a child implementer in a worktree; tare verifies and applies.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "Read-only Frugal Assurance marginal-value accounting over custody receipts (AQA-03).",
+      "size_bytes": 183593,
+      "sha256": ""
+    },
     {
       "name": "acceptances.py",
       "path": "tare.tools.harness/scripts/harness_lib/acceptances.py",
@@ -1885,6 +1895,26 @@
       "sha256": "21a39ad275eeb4aa2da4321c4d37d0577680fc2a6756d3ce6a022e6fe71365ff"
     },
     {
+      "name": "advisory_memory.py",
+      "path": "tare.tools.os/relay/advisory_memory.py",
+      "summary": "Scoped project_gotcha advisory notes (MEM-04) and finite reproducible consolidation (MEM-06)",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns scoped advisory memory eligibility, conservative withdrawal and on-demand batch consolidation.",
+      "size_bytes": 77702,
+      "sha256": "e94c890aaad994b289722c5a1f707b40ee1f1bde62924f711af2897d806582e1"
+    },
+    {
+      "name": "advisory_memory_cli.py",
+      "path": "tare.tools.os/relay/advisory_memory_cli.py",
+      "summary": "CLI owner for tare memory (MEM-04 advisory notes and MEM-06 consolidation)",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns operator CLI controls for advisory memory notes and batch consolidation.",
+      "size_bytes": 17500,
+      "sha256": "61fc5074535259d45511d8e4ef0003571f6dc7029c7955adc079bf36d17f31e8"
+    },
+    {
       "name": "agent.py",
       "path": "tare.tools.os/relay/agent.py",
       "summary": "Native operator entry. Historical Aider sessions require their archived host.",
@@ -2555,10 +2585,20 @@
       "sha256": "c58f7638d48f8d68d7a7db196b9e608684190345edbd473ad09a91a079b56942"
     },
     {
+      "name": "console_workflows.py",
+      "path": "tare.tools.os/relay/console_workflows.py",
+      "summary": "/workflows TUI panel for discovering project workflows, inspecting runs, and approving human.gate/v1 checkpoints",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 36284,
+      "sha256": "99f9e62011eb332f9f3dabc876d021cfd7d28ac595e3f129454238d1d0ffab1e"
+    },
+    {
       "name": "context_recall.py",
       "path": "tare.tools.os/relay/context_recall.py",
-      "size_bytes": 32938,
-      "sha256": "5232adaf5886a73b1f80a886ef30a8222907d209edfe8cb268a339b4b30de4cf",
+      "size_bytes": 35239,
+      "sha256": "922f685de000fbc670bfe8ef4fca12db35fe957a45011ab89bb580166c01f3c0",
       "summary": "Read-only exact historical recall qualification and context-selection explanation (MEM-01/MEM-02/AQA-10).",
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
@@ -2891,8 +2931,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS presents flow stages and receipts while existing owners retain execution, recovery and settlement.",
-      "size_bytes": 8205,
-      "sha256": "7bf3411a6043faa1966c326a8b3dd1d55b404310e1744de5e2af33014edd170d"
+      "size_bytes": 8275,
+      "sha256": "b210be23963c80912e817868e1ccc27a4ded73b232b0f9cb640dd6f6bae1e64f"
     },
     {
       "name": "flow_assessment.py",
@@ -3055,6 +3095,16 @@
       "sha256": "f241efe3baee1754d15a6c91fab72acc6046f78ca3bf94287694b15f63244916"
     },
     {
+      "name": "media_comfyui.py",
+      "path": "tare.tools.os/relay/media_comfyui.py",
+      "summary": "Durable ComfyUI media generation backend for Workflow IR v2 media.generate/v1",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 32874,
+      "sha256": "786f66e5b29b62175b5eff7233d15cc0434576fd3c6a42d0711821bfc9d0e95c"
+    },
+    {
       "name": "model_choices.py",
       "path": "tare.tools.os/relay/model_choices.py",
       "summary": "Group configured model connections and realize supported reasoning choices.",
@@ -3121,8 +3171,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 150346,
-      "sha256": "55617b0d7c04823973f1d715068401087f44aad2eb8e5a84b7a3b573dd3957a8"
+      "size_bytes": 152702,
+      "sha256": "f5cf3d6a0769805d189901ca65412e21522a4e2b9aab8ef4f41b7041cd9bccbc"
     },
     {
       "name": "native_artifacts.py",
@@ -3151,8 +3201,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 10602,
-      "sha256": "31c2e34b43959729435ebc9b8284cd0dd180b935fca2d3c7127c83cf2a22fab2"
+      "size_bytes": 10720,
+      "sha256": "6a01e6a5e9b8ff89a5efc478d3fc099156cc387002b6325e5b9877d2d5ef452d"
     },
     {
       "name": "native_audit_access.py",
@@ -3261,8 +3311,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 5868,
-      "sha256": "083fa22689edecf168b83fe923dd0601a2b8f353286a2991321d402a91111ed9"
+      "size_bytes": 5880,
+      "sha256": "cd4c73df7966da8ef65c55c8e0aad5dce85e8f433b4c2e1d3e8eac0b02e9b9db"
     },
     {
       "name": "native_limits.py",
@@ -3451,8 +3501,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 15719,
-      "sha256": "00744c5cb8100b4fde2a28ac785a20363960b18b843e6673173d4aa89ce87002"
+      "size_bytes": 16284,
+      "sha256": "003ee180f02fd48bfec15f277dd896d73702237ffe6cbf13a44cd0279d1fb343"
     },
     {
       "name": "native_work_context.py",
@@ -3481,8 +3531,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 27087,
-      "sha256": "fa1249857aff741857061e916367d9957f4201bf49645ec014e39e0affc2e5b1"
+      "size_bytes": 28684,
+      "sha256": "788dda4466da470ef3afcb2195f2144a1105899baa570c72c8c4d1700c3e8399"
     },
     {
       "name": "opencode.py",
@@ -4035,6 +4085,26 @@
       "sha256": "f3d957263daa71b686cd2e54916aa26dcaff833ee0719fe5fe3226df7ff0356d"
     },
     {
+      "name": "skill_procedure.py",
+      "path": "tare.tools.os/relay/skill_procedure.py",
+      "summary": "Agnostic host-controlled declarative skill procedure compiler, local pure-data spec store, CLI contract probe, and reducer-driven executor.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 156053,
+      "sha256": "2276397a191b27e09ad0b7433b15aa6e84af1086e278f56e4715349622cc7bbd"
+    },
+    {
+      "name": "skill_procedure_deriver.py",
+      "path": "tare.tools.os/relay/skill_procedure_deriver.py",
+      "summary": "Agnostic read-only skill analyzer and pure-data procedure spec deriver with isolated CLI probe verification.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 34975,
+      "sha256": "5adbeb2063453fe6b99a1ceb7aa86e7176c7b272e0fd1acbf8c5d7804d3adff7"
+    },
+    {
       "name": "skill_scanner.py",
       "path": "tare.tools.os/relay/skill_scanner.py",
       "summary": "Deterministic static security scanner and focal audit evidence for external and managed skills (SKL-03).",
@@ -4115,6 +4185,16 @@
       "rationale": "Closes the crash window before worktree add with create-only artifacts and exact-identity reconciliation."
     },
     {
+      "name": "tabular_projection.py",
+      "path": "tare.tools.os/relay/tabular_projection.py",
+      "summary": "Deterministic tabular projection (JSON {columns, rows} / typed TSV) and recoverable output pruning (DEC-02 / DEC-07).",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "Lossless flat-table projection and SHA-256 recoverable large-output pruning without mutating canonical contracts.",
+      "size_bytes": 42432,
+      "sha256": "ad72176bb74a87d4f47981de86a8bb563ecdc3e7797e56bea0673bb39ca9ad28"
+    },
+    {
       "name": "terminal_display.py",
       "path": "tare.tools.os/relay/terminal_display.py",
       "size_bytes": 8446,
@@ -4173,6 +4253,26 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "Seals Work, revision, repository, paths and explicit verifiers in the plan audit without inferring them from prompt, branch or cwd."
+    },
+    {
+      "name": "trajectory_scanner.py",
+      "path": "tare.tools.os/relay/trajectory_scanner.py",
+      "summary": "Read-only trajectory pattern scanner over existing session custody (AQA-08).",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "Read-only failure/shortcut/process-violation projection over recorded custody without a parallel telemetry store.",
+      "size_bytes": 37736,
+      "sha256": "494b6e39fd417b1f391f9e5752d4541083728f5cdeef4b7bd2a84785f263a40d"
+    },
+    {
+      "name": "triage_qualification.py",
+      "path": "tare.tools.os/relay/triage_qualification.py",
+      "summary": "Read-only AQA-04 / DEC-04 shadow qualification of JEV/local materiality triage over saved REVISE reviews.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "Read-only shadow replay and 8 KiB envelope admission qualification without granting automatic demotion authority.",
+      "size_bytes": 28055,
+      "sha256": "e4bb6e7ea67c28ec3f3075843b95ae181ec52dc3bba0f4c66fbf327f101231ea"
     },
     {
       "name": "turn_capabilities.py",
@@ -4341,8 +4441,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns Work identity, operator decisions, safe workflow checkpoints and active-time recovery; Runtime owns only the injected tactical pause port.",
-      "size_bytes": 21988,
-      "sha256": "cd8c9576045026681946fdcd373ef911f59f8a5c29b7fb81adc9e6b714e1551c"
+      "size_bytes": 22523,
+      "sha256": "b03a47a9566d27bed7d6c2ed3d2f5a9a1cf0d6a65c761f033fc0561ad75d9fa0"
     },
     {
       "name": "work_forms.py",
@@ -4421,8 +4521,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "Native flows/TUI composition qualified in the post-Aider roadmap; provider and tactical loop owners remain Kernel and Runtime.",
-      "size_bytes": 13031,
-      "sha256": "a940cb0d8a94aadd1db80931efe14b67cb1994584848fddfd6c36b2010002459"
+      "size_bytes": 13231,
+      "sha256": "8b4fe4b1d364c2172617b05f7709ea9a59025d7f50a936e076719eef1c30cf13"
     },
     {
       "name": "work_replacement.py",
@@ -4441,14 +4541,14 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "Native flows/TUI composition qualified in the post-Aider roadmap; provider and tactical loop owners remain Kernel and Runtime.",
-      "size_bytes": 25561,
-      "sha256": "9558348be48230389691f7f335b027741c6ff85cd3f1a7a7eb61e988c2532554"
+      "size_bytes": 26152,
+      "sha256": "c96fd996f88001df6706417c8f9011fd31f0e89b76abbc9b2e5c5fcfbc438019"
     },
     {
       "name": "work_run.py",
       "path": "tare.tools.os/relay/work_run.py",
-      "size_bytes": 60751,
-      "sha256": "96eeb1fde31142ab993932924de1e2ee478eac3b21c1a262f15a41845660a4a3",
+      "size_bytes": 62728,
+      "sha256": "da86bc9f1e6483c17d9345fc65ae731e49daf584bb511c977a3794f8339f9ecb",
       "summary": "`tare run <WorkId>`: execute and settle one explicit Work through the existing train lifecycle.",
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
@@ -4495,6 +4595,16 @@
       "sha256": "e4d9a87c45a8146b066aee8de78838bfb2f7180b6f480645610c3a474b518419"
     },
     {
+      "name": "workflow_engine.py",
+      "path": "tare.tools.os/relay/workflow_engine.py",
+      "summary": "Durable multi-operator Workflow IR v2 execution engine",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 73123,
+      "sha256": "337cf4da60b0772d404623ff1a00ebf881d1ecf0b84218c782896da3a773adf8"
+    },
+    {
       "name": "workflow_ir.py",
       "path": "tare.tools.os/relay/workflow_ir.py",
       "summary": "Pure versioned bounded Work DAG contract and deterministic compilation",
@@ -4503,6 +4613,16 @@
       "rationale": "OS owns the bounded logical Work DAG and serial workflow decisions; existing owners retain effects and settlement.",
       "size_bytes": 3630,
       "sha256": "fbc1e8eba14acb130344e247057fa7d95a649effdf8a67f0a1311bb859e52960"
+    },
+    {
+      "name": "workflow_ir_v2.py",
+      "path": "tare.tools.os/relay/workflow_ir_v2.py",
+      "summary": "Pure closed-catalog Workflow IR v2 validator and compiler",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 39420,
+      "sha256": "a8eb3589f9574529209d00a472b98b3de8c57ebf93e459e28456f1cab8ccf12f"
     },
     {
       "name": "workflow_reducer.py",
@@ -4523,106 +4643,6 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 29541,
       "sha256": "c4dd94e255d60474def8909d2c6ea69bc362d9cc95da1bdee8c8326b169ab8d8"
-    },
-    {
-      "name": "frugal_assurance.py",
-      "path": "relay/frugal_assurance.py",
-      "summary": "Ways of working, phase 2: a child implementer in a worktree; tare verifies and applies.",
-      "disposition": "RETAIN_CORE",
-      "target_repository": "tare.tools.os",
-      "rationale": "Read-only Frugal Assurance marginal-value accounting over custody receipts (AQA-03).",
-      "size_bytes": 183593,
-      "sha256": ""
-    },
-    {
-      "name": "tabular_projection.py",
-      "path": "tare.tools.os/relay/tabular_projection.py",
-      "summary": "Deterministic tabular projection (JSON {columns, rows} / typed TSV) and recoverable output pruning (DEC-02 / DEC-07).",
-      "disposition": "RETAIN_CORE",
-      "target_repository": "tare.tools.os",
-      "rationale": "Lossless flat-table projection and SHA-256 recoverable large-output pruning without mutating canonical contracts.",
-      "size_bytes": 42432,
-      "sha256": "ad72176bb74a87d4f47981de86a8bb563ecdc3e7797e56bea0673bb39ca9ad28"
-    },
-    {
-      "name": "trajectory_scanner.py",
-      "path": "tare.tools.os/relay/trajectory_scanner.py",
-      "summary": "Read-only trajectory pattern scanner over existing session custody (AQA-08).",
-      "disposition": "RETAIN_CORE",
-      "target_repository": "tare.tools.os",
-      "rationale": "Read-only failure/shortcut/process-violation projection over recorded custody without a parallel telemetry store.",
-      "size_bytes": 37736,
-      "sha256": "494b6e39fd417b1f391f9e5752d4541083728f5cdeef4b7bd2a84785f263a40d"
-    },
-    {
-      "name": "triage_qualification.py",
-      "path": "tare.tools.os/relay/triage_qualification.py",
-      "summary": "Read-only AQA-04 / DEC-04 shadow qualification of JEV/local materiality triage over saved REVISE reviews.",
-      "disposition": "RETAIN_CORE",
-      "target_repository": "tare.tools.os",
-      "rationale": "Read-only shadow replay and 8 KiB envelope admission qualification without granting automatic demotion authority.",
-      "size_bytes": 28055,
-      "sha256": "e4bb6e7ea67c28ec3f3075843b95ae181ec52dc3bba0f4c66fbf327f101231ea"
-    },
-    {
-      "name": "skill_procedure.py",
-      "path": "tare.tools.os/relay/skill_procedure.py",
-      "summary": "Agnostic host-controlled declarative skill procedure compiler, local pure-data spec store, CLI contract probe, and reducer-driven executor.",
-      "disposition": "RETAIN_CORE",
-      "target_repository": "tare.tools.os",
-      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 156053,
-      "sha256": "2276397a191b27e09ad0b7433b15aa6e84af1086e278f56e4715349622cc7bbd"
-    },
-    {
-      "name": "skill_procedure_deriver.py",
-      "path": "tare.tools.os/relay/skill_procedure_deriver.py",
-      "summary": "Agnostic read-only skill analyzer and pure-data procedure spec deriver with isolated CLI probe verification.",
-      "disposition": "RETAIN_CORE",
-      "target_repository": "tare.tools.os",
-      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 34975,
-      "sha256": "5adbeb2063453fe6b99a1ceb7aa86e7176c7b272e0fd1acbf8c5d7804d3adff7"
-    },
-    {
-      "name": "workflow_ir_v2.py",
-      "path": "tare.tools.os/relay/workflow_ir_v2.py",
-      "summary": "Pure closed-catalog Workflow IR v2 validator and compiler",
-      "disposition": "RETAIN_CORE",
-      "target_repository": "tare.tools.os",
-      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 39420,
-      "sha256": "a8eb3589f9574529209d00a472b98b3de8c57ebf93e459e28456f1cab8ccf12f"
-    },
-    {
-      "name": "workflow_engine.py",
-      "path": "tare.tools.os/relay/workflow_engine.py",
-      "summary": "Durable multi-operator Workflow IR v2 execution engine",
-      "disposition": "RETAIN_CORE",
-      "target_repository": "tare.tools.os",
-      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 73123,
-      "sha256": "337cf4da60b0772d404623ff1a00ebf881d1ecf0b84218c782896da3a773adf8"
-    },
-    {
-      "name": "media_comfyui.py",
-      "path": "tare.tools.os/relay/media_comfyui.py",
-      "summary": "Durable ComfyUI media generation backend for Workflow IR v2 media.generate/v1",
-      "disposition": "RETAIN_CORE",
-      "target_repository": "tare.tools.os",
-      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 32874,
-      "sha256": "786f66e5b29b62175b5eff7233d15cc0434576fd3c6a42d0711821bfc9d0e95c"
-    },
-    {
-      "name": "console_workflows.py",
-      "path": "tare.tools.os/relay/console_workflows.py",
-      "summary": "/workflows TUI panel for discovering project workflows, inspecting runs, and approving human.gate/v1 checkpoints",
-      "disposition": "RETAIN_CORE",
-      "target_repository": "tare.tools.os",
-      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 36284,
-      "sha256": "99f9e62011eb332f9f3dabc876d021cfd7d28ac595e3f129454238d1d0ffab1e"
     }
   ]
 }
