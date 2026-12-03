@@ -782,6 +782,17 @@ def descendants_of(compiled: dict[str, Any], node_id: str) -> set[str]:
     return visited
 
 
+def referenced_params(node: dict[str, Any]) -> set[str]:
+    """Return declared parameter names referenced via `{param:<name>}` in `node['spec']` or `node['outputs']`."""
+    used: set[str] = set()
+    for section in (node.get('spec') or {}, node.get('outputs') or {}):
+        for text in _walk_strings(section):
+            for token in _extract_placeholders(text):
+                if token.startswith('param:'):
+                    used.add(token[6:])
+    return used
+
+
 def render_compiled_v2(compiled: dict[str, Any]) -> str:
     """Render a compiled `tare.tools/workflow-ir/2` plan as plain text (read-only)."""
     checked = compile_workflow_v2(compiled)
