@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 458,
+  "total_modules": 460,
   "modules": [
     {
       "name": "acceptances.py",
@@ -4491,8 +4491,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 20209,
-      "sha256": "03e21de176caae6fe5509b70a75dc4f995510a9de4f893af2c8f8ef40c98b8b8"
+      "size_bytes": 30348,
+      "sha256": "e4d9a87c45a8146b066aee8de78838bfb2f7180b6f480645610c3a474b518419"
     },
     {
       "name": "workflow_ir.py",
@@ -4583,6 +4583,26 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 34975,
       "sha256": "5adbeb2063453fe6b99a1ceb7aa86e7176c7b272e0fd1acbf8c5d7804d3adff7"
+    },
+    {
+      "name": "workflow_ir_v2.py",
+      "path": "tare.tools.os/relay/workflow_ir_v2.py",
+      "summary": "Pure closed-catalog Workflow IR v2 validator and compiler",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 38947,
+      "sha256": "9fca690433bb9b7a81ac5c7f34cf6983a64c3de3623d4d1fb67c70b548201fec"
+    },
+    {
+      "name": "workflow_engine.py",
+      "path": "tare.tools.os/relay/workflow_engine.py",
+      "summary": "Durable multi-operator Workflow IR v2 execution engine",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 67408,
+      "sha256": "8c7f3df3091f4ff647666b02f4261e63898fadce78587b0cbcf1413747842d73"
     }
   ]
 }

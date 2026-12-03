@@ -207,6 +207,9 @@ Dated records of individual deliveries and qualifications.
   observation of an executed Work (PROPOSED).
 - [SPEC-OS-WORKFLOW-IR-COMPILER-001](specs/SPEC-OS-WORKFLOW-IR-COMPILER-001.md): logical workflow IR, compiler,
   physicalization and durable reducer (PROPOSED, with bounded FLOW-09 and FLOW-10 realizations).
+- [SPEC-OS-WORKFLOW-IR-V2-001](specs/SPEC-OS-WORKFLOW-IR-V2-001.md): standalone typed multi-operator Workflow IR v2
+  (`work.execute/v1`, `skill.procedure/v1`, `command.run/v1`, `media.generate/v1`, `human.gate/v1`), SHA-256 artifact
+  flow, disjoint-resource parallelism, and durable engine (ACTIVE).
 - [SPEC-OS-ADAPTIVE-OBSERVATION-001](specs/SPEC-OS-ADAPTIVE-OBSERVATION-001.md): read-only behavioral profile,
   experimental scaffolding and WATCH items (PROPOSED / RESEARCH).
 - [SPEC-OS-PROJECT-ADMISSION-001](specs/SPEC-OS-PROJECT-ADMISSION-001.md): project admission contract
