@@ -2441,7 +2441,10 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                     else:
                         from .managed_skills import frozen_for_role as frozen_skills_for_role
                         inherited_skills = frozen_skills_for_role(state, 'implementer')
-                        outcome = run_session(child, deployment, session_path, instruction,
+                        parent_tech = (state.get('guidance_technique') or {}).get('id')
+                        child_cfg = ({**child, 'guidance_technique': parent_tech}
+                                     if isinstance(parent_tech, str) and parent_tech else child)
+                        outcome = run_session(child_cfg, deployment, session_path, instruction,
                                               limits=selected_limits, delegated_leaf=True,
                                               **({'inherited_managed_skills': inherited_skills} if inherited_skills else {}),
                                               **({'receive_message':receive_advice} if handoff is not None else {}),

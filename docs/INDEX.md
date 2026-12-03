@@ -156,6 +156,9 @@ documents are the reference.
   [attribution observation](guides/FLOW18_ATTRIBUTION_OBSERVATION_2026-10-21.json).
 - [FLOW-20: one small guidance intervention](guides/FLOW20_GUIDANCE.md): the AB8 experiment on implementer
   guidance. Data: [AB8 result](guides/FLOW20_AB8_2026-10-18.json).
+- [AQA-09: external-oracle guidance and skill evaluation](guides/AQA09_GUIDANCE_EVAL.md): opt-in single-technique
+  guidance catalog (`acceptance-stop-rule-v1`), negative-lineage gate, whole-tree accounting, and `KEEP`/`ADAPT`/`RETIRE`
+  decision reducer (`relay/guidance_eval.py`).
 - [FLOW-23 conditional backend decision](guides/FLOW23_BACKEND_DECISION.md): native state preserved; no
   external durable backend adopted.
   - [FLOW-23 native review observation, 2026-10-22](guides/FLOW23_NATIVE_REVIEW_2026-10-22.md)

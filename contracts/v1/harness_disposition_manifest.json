@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 455,
+  "total_modules": 456,
   "modules": [
     {
       "name": "acceptances.py",
@@ -2975,6 +2975,16 @@
       "sha256": "68b58abfbec293c5635b7a2a092527dcdc94326cd53cbf8cc2ff97854f11e7f4"
     },
     {
+      "name": "guidance_eval.py",
+      "path": "tare.tools.os/relay/guidance_eval.py",
+      "summary": "Read-only AQA-09 external-oracle evaluator, whole-tree accounting, negative-lineage gate, and opt-in guidance technique catalog.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns opt-in guidance qualification, negative-lineage preservation, and external-oracle whole-tree evaluation without altering default prompts or authority.",
+      "size_bytes": 78893,
+      "sha256": "d97ca06eee53573fff91ae9a61c4b4556aeafc7a8e80f8d73a9196add12678d1"
+    },
+    {
       "name": "heads_up.py",
       "path": "tare.tools.os/relay/heads_up.py",
       "summary": "Heads-up notes after a finished turn: tare's own facts, a cheap judge filter and a cheap writer.",
@@ -3101,8 +3111,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 149039,
-      "sha256": "e588eabbb70b29b7c68440bf7307355090971a0c0eeac79a2608cbb17defb64e"
+      "size_bytes": 150346,
+      "sha256": "55617b0d7c04823973f1d715068401087f44aad2eb8e5a84b7a3b573dd3957a8"
     },
     {
       "name": "native_artifacts.py",
@@ -4441,8 +4451,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 187471,
-      "sha256": "f77ebe8d227c9f8bcfae7269bff43419469f5a1583034047bbb95c5bc340d232"
+      "size_bytes": 187742,
+      "sha256": "dc9a4797bd5bc0eb86a49108f68903a8527d668411e55542050df660c6870dfa"
     },
     {
       "name": "worker_wait.py",
