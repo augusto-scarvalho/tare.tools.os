@@ -522,7 +522,8 @@ class WorkflowsPanel(SupportPanel):
             return
         container.display = True
         for label, path in images:
-            preview = ImagePreview(path)
+            short_label = path.name if label.startswith('{artifact:') else label
+            preview = ImagePreview(path, width=32, height=26, label=short_label)
             preview.tooltip = f'{label}: {path} (click or Enter to open)'
             await container.mount(preview)
 
@@ -625,9 +626,25 @@ class WorkflowsPanel(SupportPanel):
             return
         self.query_one('#wf-gate-note', Input).value = ''
         self.reload_all(select_run_dir=str(run_dir))
+        self._focus_after_gate_action(decision)
         sel_note = f" (selected={updated_gate['selected_choice']})" if updated_gate.get('selected_choice') else ''
         next_hint = ' Click Resume (or Resume + write) to continue downstream nodes.' if decision == 'approve' else ''
         self._set_status(f"Gate {node_id}: {updated_gate['status']}{sel_note}.{next_hint}")
+
+    def _focus_after_gate_action(self, decision: str):
+        """Move keyboard focus to the next safe action when the pressed gate button becomes disabled."""
+        candidates = []
+        if decision == 'decline':
+            candidates = ['#wf-gate-reconsider', '#wf-runs-list']
+        elif decision == 'reconsider':
+            candidates = ['#wf-gate-choice', '#wf-gate-approve', '#wf-runs-list']
+        elif decision == 'approve':
+            candidates = ['#wf-run-resume', '#wf-runs-list']
+        for selector in candidates:
+            widget = self.query_one(selector)
+            if widget.display and not widget.disabled:
+                widget.focus()
+                return
 
     def _start_selected_definition(self):
         d_menu = self.query_one('#wf-defs-list', OptionList)
