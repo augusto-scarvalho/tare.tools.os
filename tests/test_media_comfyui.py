@@ -463,3 +463,33 @@ def test_codex_pr2_regressions_token_leak_malformed_ack_truncated_download_compl
         monkeypatch.setattr(mc.urllib_request, 'urlopen', lambda *a, **kw: _PartialResp())
         with pytest.raises(mc._DownloadIncompleteError):
             mc._http_binary('http://127.0.0.1/output')
+
+
+def test_media_reserved_auto_alias_rejected_before_gateway_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    ws = tmp_path / 'ws'
+    ws.mkdir()
+    with mock_gateway() as (origin, gw):
+        monkeypatch.setenv('TARE_LOCAL_GATEWAY', origin)
+        node = {
+            'id': 'gen',
+            'operator_ref': ir2.OP_MEDIA,
+            'depends_on': [],
+            'spec': {'backend': 'comfyui', 'mode': 'preset', 'model': 'juggernaut-xl', 'prompt': 'frog', 'expected_outputs': 2},
+            'outputs': {
+                'a_first': {'path': 'first.png', 'scope': 'run'},
+                'image_0': {'path': 'second.png', 'scope': 'run'},
+            },
+        }
+        state = {'params': {}, 'nodes': {'gen': {'revision_epoch': 1, 'artifacts': {}}}}
+        node_dir = tmp_path / 'run' / 'nodes' / 'gen'
+        node_dir.mkdir(parents=True)
+        with pytest.raises(ValueError, match='WORKFLOW_V2_MEDIA_OUTPUT_NAME_RESERVED'):
+            mc.run_media_node(
+                node=node,
+                state=state,
+                workspace_root=ws,
+                run_dir=tmp_path / 'run',
+                node_dir=node_dir,
+                attempt_dir=node_dir / 'attempt-1',
+            )
+        assert gw['submissions'] == []

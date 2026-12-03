@@ -227,3 +227,23 @@ def test_resolve_and_coerce_params():
         ir2.resolve_params(compiled, {'prompt': 'x', 'seed': 'abc'}, from_cli=True)
     with pytest.raises(ValueError, match='WORKFLOW_V2_PARAM_VALUE_INVALID'):
         ir2.resolve_params(compiled, {'prompt': 'x', 'publish': 'maybe'}, from_cli=True)
+
+
+def test_media_outputs_reserve_auto_image_names():
+    plan = {
+        'schema': ir2.SCHEMA,
+        'id': 'reserved-media-alias',
+        'revision': 1,
+        'nodes': [{
+            'id': 'gen',
+            'operator_ref': ir2.OP_MEDIA,
+            'depends_on': [],
+            'spec': {'backend': 'comfyui', 'mode': 'preset', 'model': 'juggernaut-xl', 'prompt': 'frog', 'expected_outputs': 2},
+            'outputs': {
+                'a_first': {'path': 'first.png', 'scope': 'run'},
+                'image_0': {'path': 'second.png', 'scope': 'run'},
+            },
+        }],
+    }
+    with pytest.raises(ValueError, match='WORKFLOW_V2_MEDIA_OUTPUT_NAME_RESERVED'):
+        ir2.compile_workflow_v2(plan)

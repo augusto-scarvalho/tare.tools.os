@@ -384,6 +384,16 @@ def _build_submission_payload(spec: dict[str, Any], *, state: dict[str, Any], wo
     return {'model': 'comfyui', 'workflow': patched}, wf_sha
 
 
+def _validate_declared_outputs(node: dict[str, Any], expected_outputs: int) -> list[tuple[str, dict[str, Any]]]:
+    declared_outputs = list((node.get('outputs') or {}).items())
+    if len(declared_outputs) > expected_outputs:
+        raise ValueError('WORKFLOW_V2_MEDIA_OUTPUTS_MISMATCH: declared outputs exceed expected_outputs')
+    for out_name, _ in declared_outputs:
+        if isinstance(out_name, str) and re.fullmatch(r'image_[0-9]+', out_name):
+            raise ValueError(f'WORKFLOW_V2_MEDIA_OUTPUT_NAME_RESERVED: {out_name} collides with auto output names')
+    return declared_outputs
+
+
 def _download_outputs(origin: str, job_id: str, outputs_meta: list[dict[str, Any]], *,
                       expected_outputs: int, node: dict[str, Any], node_dir: Path,
                       state: dict[str, Any], media_dir: Path) -> dict[str, dict[str, Any]]:
@@ -393,9 +403,7 @@ def _download_outputs(origin: str, job_id: str, outputs_meta: list[dict[str, Any
         raise ValueError(
             f'WORKFLOW_V2_MEDIA_OUTPUT_COUNT_SHORT: expected {expected_outputs}, got {len(outputs_meta)}'
         )
-    declared_outputs = list((node.get('outputs') or {}).items())
-    if len(declared_outputs) > expected_outputs:
-        raise ValueError('WORKFLOW_V2_MEDIA_OUTPUTS_MISMATCH: declared outputs exceed expected_outputs')
+    declared_outputs = _validate_declared_outputs(node, expected_outputs)
 
     media_dir_res = media_dir.resolve()
     fetched: list[tuple[int, bytes, str, str, Path]] = []
@@ -502,6 +510,7 @@ def run_media_node(*, node: dict[str, Any], state: dict[str, Any], workspace_roo
 
     expected_outputs = int(spec.get('expected_outputs', 1))
     timeout_s = float(spec.get('timeout_seconds', 600.0))
+    _validate_declared_outputs(node, expected_outputs)
 
     if resume and job_file.is_file():
         rec = json.loads(job_file.read_text(encoding='utf-8'))
