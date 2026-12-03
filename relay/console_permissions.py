@@ -114,6 +114,11 @@ class ProjectPermissions:
                 elif request.get('kind') == 'deletions':
                     self.set_status('Deletion declined · candidate kept unapplied' if choice in (None, 'deny')
                                     else 'Deletion confirmed · continuing verification')
+                elif request.get('kind') == 'workflow_run':
+                    self.set_status('Workflow not started · nothing was run' if choice in (None, 'deny')
+                                    else 'Workflow proposal sent back for revision · nothing was started'
+                                    if choice == 'change'
+                                    else 'Workflow confirmed · running in workspace')
                 else:
                     self.set_status('Permission denied.' if choice == 'deny' else
                                     'Plan sent back for changes · nothing was implemented' if choice == 'change' else

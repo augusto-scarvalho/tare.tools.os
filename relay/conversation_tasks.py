@@ -90,6 +90,10 @@ GUIDANCE = (
     'GUI checks (mode="gui") run only via check(...) or delivery verification after the user approves the inline '
     'desktop prompt, and you can propose a new or updated mode="gui" check via propose_checks so the user approves '
     'it in one click without editing JSON. '
+    'Use list_workflows to discover reusable workflows declared under .tare/workflows/*.json and their runs. '
+    'When a project workflow matches the user request, call propose_workflow so the user can inspect, revise, or '
+    'confirm it inline before anything runs; never claim a workflow ran without confirmation, and point to /workflows '
+    'for progress or human gates. '
     'On failure cite the recorded reason and the next step, never invent a cause.'
 )
 SPEC = {
@@ -171,6 +175,25 @@ SPEC = {
                 'true: replace all checks.'},
             'repository': {'type': 'string', 'description': 'Repository key when multiple repositories are configured.'},
         }, 'required': ['summary', 'reason', 'checks'], 'additionalProperties': False}},
+    'list_workflows': {
+        'description': 'Discover reusable Workflow IR v2 definitions under <project>/.tare/workflows/*.json and recent '
+            'saved runs for this project. Read-only, local, no model call and no execution.',
+        'parameters': {'type': 'object', 'properties': {
+            'repository': {'type': 'string', 'description': 'Repository key when multiple repositories are configured.'},
+        }, 'additionalProperties': False}},
+    'propose_workflow': {
+        'description': 'Propose running a discovered workflow from <project>/.tare/workflows/*.json. '
+            'Validates workflow id and typed parameters, then asks the user directly in the TUI with a revisable '
+            'proposal (Run workflow / Revise proposal / Do not run) before starting anything. '
+            'Never starts without explicit user confirmation (refuses in headless mode).',
+        'parameters': {'type': 'object', 'properties': {
+            'workflow_id': {'type': 'string', 'minLength': 1, 'maxLength': 128},
+            'reason': {'type': 'string', 'minLength': 1, 'maxLength': 1000},
+            'params': {'type': 'object', 'description': 'Optional workflow parameters matching the workflow params schema.'},
+            'approve_write': {'type': 'boolean', 'description': 'false (default): mutating nodes stay blocked until explicitly approved; true: request workspace write approval in the dialog.'},
+            'max_parallel': {'type': 'integer', 'minimum': 1, 'maximum': 4, 'description': 'Disjoint-resource concurrency (default 1).'},
+            'repository': {'type': 'string', 'description': 'Repository key when multiple repositories are configured.'},
+        }, 'required': ['workflow_id', 'reason'], 'additionalProperties': False}},
 }
 
 
@@ -190,7 +213,8 @@ def product_help(state, topic):
                 'Read-only coordinator capabilities are compatible with starting this workflow.',
             'conversation': 'Natural-language requests use this workflow; slash commands are optional.',
             'available_checks': list({**state['config']['verifiers'], **detected_checks(state['config'])}),
-            'available_gui_checks': list(detected_gui_checks(state['config']))}
+            'available_gui_checks': list(detected_gui_checks(state['config'])),
+            'available_workflows': _discovered_workflows_catalog(state['config'])}
     if topic == 'permissions':
         return {**common, 'source': 'relay/conversation_permissions.py',
             'coordinator': 'Reads facts and delegates; never edits or runs project commands directly.',
@@ -269,6 +293,33 @@ def backlog_authoring_contract():
             'RECOVERABLE_REFERENCE with their real locator. Example timestamps are placeholders: use the host UTC '
             'time for newly created observations. Do not copy example tasks, claim completed work, or search '
             'project files or the installation to rediscover this supplied product contract.'}
+
+
+def _discovered_workflows_catalog(config):
+    """Read-only bounded summary of `.tare/workflows/*.json` across configured repositories."""
+    from . import workflow_engine as eng
+    repos = (config or {}).get('repositories') or {}
+    out = []
+    for repo_name, repo_root in sorted(repos.items()):
+        try:
+            entries = eng.discover_workflows(Path(repo_root))
+        except (OSError, ValueError):
+            continue
+        for entry in entries:
+            out.append({
+                'repository': repo_name,
+                'id': entry['id'],
+                'path': entry['path'],
+                'title': entry.get('title') or '',
+                'node_count': entry.get('node_count', 0),
+                'operators': entry.get('operators') or [],
+                'params': entry.get('params') or [],
+                'valid': bool(entry.get('valid')),
+                **({'error': entry['error']} if entry.get('error') else {}),
+            })
+            if len(out) >= 24:
+                return out
+    return out
 
 
 def _uses_detected_checks(config):
@@ -1564,6 +1615,67 @@ class ConversationTools:
                 if output.get('status') == 'DENIED':
                     value['checks_denied_input'] = self.input_id()
                     save(self.root, value)
+            elif name == 'list_workflows':
+                if set(args) - {'repository'}:
+                    raise ValueError('Use only repository (optional) for list_workflows.')
+                repo_name, project = self._resolve_checks_repository(args.get('repository'))
+                from . import workflow_engine as eng
+                from .workflow_ir_v2 import OP_HUMAN
+                discovered = eng.discover_workflows(Path(project))
+                workflows_view = []
+                for entry in discovered[:32]:
+                    row = {
+                        'id': entry['id'],
+                        'path': entry['path'],
+                        'title': entry.get('title') or '',
+                        'node_count': entry.get('node_count', 0),
+                        'operators': entry.get('operators') or [],
+                        'valid': bool(entry.get('valid')),
+                    }
+                    if entry.get('valid'):
+                        try:
+                            compiled = eng.load_workflow_file(Path(entry['abs_path']))
+                            row['params'] = compiled.get('params') or {}
+                            row['has_mutating_nodes'] = any(eng._node_requires_write(n) for n in compiled['nodes'])
+                            row['has_human_gates'] = any(n['operator_ref'] == OP_HUMAN for n in compiled['nodes'])
+                        except (OSError, ValueError) as exc:
+                            row['valid'] = False
+                            row['error'] = str(exc)
+                    elif entry.get('error'):
+                        row['error'] = entry['error']
+                    workflows_view.append(row)
+                recent_runs = eng.list_runs(Path(project), limit=12)
+                output = {
+                    'repository': repo_name,
+                    'workflows': workflows_view,
+                    'recent_runs': recent_runs,
+                    'next': (
+                        'Use propose_workflow(workflow_id=..., reason=..., params=...) to ask the user before running '
+                        'any workflow, or direct them to /workflows in the TUI.'
+                        if workflows_view else
+                        'No workflows found under .tare/workflows/. Add a tare.tools/workflow-ir/2 JSON file there to use project workflows.'
+                    ),
+                }
+            elif name == 'propose_workflow':
+                if set(args) - {'workflow_id', 'reason', 'params', 'approve_write', 'max_parallel', 'repository'}:
+                    raise ValueError('Use only workflow_id, reason, params, approve_write, max_parallel, and repository for propose_workflow.')
+                value = load(self.root); task = current(value)
+                if value.get('workflow_denied_input') == self.input_id():
+                    raise ValueError('The user declined running a workflow in this turn. Do not propose it again until they reply.')
+                _, project = self._resolve_checks_repository(args.get('repository'))
+                from .conversation_permissions import confirm_workflow
+                output = confirm_workflow(
+                    self.root, self.state, project=project,
+                    workflow_id=args.get('workflow_id'),
+                    reason=args.get('reason'),
+                    params=args.get('params'),
+                    approve_write=args.get('approve_write', False),
+                    max_parallel=args.get('max_parallel', 1),
+                    effect_id=request.effect_id, control=control,
+                    directory=self.permission_directory, task=task)
+                if output.get('status') == 'DENIED':
+                    value['workflow_denied_input'] = self.input_id()
+                    save(self.root, value)
             elif name == 'check':
                 # A closed verification request needs no planning ceremony. It
                 # never authorizes implementation or changes the saved goal.
@@ -2155,7 +2267,7 @@ class ConversationTools:
         from compute_plane.native_effect_recovery import pending
         from tare_tools_agent_runtime import EffectResult
         request = pending(journal, self.session_id)
-        if request and request.tool_call.name in {'implement', 'propose_checks', 'delegate_plan', 'explore'}:
+        if request and request.tool_call.name in {'implement', 'propose_checks', 'propose_workflow', 'delegate_plan', 'explore'}:
             from .conversation_permissions import close_interrupted
             close_interrupted(self.root, request.effect_id)
         if request and request.tool_call.name in SPEC:

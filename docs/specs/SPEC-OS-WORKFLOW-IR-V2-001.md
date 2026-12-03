@@ -1,9 +1,9 @@
 # SPEC-OS-WORKFLOW-IR-V2-001: Typed Multi-Operator Workflow IR v2 and Durable Engine
 
-- **Status:** ACTIVE (Slice 1 implementation; PR 1 core engine + 4 local operators, PR 2 `media.generate/v1` ComfyUI backend + `tare-node` input upload, PR 3 TUI/conversation integration)
+- **Status:** ACTIVE (Slice 1 + Slice 2 complete: PR 1 core engine + 4 local operators, PR 2 `media.generate/v1` ComfyUI backend + `tare-node` input upload, PR 3 conversation discovery/proposal + `/workflows` TUI panel)
 - **Extends:** [SPEC-OS-WORKFLOW-IR-COMPILER-001](SPEC-OS-WORKFLOW-IR-COMPILER-001.md) (`tare.tools/workflow-ir/1` and `relay/work_sequence.py` remain frozen and unchanged)
-- **Target Repository:** `tare.tools.os` (`relay/workflow_ir_v2.py`, `relay/workflow_engine.py`, `relay/workflow_compiler.py`; PR 2 adds `node/tare_node/comfy_routes.py` + `relay/media_comfyui.py`)
-- **Version:** 0.1.0
+- **Target Repository:** `tare.tools.os` (`relay/workflow_ir_v2.py`, `relay/workflow_engine.py`, `relay/workflow_compiler.py`, `relay/media_comfyui.py`, `node/tare_node/comfy_routes.py`, `relay/console_workflows.py`, `relay/conversation_tasks.py`, `relay/conversation_permissions.py`)
+- **Version:** 0.2.0
 - **Backlog Item:** `workflow-ir-v2-operadores-tipados`
 
 ---
@@ -107,3 +107,5 @@ Design boundaries:
 - **`AC-08` Local owner composition (`work.execute/v1` and `skill.procedure/v1`):** dispatches and recovers through existing Work and skill-procedure owners without duplicating authority or mutating `TrainExecutionDescriptor`.
 - **`AC-09` Media generation (`media.generate/v1`, PR 2):** supports `comfyui` presets, parameterized API JSON workflows, bounded `/v1/images/inputs` upload (`img2img`/ControlNet), write-ahead `job_id` recovery, and `UNKNOWN` on lost backend history.
 - **`AC-10` Project discovery & CLI ergonomics:** `tare workflow list` discovers `.tare/workflows/*.json` safely (bounded, symlink-safe), and CLI commands emit both human-readable text and structured JSON receipts.
+- **`AC-11` Conversation discovery & revisable proposals (PR 3):** the conversation coordinator exposes read-only `list_workflows` (and `product_help('workflow').available_workflows`) plus consent-gated `propose_workflow`, which validates workflow ID and typed parameters, refuses fail-closed in headless mode, displays an inline revisable modal (`Run workflow` / `Revise proposal` / `Do not run` with safe default focus on `Do not run` and same-turn denial guard), and re-verifies `workflow_sha256` on disk before execution to prevent TOCTOU drift.
+- **`AC-12` TUI `/workflows` panel & visual `human.gate/v1` approval (PR 3):** `/workflows` in `tare console` lists discovered `.tare/workflows/*.json` definitions and saved workspace runs (`list_runs`), displays per-node progress and artifact digests, previews image review/choice artifacts via `ImagePreview`, enforces CAS `request_sha256` on `Approve gate` / `Decline gate` / `Reconsider`, and separates `Resume` from explicit `Resume + write` (`allow_write=True`).

@@ -509,6 +509,10 @@ class ConversationWorkbench:
             self.execute(False)
         self.push_screen(ShipPanel(self.workspace_root, on_ship_branch=start_branch))
 
+    def action_workflows(self):
+        from .console_workflows import WorkflowsPanel
+        self.push_screen(WorkflowsPanel(self.workspace_root))
+
     @work(thread=True, group='cli-discovery')
     def run_cli_discovery(self):
         from .cli_discovery import discover, summary
