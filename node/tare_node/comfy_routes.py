@@ -11,6 +11,7 @@ This module handles:
 """
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import logging
@@ -622,6 +623,122 @@ def get_job_output_image(
         )
 
     return content, content_type
+
+
+_MIME_TO_EXT = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+}
+
+
+def verify_image_magic(content: bytes, mime_type: str) -> None:
+    """Verify leading magic bytes match the declared image MIME type."""
+    if mime_type == "image/png":
+        if not content.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ImageValidationError("Image bytes do not match PNG magic header")
+    elif mime_type == "image/jpeg":
+        if not content.startswith(b"\xff\xd8\xff"):
+            raise ImageValidationError("Image bytes do not match JPEG magic header")
+    elif mime_type == "image/webp":
+        if len(content) < 12 or content[:4] != b"RIFF" or content[8:12] != b"WEBP":
+            raise ImageValidationError("Image bytes do not match WebP magic header")
+    else:
+        raise ImageValidationError(f"Unsupported image MIME type: {mime_type!r}")
+
+
+def upload_image_input(
+    comfy_url: str,
+    gpu_lease: Any,
+    content: bytes,
+    *,
+    content_type: str,
+    filename: str | None = None,
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    """Validate and upload an input image (img2img/ControlNet) to ComfyUI /upload/image with a unique name."""
+    base_url = validate_comfy_url(comfy_url)
+    if not isinstance(content, (bytes, bytearray)) or not content:
+        raise ImageValidationError("Image input body must be non-empty bytes")
+    raw_bytes = bytes(content)
+    if len(raw_bytes) > MAX_IMAGE_BYTES:
+        raise ImageValidationError(f"Image input exceeded maximum allowed size of {MAX_IMAGE_BYTES} bytes")
+
+    mime = (content_type or "").split(";", 1)[0].strip().lower()
+    if mime not in _MIME_TO_EXT:
+        raise ImageValidationError(f"Unsupported image Content-Type: {mime!r}")
+
+    if filename is not None and filename != "":
+        clean_name, _ = validate_filename_and_subfolder(filename, "")
+        ext = os.path.splitext(clean_name)[1].lower()
+        if MIME_MAP.get(ext) != mime:
+            raise ImageValidationError(
+                f"Filename extension {ext!r} does not match Content-Type {mime!r}"
+            )
+    else:
+        ext = _MIME_TO_EXT[mime]
+
+    verify_image_magic(raw_bytes, mime)
+    verify_coordinator(base_url, gpu_lease)
+
+    unique_name = f"tare-input-{uuid.uuid4().hex[:12]}{ext}"
+    boundary = f"----tare-upload-{secrets.token_hex(16)}"
+    parts = [
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="type"\r\n\r\ninput\r\n'.encode("ascii"),
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="overwrite"\r\n\r\nfalse\r\n'.encode("ascii"),
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="image"; filename="{unique_name}"\r\n'
+            f"Content-Type: {mime}\r\n\r\n"
+        ).encode("ascii")
+        + raw_bytes
+        + b"\r\n",
+        f"--{boundary}--\r\n".encode("ascii"),
+    ]
+    body = b"".join(parts)
+
+    req = urllib_request.Request(
+        f"{base_url}/upload/image",
+        data=body,
+        headers={
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib_request.urlopen(req, timeout=timeout) as resp:
+            if resp.status not in (200, 201):
+                raise ComfyBackendError(f"ComfyUI /upload/image returned HTTP {resp.status}")
+            raw_resp = resp.read(65537)
+            if len(raw_resp) > 65536:
+                raise ComfyBackendError("ComfyUI /upload/image response exceeded size limit")
+            data = json.loads(raw_resp.decode("utf-8"))
+    except urllib_error.HTTPError as exc:
+        with exc:
+            exc.read(1025)
+        if 400 <= exc.code < 500:
+            raise ImageValidationError(f"ComfyUI rejected image upload (HTTP {exc.code})") from exc
+        raise ComfyBackendError(f"ComfyUI /upload/image failed (HTTP {exc.code})") from exc
+    except (urllib_error.URLError, TimeoutError, OSError, json.JSONDecodeError, UnicodeError) as exc:
+        raise ComfyBackendError(f"Failed to upload input image to ComfyUI: {exc}") from exc
+
+    if not isinstance(data, dict):
+        raise ComfyBackendError("Invalid JSON response from ComfyUI /upload/image")
+    saved_type = data.get("type", "input")
+    if saved_type != "input":
+        raise ComfyBackendError(f"Unexpected ComfyUI upload target type: {saved_type!r}")
+    saved_name, saved_sub = validate_filename_and_subfolder(data.get("name"), data.get("subfolder", ""))
+    return {
+        "name": saved_name,
+        "subfolder": saved_sub,
+        "type": "input",
+        "mime_type": mime,
+        "size_bytes": len(raw_bytes),
+        "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+    }
 
 
 def cancel_image_job(comfy_url: str, job_id: str, timeout: float = 5.0) -> dict[str, Any]:

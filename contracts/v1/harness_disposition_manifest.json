@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 460,
+  "total_modules": 461,
   "modules": [
     {
       "name": "acceptances.py",
@@ -4601,8 +4601,18 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 67408,
-      "sha256": "8c7f3df3091f4ff647666b02f4261e63898fadce78587b0cbcf1413747842d73"
+      "size_bytes": 67719,
+      "sha256": "27b2dd8c9b13707e00bf8f70885dbb9747999051c3e3ce11c9707d824d978d23"
+    },
+    {
+      "name": "media_comfyui.py",
+      "path": "tare.tools.os/relay/media_comfyui.py",
+      "summary": "Durable ComfyUI media generation backend for Workflow IR v2 media.generate/v1",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 32874,
+      "sha256": "786f66e5b29b62175b5eff7233d15cc0434576fd3c6a42d0711821bfc9d0e95c"
     }
   ]
 }
