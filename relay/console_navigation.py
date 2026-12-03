@@ -394,12 +394,12 @@ class ConversationNavigation:
     def dispatch_conversation_command(self, name, arguments):
         """Handle UI commands without passing them to the model or flow router."""
         workbench = {'/artifacts', '/tasks', '/team', '/usage', '/tools', '/skills'}
-        if name not in {'/new', '/model', '/reasoning', '/diff', '/sessions', '/terminal', '/files', '/bg', '/project', '/permissions', '/backlog', '/workflows', '/ship', '/delivery', '/challenger', '/storage', '/delegation', '/routes', '/guidance', '/fleet', '/quota', '/setup', '/recheck', '/retry_delivery', '/repair_plan', '/heads-up', '/missed'} | workbench:
+        if name not in {'/new', '/model', '/reasoning', '/diff', '/sessions', '/terminal', '/files', '/bg', '/project', '/permissions', '/backlog', '/workflows', '/memory', '/ship', '/delivery', '/challenger', '/storage', '/delegation', '/routes', '/guidance', '/fleet', '/quota', '/setup', '/recheck', '/retry_delivery', '/repair_plan', '/heads-up', '/missed'} | workbench:
             return False
         if arguments and name != '/missed':  # /missed takes the words the reply should have said
             self.set_status(name+' takes no arguments. Your draft has been kept.')
             return True
-        if (self.sending_message or self.busy) and name not in {'/terminal', '/files', '/bg', '/tasks', '/team', '/usage', '/quota', '/challenger', '/storage', '/ship', '/workflows', '/missed'}:
+        if (self.sending_message or self.busy) and name not in {'/terminal', '/files', '/bg', '/tasks', '/team', '/usage', '/quota', '/challenger', '/storage', '/ship', '/workflows', '/memory', '/missed'}:
             self.set_status('Wait for the current operation before using '+name+'.')
             return True
         if Path(self.selection().root).resolve() != Path(self.workspace_root).resolve():
@@ -475,6 +475,9 @@ class ConversationNavigation:
         elif name == '/workflows':
             prompt.clear()
             self.action_workflows()
+        elif name == '/memory':
+            prompt.clear()
+            self.action_memory()
         elif name == '/challenger':
             prompt.clear()
             self.action_challenger()

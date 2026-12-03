@@ -87,6 +87,7 @@ COMMANDS = (('/new', '', 'Save this conversation and start a new one'),
             ('/permissions', '', 'Inspect scope and project defaults for new conversations'),
             ('/backlog', '', 'Bind and inspect this project’s backlog graph'),
             ('/workflows', '', 'Inspect project workflows, run progress, and human gates'),
+            ('/memory', '', 'Inspect, review, withdraw, and consolidate project advisory notes'),
             ('/ship', '', 'Follow pull requests, CI triage receipts, and ship this branch'),
             ('/terminal', '', 'Inspect processes in this session'),
             ('/bg', '', 'Move the active turn to background or manage background runs'),
@@ -101,7 +102,7 @@ COMMANDS = (('/new', '', 'Save this conversation and start a new one'),
             ('/attach', '[PATH]', 'Preview and attach a file or image'),
             ('/help', '', 'Show command help'))
 CONVERSATION_COMMANDS = {'/new', '/model', '/reasoning', '/diff', '/sessions', '/project', '/permissions', '/backlog', '/terminal', '/bg', '/files', '/resume', '/attach', '/delivery'}
-CONVERSATION_COMMANDS |= {'/artifacts', '/tasks', '/team', '/usage', '/tools', '/skills', '/workflows', '/challenger', '/storage', '/ship', '/delegation', '/routes', '/guidance', '/fleet', '/quota', '/setup', '/recheck', '/retry_delivery', '/repair_plan', '/heads-up', '/missed'}
+CONVERSATION_COMMANDS |= {'/artifacts', '/tasks', '/team', '/usage', '/tools', '/skills', '/workflows', '/memory', '/challenger', '/storage', '/ship', '/delegation', '/routes', '/guidance', '/fleet', '/quota', '/setup', '/recheck', '/retry_delivery', '/repair_plan', '/heads-up', '/missed'}
 COMMAND_SHORTCUTS = {'/diff': 'F3', '/sessions': 'F1', '/terminal': 'F4', '/project': 'F5', '/files': 'F8'}
 
 

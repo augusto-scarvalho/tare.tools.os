@@ -37,6 +37,7 @@ documents are the reference.
 - [Managed skills and inert bundle snapshots](guides/SKILLS.md): `/skills` and `tare skills`; inert local bundle
   capture, configurable overlays and typed parameters, explicit upstream diffs, runtime bindings and per-session freezing.
 - [Procedural skills: deriving and running host-controlled CLI workflows](guides/SKILL_PROCEDURES.md): `tare skills derive-procedure`,
+- [Project advisory memory (`tare memory` & `/memory`)](guides/ADVISORY_MEMORY.md): scoped `project_gotcha` notes (MEM-04), frictionless agent capture, conservative `v2` withdrawal, and on-demand MEM-06 batch consolidation.
   `tare skills procedure`, and `tare workflow run-procedure`; 100% skill-agnostic pure-data local specs, isolated CLI
   contract probing, composite multimodal sheets, write-ahead `UNKNOWN` reconciliation, and when to decline or escalate.
 - [Ways of working](guides/WAYS_OF_WORKING.md): the four answer forms of a session (direct by default, three
