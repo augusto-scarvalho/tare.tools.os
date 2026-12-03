@@ -8,7 +8,7 @@ import pytest
 from graph_backlog.core import WorkGraph
 from graph_backlog.jsonutil import compute_revision_hash
 from graph_backlog.mutations import add_node_to_graph
-from relay import relay_mesh, work_sequence, work_run, human_wait
+from relay import relay_mesh, work_sequence, work_run, human_wait, work_control
 from test_work_resume import host
 from test_work_run import os_root, _git
 
@@ -351,3 +351,71 @@ def test_cli_rejects_stale_preview_before_creating_sequence(sequence, capsys):
         '--expected-selection',view['sha256'],'--format','json'])==2
     assert 'SELECTION_CHANGED' in json.loads(capsys.readouterr().out)['error']
     assert not sequence['calls'] and not (sequence['dir']/work_sequence.FILE).exists()
+
+
+def test_work_control_pause_intervene_and_resume_inside_sequence(sequence, monkeypatch):
+    """Mid-flow work_control pause, zero-token wait, intervention note, and resume inside a sequence."""
+    from compute_plane import native_models
+
+    create(sequence)
+    base_client_cls = native_models.NativeHttpClient
+    options = {'graph_path': relay_mesh.WORK_GRAPH_FILE, 'repository_root': sequence['repo']}
+    paused_once = False
+
+    class PausingHttpFixture:
+        def __new__(cls, *a, **kw):
+            inner = base_client_cls(*a, **kw)
+            orig_post = inner.post
+
+            def post(path, body, control):
+                nonlocal paused_once
+                reply = orig_post(path, body, control)
+                if not paused_once and not path.endswith('/count-tokens') and len(sequence['calls']) == 6:
+                    paused_once = True
+                    current = work_control.inspect('work-two', **options)
+                    work_control.command('work-two', 'pause', current['token'], **options)
+                return reply
+
+            inner.post = post
+            return inner
+
+    monkeypatch.setattr(native_models, 'NativeHttpClient', PausingHttpFixture)
+
+    first = work_sequence.execute(sequence['dir'])
+    assert first['status'] == 'PAUSED', first
+    assert first['completed'] == 1
+    assert len(sequence['calls']) == 6 and len(sequence['host'][4]) == 2
+    retained = copy.deepcopy(first['items'][0])
+
+    paused_view = work_control.inspect('work-two', **options)
+    assert paused_view['status'] == 'PAUSED'
+    assert paused_view['record']['receiver']
+
+    # Re-running the sequence while paused consumes zero model calls and reports WAITING.
+    waiting = work_sequence.execute(sequence['dir'])
+    assert waiting['status'] == 'PAUSED', waiting
+    assert waiting['frontier']['status'] == 'WAITING'
+    assert waiting['frontier']['waiting'] == ['work-two']
+    assert 'work-two' in work_sequence.render(waiting)
+    assert len(sequence['calls']) == 6
+
+    # Save an intervention note while paused, then explicitly authorize resume.
+    noted = work_control.command('work-two', 'intervene', paused_view['token'],
+                                 'Preserve strict newline.', **options)
+    note_id = noted['record']['pending_note']['id']
+    work_control.command('work-two', 'resume', noted['token'], **options)
+
+    train = work_run.train_dir_for('work-two')
+    origin = json.loads((train / 'WORK_RUN.json').read_bytes())
+    journal = Path(origin['implementation_custody']) / 'journal.jsonl'
+
+    final = work_sequence.execute(sequence['dir'])
+    assert final['status'] == 'COMPLETED', final
+    assert final['completed'] == 2
+    assert final['items'][0] == retained
+    assert len(sequence['calls']) == 10 and len(sequence['host'][4]) == 2
+    assert (sequence['repo'] / 'src/value.txt').read_text() == 'strict\n'
+    assert (sequence['repo'] / 'src/second.txt').read_text() == 'strict\n'
+    events = [json.loads(row)['event'] for row in journal.read_bytes().splitlines()]
+    assert [e['message_id'] for e in events if e['kind'] == 'user_message'] == [note_id]
+    assert work_run.status('work-two')['operational_control'] is None
