@@ -492,25 +492,29 @@ def test_workflows_panel_run_visual_gate_decline_reconsider_select_and_write_res
             previews = list(panel.query('#wf-gate-previews ImagePreview'))
             assert len(previews) == 2
             assert all(isinstance(p, ImagePreview) for p in previews)
+            assert all((p.thumb_width, p.thumb_height) == (32, 26) for p in previews)
+            assert {p.caption_label for p in previews} == {'variant_a', 'variant_b'}
             assert panel.query_one('#wf-gate-approve', Button).disabled is False
             assert panel.query_one('#wf-gate-decline', Button).disabled is False
             assert panel.query_one('#wf-gate-reconsider', Button).disabled is True
             assert 'pick_variant' in format_run_detail(panel.selected_run_state)
 
-            # 1. Decline gate -> HUMAN_DECLINED, Reconsider becomes enabled.
+            # 1. Decline gate -> HUMAN_DECLINED, Reconsider becomes enabled and receives keyboard focus.
             await pilot.click('#wf-gate-decline')
             await pilot.pause(); await pilot.pause()
             assert panel.selected_run_state['nodes']['pick_variant']['gate']['status'] == 'HUMAN_DECLINED'
             assert panel.query_one('#wf-gate-reconsider', Button).disabled is False
             assert panel.query_one('#wf-gate-approve', Button).disabled is True
+            assert app.focused is panel.query_one('#wf-gate-reconsider', Button)
 
-            # 2. Reconsider -> WAITING_FOR_HUMAN again with fresh CAS token.
+            # 2. Reconsider -> WAITING_FOR_HUMAN again with fresh CAS token and focus on variant selector.
             await pilot.click('#wf-gate-reconsider')
             await pilot.pause(); await pilot.pause()
             assert panel.selected_run_state['nodes']['pick_variant']['gate']['status'] == 'WAITING_FOR_HUMAN'
             assert panel.query_one('#wf-gate-approve', Button).disabled is False
+            assert app.focused is panel.query_one('#wf-gate-choice', Select)
 
-            # 3. Select variant_b and Approve gate.
+            # 3. Select variant_b and Approve gate -> focus moves safely to read-only Resume.
             panel.query_one('#wf-gate-choice', Select).value = 'variant_b'
             panel.query_one('#wf-gate-note', Input).value = 'Blue variant looks cleaner'
             await pilot.click('#wf-gate-approve')
@@ -519,6 +523,7 @@ def test_workflows_panel_run_visual_gate_decline_reconsider_select_and_write_res
             assert gate['status'] == 'HUMAN_APPROVED'
             assert gate['selected_choice'] == 'variant_b'
             assert gate['note'] == 'Blue variant looks cleaner'
+            assert app.focused is panel.query_one('#wf-run-resume', Button)
 
             # 4. Plain Resume must block fail-closed on mutating publish node without write approval.
             await pilot.click('#wf-run-resume')

@@ -90,9 +90,13 @@ class ImagePreview(Static, can_focus=True):
     '''
     BINDINGS = [('enter', 'open', 'Open image')]
 
-    def __init__(self, path):
-        super().__init__(Text(Path(path).name + ' · loading preview…', style='dim'), classes='image-preview')
+    def __init__(self, path, *, width=64, height=64, label=None):
         self.path = Path(path)
+        self.thumb_width = max(8, int(width))
+        self.thumb_height = max(8, int(height))
+        self.caption_label = str(label).strip() if label else None
+        heading = self.caption_label or self.path.name
+        super().__init__(Text(heading + ' · loading preview…', style='dim'), classes='image-preview')
         self.tooltip = f'Open {self.path} in the system image viewer'
 
     def on_mount(self):
@@ -100,12 +104,19 @@ class ImagePreview(Static, can_focus=True):
 
     def load(self):
         try:
-            (width, height), picture = thumbnail(self.path)
-            caption = Text(f'\n{self.path.name} · {width}×{height} · click to open', style='dim')
+            (width, height), picture = thumbnail(self.path, width=self.thumb_width, height=self.thumb_height)
+            if self.caption_label:
+                caption = Text(f'\n{self.caption_label[:22]} · {width}×{height}', style='dim')
+            else:
+                caption = Text(f'\n{self.path.name} · {width}×{height} · click to open', style='dim')
             body = Text.assemble(picture, caption)
         except Exception as exc:  # a broken or unsupported file must not break the conversation
-            body = Text(f'{self.path.name} · no preview ({type(exc).__name__}) · click to open', style='dim')
-        self.app.call_from_thread(self.update, body)
+            heading = self.caption_label or self.path.name
+            body = Text(f'{heading} · no preview ({type(exc).__name__}) · click to open', style='dim')
+        try:
+            self.app.call_from_thread(self.update, body)
+        except (RuntimeError, LookupError):
+            pass
 
     def on_click(self, event):
         event.stop()

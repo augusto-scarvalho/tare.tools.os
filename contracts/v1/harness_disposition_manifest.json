@@ -2361,8 +2361,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 5086,
-      "sha256": "81957c1f2715ea64b1767008c4602c04dc216e7ee88c93c90c976e9e39ad6767"
+      "size_bytes": 5664,
+      "sha256": "9ac9f256b773f4e2be2e42e95121375396bd2726384256ecf449fc0d63dd33b0"
     },
     {
       "name": "console_models.py",
@@ -4621,8 +4621,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 35421,
-      "sha256": "531538d54e2567d4e2455546b43fa937ae8382d68aa630b46800125da8cfb0c9"
+      "size_bytes": 36284,
+      "sha256": "99f9e62011eb332f9f3dabc876d021cfd7d28ac595e3f129454238d1d0ffab1e"
     }
   ]
 }
