@@ -82,7 +82,7 @@ def configuration(value):
             'schema', 'role', 'repositories', 'writable', 'verifiers', 'index_states',
             'context_policy', 'specgraph_edit_context', 'typed_output', 'input_artifacts', 'capabilities', 'terminal', 'project_graph',
             'folder_access', 'instruction_repositories', 'command_protection', 'command_context', 'command_runtimes', 'project_admission', 'shared_context', 'delegated_verifiers',
-            'same_family_audit', 'managed_skills', 'auto_skills', 'agent_signals', 'image_inspection', 'file_confinement'}):
+            'same_family_audit', 'managed_skills', 'auto_skills', 'guidance_technique', 'agent_signals', 'image_inspection', 'file_confinement'}):
         raise ValueError('explicit_native_agent_configuration_required')
     if 'file_confinement' in value:
         fc_val = value['file_confinement']
@@ -213,6 +213,9 @@ def configuration(value):
         value = {**value, 'managed_skills': validate_skill_ids(value['managed_skills'])}
     if 'auto_skills' in value and type(value['auto_skills']) is not bool:
         raise ValueError('native_agent_auto_skills_boolean_required')
+    if value.get('guidance_technique') is not None:
+        from .guidance_eval import validate_technique_id
+        value = {**value, 'guidance_technique': validate_technique_id(value['guidance_technique'])}
     if value.get('image_inspection') is not None:
         from .vision_tools import validate_image_inspection_config
         value = {**value, 'image_inspection': validate_image_inspection_config(value['image_inspection'], role=role)}
@@ -574,6 +577,18 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
             if owned := saved_guidance()['variables']:
                 state['guidance_variables'] = owned
             effective_role = state.get('conversation_role') or config['role']
+            if continuation:
+                parent_tid = (parent.get('guidance_technique') or {}).get('id')
+                if config.get('guidance_technique') and config.get('guidance_technique') != parent_tid:
+                    raise ValueError('Cannot change guidance_technique across provider continuation.')
+                if isinstance(parent_tid, str) and parent_tid:
+                    from .guidance_eval import resolve_session_technique
+                    state['guidance_technique'] = resolve_session_technique(parent_tid, role=effective_role)
+            elif config.get('guidance_technique'):
+                from .guidance_eval import resolve_session_technique
+                state['guidance_technique'] = resolve_session_technique(
+                    config['guidance_technique'], role=effective_role,
+                )
             if inherited_managed_skills is not None and (config.get('managed_skills') or config.get('auto_skills')):
                 raise ValueError('Cannot combine config.managed_skills or auto_skills with inherited_managed_skills.')
             if continuation:
@@ -1097,6 +1112,9 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                     ((' ' + conversation_guidance)
                      if state.get('conversation_flow') and not state.get('conversation_role') else '') +
                     ''.join(' ' + fill(text['text'], found) for text in state.get('common_guidance', ())) +
+                    ((' ' + fill(state['guidance_technique']['text'], found))
+                     if (state.get('guidance_technique') or {}).get('applied')
+                     and state['guidance_technique'].get('text') else '') +
                     (managed_skills_block(
                         state.get('managed_skills', ()),
                         delegated_pool=(
