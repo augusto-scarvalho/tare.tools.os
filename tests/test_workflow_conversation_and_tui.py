@@ -677,4 +677,3 @@ def test_workflows_panel_preview_key_refreshes_on_new_gate_digest_and_rejects_es
     imgs2 = _gate_image_paths(gate2, run_dir=run_dir, workspace_root=ws)
     key2 = (gate2['request_sha256'], *((str(p), d) for _, p, d in imgs2))
     assert key1 != key2
-
