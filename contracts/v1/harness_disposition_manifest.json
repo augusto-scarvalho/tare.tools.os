@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 457,
+  "total_modules": 458,
   "modules": [
     {
       "name": "acceptances.py",
@@ -2131,8 +2131,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 88492,
-      "sha256": "3c48ae3f3ac2a657ba777739ad36ffa5457ceb31c572f5bd421eefaa7f5eb0a1"
+      "size_bytes": 88775,
+      "sha256": "c5f0f5a80ac924ad6914f7d20561bcf41b52aa0941321229046f659a3125fb53"
     },
     {
       "name": "cli_discovery.py",
@@ -2501,8 +2501,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns the terminal UI surface for Ship state inspection and explicit alert management.",
-      "size_bytes": 14181,
-      "sha256": "47ca21752763f51429e935ef57e26c92170487dc108b77cab7cb39e36e5aa071"
+      "size_bytes": 16018,
+      "sha256": "e063738e131413a1f52db832cb207deb88669578a32cf784ddf6f2816cb7d585"
     },
     {
       "name": "console_skills.py",
@@ -3991,8 +3991,18 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns Ship diagnosis, bounded fix rounds, proposal-first push approval, allowlisted git/gh boundaries, and backlog item linking.",
-      "size_bytes": 69558,
-      "sha256": "15a72b9ec7704689aef92625dd21a84f55ca3654dab83d7218579b6661727160"
+      "size_bytes": 72679,
+      "sha256": "e23ae88ee95dfd1617f6cf1d79a65252e07ab5be704609c16154b6b5643f0e47"
+    },
+    {
+      "name": "ship_review.py",
+      "path": "tare.tools.os/relay/ship_review.py",
+      "summary": "Ship Phase 2 proposal-first pull request review comment loop, isolated Work execution, stacked PRs, and thread replies (SPEC-OS-SHIP-001 AC-17).",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns Ship review comment ingestion, untrusted quoting, bounded proposal-first approval, and allowlisted thread replies.",
+      "size_bytes": 54488,
+      "sha256": "0e14a8b73dc8feca258d0946422777cf3cbe158ca44f3a80ebb2bb44489e19a9"
     },
     {
       "name": "ship_state.py",
@@ -4001,8 +4011,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns durable Ship state under the alerts lock, idempotent PR resume, CLI dispatch, and TUI flow recovery.",
-      "size_bytes": 57853,
-      "sha256": "48eb4845b579b48a3739f832599a266014ec594c69fe3ba7ab1a058f73014d47"
+      "size_bytes": 62260,
+      "sha256": "1f1fd2c7971512d9cab85181068fff1968eabcf0cd2c75bfbb502e37db6b39f2"
     },
     {
       "name": "ship_triage.py",

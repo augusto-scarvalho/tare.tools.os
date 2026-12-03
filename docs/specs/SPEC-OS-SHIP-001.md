@@ -53,6 +53,10 @@ tare ship rerun --pr N [-R OWNER/REPO] --mode strict|merge_then_fix [--decided-b
 tare ship fix --pr N [-R OWNER/REPO] [--repo-dir DIR]           diagnose and build a verified local fix candidate awaiting push approval (AC-14, AC-15)
 tare ship approve-fix --pr N [-R OWNER/REPO] [--repo-dir DIR]   explicitly publish a verified local candidate (owned push or stacked PR, AC-14, AC-16)
 tare ship reject-fix --pr N [-R OWNER/REPO] [--reason TEXT]     discard a pending local fix candidate without pushing
+tare ship review --pr N [-R OWNER/REPO] [--thread-id ID]        turn one actionable review comment into a Work and proposal awaiting approval (AC-17)
+tare ship approve-review --pr N [-R OWNER/REPO] [--repo-dir DIR]
+                                                                explicitly publish an approved review change (if any) and reply in its thread (AC-17)
+tare ship reject-review --pr N [-R OWNER/REPO] [--reason TEXT]  discard a pending review proposal without pushing or replying
 tare ci pr ...                                                  unchanged surface, generalized (AC-01, AC-02, AC-07)
 tare ci dismiss KEY                                             end one alert (AC-06)
 tare ci check --prune                                           drop alerts whose subject is gone (AC-06)
