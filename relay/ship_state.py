@@ -71,6 +71,21 @@ def _ship_config():
     return module
 
 
+def _ship_fix():
+    if __package__:
+        from . import ship_fix
+        return ship_fix
+    if 'relay.ship_fix' in sys.modules:
+        return sys.modules['relay.ship_fix']
+    if 'ship_fix' in sys.modules:
+        return sys.modules['ship_fix']
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('ship_fix', Path(__file__).with_name('ship_fix.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def flow_root():
     from .native_installation import storage_root
     return storage_root() / 'ship-flows'
@@ -189,12 +204,20 @@ def record_ship(key, updates):
             'merge_method': existing.get('merge_method'),
             'after_merge': existing.get('after_merge'),
             'revert_proposal': existing.get('revert_proposal'),
+            'fix_proposal': existing.get('fix_proposal'),
+            'fix_history': list(existing.get('fix_history') or []),
+            'rerun_history': list(existing.get('rerun_history') or []),
+            'backlog_items': list(existing.get('backlog_items') or []),
+            'diagnosis': existing.get('diagnosis'),
             'updated_at': int(time.time()),
         }
         for field, val in updates.items():
             if field == 'receipts':
                 continue
-            if val is not None or field in {'substate', 'class', 'reason', 'decided_by', 'rerun_mode', 'merge_method', 'after_merge', 'revert_proposal'}:
+            if val is not None or field in {
+                'substate', 'class', 'reason', 'decided_by', 'rerun_mode', 'merge_method',
+                'after_merge', 'revert_proposal', 'fix_proposal', 'diagnosis',
+            }:
                 merged[field] = val
         merged['receipts'] = receipts
         merged['updated_at'] = int(time.time())
@@ -330,6 +353,24 @@ def has_pending_revert_proposal(record):
         return False
     proposal = record.get('revert_proposal')
     return isinstance(proposal, dict) and proposal.get('status') == 'NEEDS_OPERATOR_APPROVAL'
+
+
+def has_pending_fix_proposal(record):
+    """True when a Ship record has a verified local fix candidate awaiting push confirmation (AC-14)."""
+    if not isinstance(record, dict):
+        return False
+    proposal = record.get('fix_proposal')
+    return isinstance(proposal, dict) and proposal.get('status') == 'NEEDS_PUSH_APPROVAL'
+
+
+def has_paused_strict_rerun(record):
+    """True when a `strict` diagnostic rerun paused auto-merge and awaits settlement before restoring it (AC-13)."""
+    if not isinstance(record, dict):
+        return False
+    for entry in reversed(list(record.get('rerun_history') or ())):
+        if isinstance(entry, dict) and entry.get('auto_merge_disabled') and not entry.get('auto_merge_restored'):
+            return True
+    return False
 
 
 def build_revert_proposal(*, repo, base, number, merge_commit, failed_runs, receipts=(), merge_method=None):
@@ -899,6 +940,11 @@ def inspect_flow(directory):
                 'merge_commit': live.get('merge_commit'),
                 'after_merge': live.get('after_merge'),
                 'revert_proposal': live.get('revert_proposal'),
+                'fix_proposal': live.get('fix_proposal'),
+                'diagnosis': live.get('diagnosis'),
+                'backlog_items': live.get('backlog_items') or [],
+                'round': live.get('round', 0),
+                'rounds': live.get('rounds', 3),
                 'receipts': live.get('receipts') or [], 'reason': live.get('reason') or state.get('reason', '')}
     return state
 
@@ -995,6 +1041,15 @@ def render(result):
             f"Revert proposal ({proposal.get('status', 'NEEDS_OPERATOR_APPROVAL')}): "
             f"{proposal.get('suggested_command', '')}"
         )
+    fix_prop = result.get('fix_proposal')
+    if isinstance(fix_prop, dict):
+        lines.append(
+            f"Fix candidate ({fix_prop.get('status', 'NEEDS_PUSH_APPROVAL')}, "
+            f"{(fix_prop.get('candidate_commit') or '')[:8]}, {fix_prop.get('target_action', '')}): "
+            f"{fix_prop.get('suggested_command', '')}"
+        )
+    if result.get('backlog_items'):
+        lines.append('Backlog items: ' + ', '.join(str(x) for x in result['backlog_items']))
     if result.get('receipts'):
         lines.append('Receipts: ' + ', '.join(result['receipts']))
     if result.get('invocation_id'):
@@ -1018,6 +1073,8 @@ def format_status(records=None):
         branch = rec.get('branch') or ''
         receipts = len(rec.get('receipts') or [])
         line = f'- [{tag}] {repo} {num}' + (f' ({branch})' if branch else '')
+        if has_pending_fix_proposal(rec):
+            line += ' · FIX PROPOSAL (needs push approval)'
         if has_pending_revert_proposal(rec):
             line += ' · REVERT PROPOSAL (needs operator approval)'
         if receipts:
@@ -1107,6 +1164,63 @@ def main(argv=None):
                 print(json.dumps({'status': 'ERROR', 'error': msg}, ensure_ascii=False))
             else:
                 print(f'tare ship after-merge: {msg}', file=sys.stderr)
+            return 1
+
+    if argv and argv[0] in ('fix', 'rerun', 'approve-fix', 'reject-fix'):
+        subcmd = argv[0]
+        sf = _ship_fix()
+        fp = argparse.ArgumentParser(
+            prog=f'tare ship {subcmd}',
+            description='Ship Phase 2 diagnosis, rerun, and proposal-first fix loop (SPEC-OS-SHIP-001 AC-13 to AC-16).',
+        )
+        fp.add_argument('--repo-dir', type=Path, default=Path.cwd())
+        fp.add_argument('-R', '--repo', help='GitHub repository as OWNER/REPO')
+        fp.add_argument('--pr', type=int, required=True, help='Tracked pull request number')
+        if subcmd == 'rerun':
+            fp.add_argument('--mode', choices=('strict', 'merge_then_fix'), help='Diagnostic rerun mode (AC-13)')
+            fp.add_argument('--decided-by', choices=('coordinator', 'jev', 'operator'), default='operator')
+            fp.add_argument('--run-id', help='Explicit failed run id (default: latest triage receipt)')
+            fp.add_argument('--attempt', type=int, help='Explicit attempt number')
+            fp.add_argument('--restore-auto-merge', action='store_true', help='Restore auto-merge paused by strict rerun')
+        elif subcmd == 'fix':
+            fp.add_argument('--max-rounds', type=int, help='Override bounded fix round ceiling')
+        elif subcmd == 'reject-fix':
+            fp.add_argument('--reason', default='', help='Optional rejection reason')
+        fp.add_argument('--format', choices=('text', 'json'), default='text')
+        fargs = fp.parse_args(argv[1:])
+        try:
+            rdir = fargs.repo_dir.resolve()
+            if subcmd == 'rerun':
+                if fargs.restore_auto_merge:
+                    res = sf.restore_strict_auto_merge(rdir, repo=fargs.repo, pr_number=fargs.pr)
+                else:
+                    res = sf.request_diagnostic_rerun(
+                        rdir, repo=fargs.repo, pr_number=fargs.pr, mode=fargs.mode,
+                        decided_by=fargs.decided_by, run_id=fargs.run_id, attempt=fargs.attempt,
+                    )
+            elif subcmd == 'fix':
+                res = sf.propose_fix(rdir, repo=fargs.repo, pr_number=fargs.pr, max_rounds=fargs.max_rounds)
+            elif subcmd == 'approve-fix':
+                res = sf.approve_fix(rdir, repo=fargs.repo, pr_number=fargs.pr)
+            else:
+                res = sf.reject_fix(rdir, repo=fargs.repo, pr_number=fargs.pr, reason=fargs.reason)
+            if fargs.format == 'json':
+                print(json.dumps(res, ensure_ascii=False))
+            else:
+                print(render(res.get('record') or res))
+            ok_statuses = {
+                'RERUN_STARTED', 'AUTO_MERGE_RESTORED', 'NEEDS_PUSH_APPROVAL',
+                'PUSHED', 'STACKED_PR_OPENED', 'FIX_REJECTED',
+                'FLAKY_BACKLOG_LINKED', 'BASE_RED_DEFERRED', 'REMOTE_MOVED_RETRIAGED',
+            }
+            return 0 if res.get('status') in ok_statuses else 1
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            detail = getattr(exc, 'stderr', '') or ''
+            msg = f'{exc} {detail}'.strip()
+            if fargs.format == 'json':
+                print(json.dumps({'status': 'ERROR', 'error': msg}, ensure_ascii=False))
+            else:
+                print(f'tare ship {subcmd}: {msg}', file=sys.stderr)
             return 1
 
     parser = argparse.ArgumentParser(
