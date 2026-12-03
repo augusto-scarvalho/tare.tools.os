@@ -77,6 +77,12 @@ _ALLOWED_GH_PAIRS = frozenset({
     ('run', 'view'),
 })
 _FORBIDDEN_GH_FLAGS = frozenset({'--approve', '--admin', '--bypass', '--rebase'})
+_GH_API_READ_RE = re.compile(
+    r'^repos/(?P<owner>[A-Za-z0-9._-]+)/(?P<repo>[A-Za-z0-9._-]+)/pulls/(?P<pr>[1-9][0-9]*)/(?:comments|reviews)(?:\?per_page=100(?:&page=[1-9][0-9]*)?)?$'
+)
+_GH_API_REPLY_RE = re.compile(
+    r'^repos/(?P<owner>[A-Za-z0-9._-]+)/(?P<repo>[A-Za-z0-9._-]+)/pulls/(?P<pr>[1-9][0-9]*)/comments/(?P<cid>[1-9][0-9]*)/replies$'
+)
 
 
 def _ci_watch():
@@ -192,11 +198,77 @@ def run_git(cwd, *args: str) -> str:
     return _ci_watch().git_in(cwd, *args)
 
 
+def _validate_gh_api(seq: list[str]) -> None:
+    """Strictly validate `gh api` calls for AC-17: read-only PR comments/reviews GET and inline thread replies POST only.
+
+    Structurally refuses PR self-approval (`pulls/.../reviews` POST), fork workflow approvals (`actions/runs/.../approve`),
+    GraphQL, local-file field uploads (`-F`/`--field`/`--input`), and unrecognized flags or endpoints.
+    """
+    method: str | None = None
+    endpoint: str | None = None
+    raw_fields: list[str] = []
+    i = 1
+    while i < len(seq):
+        tok = seq[i]
+        if tok in ('-X', '--method'):
+            if method is not None or i + 1 >= len(seq):
+                raise ValueError('SHIP_GH_API_METHOD_INVALID')
+            method = seq[i + 1].strip().upper()
+            i += 2
+        elif tok.startswith('--method='):
+            if method is not None:
+                raise ValueError('SHIP_GH_API_METHOD_INVALID')
+            method = tok.split('=', 1)[1].strip().upper()
+            i += 1
+        elif tok in ('-f', '--raw-field'):
+            if i + 1 >= len(seq):
+                raise ValueError('SHIP_GH_API_FIELD_INVALID')
+            raw_fields.append(seq[i + 1])
+            i += 2
+        elif tok.startswith('--raw-field='):
+            raw_fields.append(tok.split('=', 1)[1])
+            i += 1
+        elif tok.startswith('-'):
+            raise ValueError(f'SHIP_GH_API_FLAG_REFUSED: {tok!r}')
+        else:
+            if endpoint is not None:
+                raise ValueError(f'SHIP_GH_API_EXTRA_ARGUMENT: {tok!r}')
+            endpoint = tok
+            i += 1
+
+    if not endpoint:
+        raise ValueError('SHIP_GH_API_ENDPOINT_REQUIRED')
+
+    m_read = _GH_API_READ_RE.fullmatch(endpoint)
+    if m_read:
+        if m_read.group('owner') in ('.', '..') or m_read.group('repo') in ('.', '..'):
+            raise ValueError(f'SHIP_GH_API_ENDPOINT_REFUSED: {endpoint!r}')
+        eff_method = method or 'GET'
+        if eff_method != 'GET' or raw_fields:
+            raise ValueError(f'SHIP_GH_API_READ_WRITE_REFUSED: {eff_method} {endpoint}')
+        return
+
+    m_reply = _GH_API_REPLY_RE.fullmatch(endpoint)
+    if m_reply:
+        if m_reply.group('owner') in ('.', '..') or m_reply.group('repo') in ('.', '..'):
+            raise ValueError(f'SHIP_GH_API_ENDPOINT_REFUSED: {endpoint!r}')
+        if method != 'POST':
+            raise ValueError(f'SHIP_GH_API_REPLY_METHOD_REFUSED: {method!r}')
+        if len(raw_fields) != 1 or not raw_fields[0].startswith('body=') or not raw_fields[0][5:].strip():
+            raise ValueError('SHIP_GH_API_REPLY_BODY_REQUIRED')
+        return
+
+    raise ValueError(f'SHIP_GH_API_ENDPOINT_REFUSED: {endpoint!r}')
+
+
 def run_gh(args: list[str] | tuple[str, ...], cwd) -> str:
     """Execute one allowlisted `gh` command through `ci_watch.gh`; forbids self-approval, admin bypass, and rebase."""
     seq = [str(a) for a in args]
     if len(seq) < 2:
         raise ValueError('SHIP_GH_COMMAND_EMPTY')
+    if seq[0] == 'api':
+        _validate_gh_api(seq)
+        return _ci_watch().gh(seq, cwd)
     pair = (seq[0], seq[1])
     if pair not in _ALLOWED_GH_PAIRS:
         raise ValueError(f'SHIP_GH_COMMAND_REFUSED: {pair!r}')

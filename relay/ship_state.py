@@ -86,6 +86,21 @@ def _ship_fix():
     return module
 
 
+def _ship_review():
+    if __package__:
+        from . import ship_review
+        return ship_review
+    if 'relay.ship_review' in sys.modules:
+        return sys.modules['relay.ship_review']
+    if 'ship_review' in sys.modules:
+        return sys.modules['ship_review']
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('ship_review', Path(__file__).with_name('ship_review.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def flow_root():
     from .native_installation import storage_root
     return storage_root() / 'ship-flows'
@@ -206,6 +221,8 @@ def record_ship(key, updates):
             'revert_proposal': existing.get('revert_proposal'),
             'fix_proposal': existing.get('fix_proposal'),
             'fix_history': list(existing.get('fix_history') or []),
+            'review_proposal': existing.get('review_proposal'),
+            'review_history': list(existing.get('review_history') or []),
             'rerun_history': list(existing.get('rerun_history') or []),
             'backlog_items': list(existing.get('backlog_items') or []),
             'diagnosis': existing.get('diagnosis'),
@@ -216,10 +233,15 @@ def record_ship(key, updates):
                 continue
             if val is not None or field in {
                 'substate', 'class', 'reason', 'decided_by', 'rerun_mode', 'merge_method',
-                'after_merge', 'revert_proposal', 'fix_proposal', 'diagnosis',
+                'after_merge', 'revert_proposal', 'fix_proposal', 'review_proposal', 'diagnosis',
             }:
                 merged[field] = val
         merged['receipts'] = receipts
+        if merged.get('state') in TERMINAL_STATES:
+            if 'fix_proposal' not in updates:
+                merged['fix_proposal'] = None
+            if 'review_proposal' not in updates:
+                merged['review_proposal'] = None
         merged['updated_at'] = int(time.time())
         ships[key] = merged
         saved['record'] = merged
@@ -245,6 +267,8 @@ def mark_terminal(key, state, *, reason='', repo=None, number=None, branch=None,
         'repo_dir': rec_dir,
         'state': state,
         'substate': None,
+        'fix_proposal': None,
+        'review_proposal': None,
         'reason': reason,
     })
     if rec_number is not None:
@@ -361,6 +385,14 @@ def has_pending_fix_proposal(record):
         return False
     proposal = record.get('fix_proposal')
     return isinstance(proposal, dict) and proposal.get('status') == 'NEEDS_PUSH_APPROVAL'
+
+
+def has_pending_review_proposal(record):
+    """True when a Ship record has a prepared review response awaiting push/reply approval (AC-17)."""
+    if not isinstance(record, dict):
+        return False
+    proposal = record.get('review_proposal')
+    return isinstance(proposal, dict) and proposal.get('status') == 'NEEDS_REVIEW_APPROVAL'
 
 
 def has_paused_strict_rerun(record):
@@ -941,6 +973,7 @@ def inspect_flow(directory):
                 'after_merge': live.get('after_merge'),
                 'revert_proposal': live.get('revert_proposal'),
                 'fix_proposal': live.get('fix_proposal'),
+                'review_proposal': live.get('review_proposal'),
                 'diagnosis': live.get('diagnosis'),
                 'backlog_items': live.get('backlog_items') or [],
                 'round': live.get('round', 0),
@@ -1048,6 +1081,14 @@ def render(result):
             f"{(fix_prop.get('candidate_commit') or '')[:8]}, {fix_prop.get('target_action', '')}): "
             f"{fix_prop.get('suggested_command', '')}"
         )
+    rev_prop = result.get('review_proposal')
+    if isinstance(rev_prop, dict):
+        commit_tag = f", {(rev_prop.get('candidate_commit') or '')[:8]}" if rev_prop.get('candidate_commit') else ''
+        lines.append(
+            f"Review proposal ({rev_prop.get('status', 'NEEDS_REVIEW_APPROVAL')}, "
+            f"thread {rev_prop.get('thread_id')}{commit_tag}, {rev_prop.get('target_action', '')}): "
+            f"{rev_prop.get('suggested_command', '')}"
+        )
     if result.get('backlog_items'):
         lines.append('Backlog items: ' + ', '.join(str(x) for x in result['backlog_items']))
     if result.get('receipts'):
@@ -1075,6 +1116,8 @@ def format_status(records=None):
         line = f'- [{tag}] {repo} {num}' + (f' ({branch})' if branch else '')
         if has_pending_fix_proposal(rec):
             line += ' · FIX PROPOSAL (needs push approval)'
+        if has_pending_review_proposal(rec):
+            line += ' · REVIEW PROPOSAL (needs approval)'
         if has_pending_revert_proposal(rec):
             line += ' · REVERT PROPOSAL (needs operator approval)'
         if receipts:
@@ -1218,6 +1261,52 @@ def main(argv=None):
             detail = getattr(exc, 'stderr', '') or ''
             msg = f'{exc} {detail}'.strip()
             if fargs.format == 'json':
+                print(json.dumps({'status': 'ERROR', 'error': msg}, ensure_ascii=False))
+            else:
+                print(f'tare ship {subcmd}: {msg}', file=sys.stderr)
+            return 1
+
+    if argv and argv[0] in ('review', 'approve-review', 'reject-review'):
+        subcmd = argv[0]
+        sr = _ship_review()
+        rp = argparse.ArgumentParser(
+            prog=f'tare ship {subcmd}',
+            description='Ship Phase 2 proposal-first pull request review loop (SPEC-OS-SHIP-001 AC-17).',
+        )
+        rp.add_argument('--repo-dir', type=Path, default=Path.cwd())
+        rp.add_argument('-R', '--repo', help='GitHub repository as OWNER/REPO')
+        rp.add_argument('--pr', type=int, required=True, help='Tracked pull request number')
+        if subcmd == 'review':
+            rp.add_argument('--thread-id', type=int, help='Specific inline review thread root comment id')
+            rp.add_argument('--max-rounds', type=int, help='Override bounded review round ceiling per thread')
+        elif subcmd == 'reject-review':
+            rp.add_argument('--reason', default='', help='Optional rejection reason')
+        rp.add_argument('--format', choices=('text', 'json'), default='text')
+        rargs = rp.parse_args(argv[1:])
+        try:
+            rdir = rargs.repo_dir.resolve()
+            if subcmd == 'review':
+                res = sr.propose_review_response(
+                    rdir, repo=rargs.repo, pr_number=rargs.pr,
+                    thread_id=rargs.thread_id, max_rounds=rargs.max_rounds,
+                )
+            elif subcmd == 'approve-review':
+                res = sr.approve_review_response(rdir, repo=rargs.repo, pr_number=rargs.pr)
+            else:
+                res = sr.reject_review_response(rdir, repo=rargs.repo, pr_number=rargs.pr, reason=rargs.reason)
+            if rargs.format == 'json':
+                print(json.dumps(res, ensure_ascii=False))
+            else:
+                print(render(res.get('record') or res))
+            ok_statuses = {
+                'NO_ACTIONABLE_COMMENTS', 'NEEDS_REVIEW_APPROVAL',
+                'REVIEW_REPLIED', 'REVIEW_REJECTED', 'REMOTE_MOVED_RETRIAGED',
+            }
+            return 0 if res.get('status') in ok_statuses else 1
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            detail = getattr(exc, 'stderr', '') or ''
+            msg = f'{exc} {detail}'.strip()
+            if rargs.format == 'json':
                 print(json.dumps({'status': 'ERROR', 'error': msg}, ensure_ascii=False))
             else:
                 print(f'tare ship {subcmd}: {msg}', file=sys.stderr)

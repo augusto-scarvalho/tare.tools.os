@@ -312,13 +312,24 @@ def stop_hook(stdin):
         if not isinstance(rec, dict) or rec.get('session') != session_id:
             continue
         state = rec.get('state')
-        if state in ship_mod.NON_BLOCKING_STATES:
+        needs_decision = (
+            state in ship_mod.DECISION_STATES
+            or ship_mod.has_pending_revert_proposal(rec)
+            or (
+                state not in ship_mod.TERMINAL_STATES
+                and (
+                    ship_mod.has_pending_fix_proposal(rec)
+                    or ship_mod.has_pending_review_proposal(rec)
+                )
+            )
+        )
+        if needs_decision:
+            blocking_ships.append((key, rec))
+        elif state in ship_mod.NON_BLOCKING_STATES:
             if rec.get('repo') and rec.get('number') is not None:
                 non_blocking_prs.add((rec['repo'], int(rec['number'])))
             if rec.get('repo') and rec.get('branch'):
                 non_blocking_branches.add((rec['repo'], rec['branch']))
-        elif state in ship_mod.DECISION_STATES or ship_mod.has_pending_revert_proposal(rec) or ship_mod.has_pending_fix_proposal(rec):
-            blocking_ships.append((key, rec))
 
     def _masked_by_waiting_ship(alert):
         repo = alert.get('repo')
