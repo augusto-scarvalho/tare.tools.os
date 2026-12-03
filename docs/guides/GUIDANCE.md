@@ -155,12 +155,12 @@ CLI version each text was read from, how, and when.
 
 There are two kinds of reading:
 
-- **Without tokens, at every start.** For Claude Code and Codex.
-- **With one small real call, once per CLI version.** For Claude Code and AGY, when the installed version differs
-  from that of the last real reading. The call goes to the CLI's cheapest ready route (Claude Haiku; for AGY, the
-  low tier of its Gemini Flash route) at low effort, and costs a few hundred tokens. If it fails, for example
-  because a quota is spent, the panel keeps the last reading and says the real call could not be made. tare tries
-  again at the next start, never more than once per start.
+- **Without tokens, at every start.** For Claude Code, Codex and AGY.
+- **With one small real call, once per CLI version.** For Claude Code only, when the installed version differs
+  from that of the last real reading. The call goes to Claude Code's cheapest ready route (Claude Haiku) at low
+  effort, costs a few hundred tokens, and records which model ran it so the panel shows it beside the version. If it
+  fails, for example because a quota is spent, the panel keeps the last reading and says the real call could not be
+  made. tare tries again at the next start, never more than once per start.
 
 What each reading does for each CLI:
 
@@ -172,23 +172,25 @@ What each reading does for each CLI:
     takes about two seconds.
 - **Claude Code, real call.** The real call makes one small request, and tare's add-on records every block as it
   is sent.
-  - Some blocks Claude Code adds only to a real call. On 2.1.322 that was the reminder of how many tokens are
-    left.
-  - The panel marks those blocks "Seen only in a real call". Like other blocks of their kind, they can be removed
-    or replaced.
+  - Some blocks Claude Code adds only to a real call. On 2.1.322+ that was the reminder of how many tokens are
+    left (`total_tokens_reminder`).
+  - The panel marks those blocks "Seen only in a real call" (naming the model used). Removing `total_tokens_reminder`
+    uses Claude Code's official `CLAUDE_CODE_TOTAL_TOKENS_REMINDER=off` env switch without turning on hooks; replacing
+    it or changing other blocks uses the add-on.
 - **Codex, without tokens.** tare asks Codex to show what it would send (`codex debug prompt-input`); nothing is
   sent.
   - It does this as tare's real call would: with the skills installed on this machine, but without your login or
     your Codex settings file.
   - On Codex 0.166.0 every block matched what a real call sent. It takes about a second.
-- **AGY, real call.** AGY offers no way to see what it adds without a call. tare makes one small real call and
-  reads only the record AGY keeps of that call.
+- **AGY, without tokens.** tare starts AGY with its usual settings in Gemini API-key mode (isolated temporary home
+  and synthetic key), pointed at a recorder on this machine (`GOOGLE_GEMINI_BASE_URL` on `127.0.0.1`) that refuses
+  every request.
+  - Nothing leaves the computer, no tokens are spent, and no conversation is written to your AGY history.
   - It finds the frames around tare's text, a block with your local time, a block about the model selection, and
-    the tools AGY adds.
+    the tools AGY adds — matching a real call block for block (and confirming saved AGY permission rules are not sent
+    to the model).
   - None of them can be changed.
-  - The same record holds your saved AGY permission rules. Nothing shows whether they reach the model, so tare
-    does not list them.
-- **AGY, until the first real call works.** The panel shows what AGY 1.5.7 sent on 2026-11-12, marked as such.
+- **AGY, until the first reading succeeds.** The panel shows what AGY 1.5.7 sent on 2026-11-12, marked as such.
 
 Values that belong to your machine or to the day, such as your email, folders, dates, times, token counts and model
 names, are shown as placeholders like `<account email>`. That way two readings of the same CLI version match.
@@ -212,11 +214,13 @@ distinct block is kept, so the list stays short.
   (`attachment:…`, such as the environment, model and date blocks, or the frame around the context) can be
   removed or replaced. System blocks, the text around the blocks and tool descriptions can only be read. A block
   type a newer Claude Code adds appears by itself, with the controls of its kind.
-- **Claude Code's hooks.** tare applies a Claude choice through a small add-on that only works while Claude Code's
-  hooks are on. For some calls tare normally keeps them off: summaries, and calls that offer the model no tools,
-  such as the heads-up notes. **While a Claude choice is saved, tare turns the hooks on for those calls too.** That
-  also runs the hooks of the plugins built into Claude Code (on 2.1.322: agents-md, telemetry, privacy,
-  plugin-authoring), which already run on every Claude call that offers tools.
+- **Claude Code's hooks.** Removing `attachment:total_tokens_reminder` uses Claude Code's official
+  `CLAUDE_CODE_TOTAL_TOKENS_REMINDER=off` env switch and does not turn hooks on when it is the only Claude choice.
+  Other Claude choices travel through a small add-on that only works while Claude Code's hooks are on. For some calls
+  tare normally keeps them off: summaries, and calls that offer the model no tools, such as the heads-up notes.
+  **While a mod-backed Claude choice is saved, tare turns the hooks on for those calls too.** That also runs the hooks
+  of the plugins built into Claude Code (on 2.1.322: agents-md, telemetry, privacy, plugin-authoring), which already
+  run on every Claude call that offers tools.
 - **Claude Code versions.** A Claude Code older than 2.1.322 refuses a choice.
 - **Codex.** The skills list, the sandbox and escalation rules, the collaboration mode and the environment block
   can be removed. None can be replaced. tare leaves the skills list out by default (above). Before the first call with a removal on a new Codex version, tare checks

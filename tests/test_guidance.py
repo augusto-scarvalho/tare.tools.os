@@ -29,8 +29,8 @@ async def highlight(pilot, panel, options, key):
     raise AssertionError(f'the panel never showed {key}')
 
 
-def reading(date="Today's date is <date>.", extra=()):
-    """What compute_plane.vendor_guidance.read returns, for two CLIs (texts already with placeholders)."""
+def reading(date="Today's date is <date>.", extra=(), agy_tool='Manage background tasks.'):
+    """What compute_plane.vendor_guidance.read returns, for three CLIs (texts already with placeholders)."""
     return {'cli://claude': {'cli': 'Claude Code', 'cli_version': '2.1.322', 'note': 'Read on this machine.',
                              'items': [
         {'id': 'system:2', 'title': 'System text: You are a Claude agent.', 'sent_as': 'system block 2',
@@ -42,24 +42,22 @@ def reading(date="Today's date is <date>.", extra=()):
             'cli://codex': {'cli': 'Codex', 'cli_version': '0.166.0', 'note': 'Read with prompt-input.', 'items': [
         {'id': 'environment_context', 'title': 'Block <environment_context>', 'sent_as': 'user message',
          'controls': ('remove',), 'text': '<environment_context>\n  <cwd><working directory></cwd>'}]},
-            'cli://agy': {'cli': 'AGY', 'cli_version': '1.5.7', 'note': 'Read from its record.', 'items': []}}
-
-
-def real_reading(claude_version='2.1.322', agy_tool='Manage background tasks.'):
-    """What compute_plane.vendor_guidance.read_real returns: one small real call each."""
-    return {'cli://claude': {'cli': 'Claude Code', 'cli_version': claude_version, 'note': 'Read on this machine.',
-                             'usage': {'output_tokens': 4}, 'items': [
-        {'id': 'context:userEmail', 'title': 'Context block "userEmail"', 'sent_as': "user message before tare's records",
-         'controls': ('remove',), 'text': "The user's email address is <account email>.", 'local': 'same'},
-        {'id': 'attachment:total_tokens_reminder', 'title': 'Attachment "total_tokens_reminder"',
-         'sent_as': 'sent with the request; seen only in a real call', 'controls': ('remove', 'replace'),
-         'text': '<total_tokens><tokens> tokens left</total_tokens>', 'local': 'absent'}]},
-            'cli://agy': {'cli': 'AGY', 'cli_version': '1.5.7', 'note': 'Read from its record.',
-                          'usage': {'total_tokens': 758}, 'items': [
+            'cli://agy': {'cli': 'AGY', 'cli_version': '1.5.22', 'note': 'Read on this machine.', 'items': [
         {'id': 'request:ADDITIONAL_METADATA', 'title': 'Block <ADDITIONAL_METADATA>', 'sent_as': 'user message',
          'controls': (), 'text': 'The current local time is: <local time>.'},
         {'id': 'tool:manage_task', 'title': 'Tool "manage_task"', 'sent_as': 'tool definition', 'controls': (),
          'text': agy_tool}]}}
+
+
+def real_reading(claude_version='2.1.322'):
+    """What compute_plane.vendor_guidance.read_real returns: one small real call for Claude Code only."""
+    return {'cli://claude': {'cli': 'Claude Code', 'cli_version': claude_version, 'model': 'claude-haiku-5-5',
+                             'note': 'Read on this machine.', 'usage': {'output_tokens': 4}, 'items': [
+        {'id': 'context:userEmail', 'title': 'Context block "userEmail"', 'sent_as': "user message before tare's records",
+         'controls': ('remove',), 'text': "The user's email address is <account email>.", 'local': 'same'},
+        {'id': 'attachment:total_tokens_reminder', 'title': 'Attachment "total_tokens_reminder"',
+         'sent_as': 'sent with the request; seen only in a real call', 'controls': ('remove', 'replace'),
+         'text': '<total_tokens><tokens> tokens left</total_tokens>', 'local': 'absent'}]}}
 
 
 def read_as(monkeypatch, value, real=None, calls=None, honours=True):
@@ -298,42 +296,66 @@ def test_the_before_and_after_view_keeps_each_line_apart():
 
 
 def test_a_real_reading_runs_once_per_cli_version_on_the_cheapest_ready_route(monkeypatch):
+    from relay.console_guidance import group_lines
     calls = []
     stored = read_as(monkeypatch, reading(), real_reading(), calls)
-    # Haiku is Claude's cheapest ready route; AGY's route model is read at its low tier. Codex needs no real reading.
-    assert calls == [('cli://claude', 'claude-haiku-5-5'), ('cli://agy', 'gemini-3.8-flash-low')]
+    # Only Claude Code needs a real reading; Codex and AGY read completely with zero tokens.
+    assert calls == [('cli://claude', 'claude-haiku-5-5')]
     assert stored['cli://claude']['real']['usage'] == {'output_tokens': 4}
+    assert stored['cli://claude']['real']['model'] == 'claude-haiku-5-5'
+    assert 'claude-haiku-5-5' in group_lines('cli://claude', stored['cli://claude'], False)[0]
     rows = {r['id']: r for r in guidance.items()}
     reminder = rows['vendor#cli://claude#attachment:total_tokens_reminder']
-    assert reminder['seen'].startswith('Seen only in a real call') and reminder['controls'] == ('remove', 'replace')
+    assert reminder['seen'].startswith('Seen only in a real call (on claude-haiku-5-5)')
+    assert reminder['controls'] == ('remove', 'replace')
     assert rows[EMAIL]['seen'] == ''  # the zero-token reading has it
     guidance.save(reminder['id'], None)  # a block seen only in a real call can be left out like any other
     assert guidance.vendor_choices('cli://claude') == {'attachment:total_tokens_reminder': None}
     agy = rows['vendor#cli://agy#tool:manage_task']
-    assert agy['controls'] == () and agy['seen'] == "Read from AGY's own record of a real call."
+    assert agy['controls'] == () and agy['seen'] == ''  # zero-token reading
+    assert group_lines('cli://agy', stored['cli://agy'], False)[0].startswith('Read without tokens')
     read_as(monkeypatch, reading(), real_reading(), calls)
-    assert len(calls) == 2  # the same versions: no second real call
+    assert len(calls) == 1  # the same versions: no second real call
     newer = reading()
     newer['cli://claude']['cli_version'] = '2.1.323'
     read_as(monkeypatch, newer, real_reading('2.1.323'), calls)
-    assert calls[2:] == [('cli://claude', 'claude-haiku-5-5')]  # only the CLI whose version changed
+    assert calls[1:] == [('cli://claude', 'claude-haiku-5-5')]  # only the CLI whose version changed
 
 
-def test_agy_shows_its_starting_point_until_a_real_reading_and_says_when_one_fails(monkeypatch):
+def test_agy_shows_its_starting_point_until_a_zero_token_reading_and_clears_legacy_real_errors(monkeypatch):
     from compute_plane.vendor_guidance import AGY_STARTING_POINT
     from relay.console_guidance import group_lines
-    stored = read_as(monkeypatch, reading())  # every real call fails, as with a spent quota
-    assert 'usage limit' in stored['cli://agy']['real']['error'] and 'items' not in stored['cli://agy']['real']
+    # First reading fails before any AGY blocks exist -> starting point is shown along with the read failure
+    failed_start = {**reading(), 'cli://agy': ValueError('AGY sent no request to read.')}
+    read_as(monkeypatch, failed_start)
     rows = {r['id']: r for r in guidance.items() if r['id'].startswith('vendor#cli://agy#')}
     assert [r.split('#')[2] for r in rows] == [i['id'] for i in AGY_STARTING_POINT['items']]
     assert all(r['seen'].startswith('From what AGY 1.5.7 sent on 2026-11-12') for r in rows.values())
     line = ' '.join(group_lines('cli://agy', guidance.readings()['cli://agy'], False))
     assert 'Shown as AGY 1.5.7 sent it on 2026-11-12, until tare reads yours.' in line
-    assert 'The real call could not be made' in line
-    read_as(monkeypatch, reading(), real_reading(agy_tool='A new description.'))
+    assert 'Could not read it again' in line
+
+    # Legacy stored AGY record with an old real reading stays intact if an older Kernel returns empty items
+    stored = guidance.readings()
+    stored['cli://agy']['real'] = {
+        'cli_version': '1.5.7', 'read_at': '2026-11-12 10:00',
+        'items': {'tool:manage_task': {'id': 'tool:manage_task', 'title': 'Tool "manage_task"',
+                                       'sent_as': 'tool definition', 'controls': [], 'text': 'Legacy real text',
+                                       'sha256': guidance.digest('Legacy real text')}},
+        'error': 'ValueError: usage limit', 'failed_at': '2026-11-12 10:00',
+    }
+    guidance._write(guidance.readings_path(), {'schema': guidance.READING_SCHEMA, **stored})
+    read_as(monkeypatch, {**reading(), 'cli://agy': {'cli': 'AGY', 'cli_version': '1.5.22', 'note': 'old', 'items': []}})
+    assert guidance.readings()['cli://agy']['real']['items']['tool:manage_task']['text'] == 'Legacy real text'
+
+    # Once a zero-token reading returns blocks, the obsolete legacy real-call record is cleared cleanly
+    read_as(monkeypatch, reading(agy_tool='A new description.'))
+    upgraded = guidance.readings()['cli://agy']
+    assert 'real' not in upgraded  # obsolete legacy real-call error cleared
     rows = {r['id']: r for r in guidance.items() if r['id'].startswith('vendor#cli://agy#')}
-    assert rows['vendor#cli://agy#tool:manage_task']['previous']  # changed since the starting point
-    assert 'Read in a real call' in group_lines('cli://agy', guidance.readings()['cli://agy'], False)[0]
+    assert rows['vendor#cli://agy#tool:manage_task']['previous']  # changed since the legacy real reading
+    assert rows['vendor#cli://agy#tool:manage_task']['state'] == 'default'  # not falsely marked new
+    assert group_lines('cli://agy', upgraded, False)[0].startswith('Read without tokens')
 
 
 @pytest.mark.parametrize('size', [(80, 24), (130, 44)])

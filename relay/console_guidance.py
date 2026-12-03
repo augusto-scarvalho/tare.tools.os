@@ -109,14 +109,15 @@ def group_lines(endpoint, value, reading):
     if not value:
         return ['Not read yet: tare reads it when the TUI opens.']
     real, lines = value.get('real') or {}, []
-    if endpoint == 'cli://agy':
+    real_meta = ', '.join(part for part in (real.get('cli_version'), real.get('model')) if part)
+    if endpoint == 'cli://agy' and not value.get('items'):
         from .guidance import starting_point
         start = starting_point()
-        lines.append(f'Read in a real call {real["read_at"]} (AGY {real.get("cli_version")}).' if real.get('read_at')
+        lines.append(f'Read in a real call {real["read_at"]} (AGY {real_meta}).' if real.get('read_at')
                      else f'Shown as AGY {start["cli_version"]} sent it on {start["read_at"]}, until tare reads yours.')
     else:
         lines.append(f'Read without tokens {value.get("read_at")}'
-                     + (f', in a real call {real["read_at"]} ({real.get("cli_version")}).' if real.get('read_at') else '.'))
+                     + (f', in a real call {real["read_at"]} ({real_meta}).' if real.get('read_at') else '.'))
     if value.get('error'):
         lines.append(f'Could not read it again at {value.get("failed_at")}: {value["error"][:100]}. Showing the last '
                      'reading.')
