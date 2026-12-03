@@ -221,6 +221,7 @@ Use `illustrious-xl` for the other preset, or provide
 other installed models and nodes explicitly. A queued acknowledgement is not a
 completed image. Preserve its returned `id`:
 
+- `POST /v1/images/inputs` accepts a raw binary PNG, JPEG, or WebP body (`Content-Type: image/png|image/jpeg|image/webp`, optional `X-Tare-Filename`, at most 32 MiB), verifies magic bytes, and uploads it to ComfyUI's `input` directory under a unique non-colliding `tare-input-<hex>.<ext>` filename accepted by `LoadImage` nodes (`img2img` / ControlNet / IP-Adapter).
 - `GET /v1/images/jobs/{id}` reports observed queue/history state and output links.
 - `GET /v1/images/jobs/{id}/outputs/{index}` retrieves that job's recorded image.
 - `POST /v1/images/jobs/{id}/cancel` with `{}` requests cancellation of that job

@@ -61,6 +61,7 @@ from tare_node.comfy_routes import (  # noqa: E402
     ComfyRouteError,
     CoordinationError,
     ImageValidationError,
+    MAX_IMAGE_BYTES,
     OutputNotFoundError,
     UncertainSubmissionError,
     cancel_image_job,
@@ -70,6 +71,7 @@ from tare_node.comfy_routes import (  # noqa: E402
     get_job_output_image,
     load_image_routes,
     submit_image_job,
+    upload_image_input,
     validate_comfy_url,
 )
 
@@ -956,6 +958,48 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as exc:
                     RUNTIME.last_error = str(exc)
                     send_json(self, 503, {"error": {"message": str(exc), "type": "backend_stop_failed"}})
+            return
+
+        if path in {"/v1/images/inputs", "/images/inputs"}:
+            comfy_url = getattr(RUNTIME, "comfy_url", None)
+            image_routes = getattr(RUNTIME, "image_routes", None)
+            if not comfy_url or not image_routes:
+                send_json(self, 404, {"error": {"message": "image routing not configured", "type": "not_found"}})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = -1
+            if length <= 0:
+                send_json(self, 400, {"error": {"message": "invalid body length", "type": "invalid_request"}})
+                return
+            if length > MAX_IMAGE_BYTES:
+                self.close_connection = True
+                send_json(self, 413, {"error": {"message": f"image input exceeds {MAX_IMAGE_BYTES} bytes", "type": "payload_too_large"}})
+                return
+            raw_bytes = self.rfile.read(length)
+            if len(raw_bytes) != length:
+                send_json(self, 400, {"error": {"message": "truncated upload body", "type": "invalid_request"}})
+                return
+            content_type = self.headers.get("Content-Type", "")
+            filename = self.headers.get("X-Tare-Filename")
+            lease = getattr(RUNTIME, "gpu_lease", None)
+            try:
+                uploaded = upload_image_input(
+                    comfy_url, lease, raw_bytes, content_type=content_type, filename=filename
+                )
+                send_json(self, 200, uploaded)
+            except (ImageValidationError, ValueError) as exc:
+                send_json(self, 400, {"error": {"message": str(exc), "type": "invalid_image_input"}})
+            except CoordinationError as exc:
+                LOG.warning("GPU coordinator check failed during image upload: %s", exc)
+                send_json(self, 503, {"error": {"message": str(exc), "type": "gpu_coordination_error"}})
+            except (ComfyBackendError, TimeoutError, ConnectionError, OSError):
+                LOG.warning("ComfyUI backend upload error")
+                send_json(self, 503, {"error": {"message": "Image upload backend unavailable", "type": "backend_error"}})
+            except Exception:
+                LOG.exception("unexpected error uploading image input")
+                send_json(self, 503, {"error": {"message": "Unexpected error uploading image input", "type": "internal_error"}})
             return
 
         if path in {"/v1/images/jobs", "/images/jobs"}:

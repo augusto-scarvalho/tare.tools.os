@@ -380,6 +380,18 @@ class MockComfyUI(BaseHTTPRequestHandler):
     def do_POST(self):
         path = self.path.split("?", 1)[0].rstrip("/") or "/"
 
+        if path == "/upload/image":
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length)
+            if not hasattr(self.server, "uploaded_inputs"):
+                self.server.uploaded_inputs = []
+            # Extract filename from multipart Content-Disposition
+            import re as _re
+            m = _re.search(rb'filename="([^"]+)"', raw)
+            fname = m.group(1).decode("ascii") if m else "uploaded.png"
+            self.server.uploaded_inputs.append({"filename": fname, "body": raw})
+            return self.reply_json(200, {"name": fname, "subfolder": "", "type": "input"})
+
         if path == "/prompt":
             if self.prompt_timeout:
                 time.sleep(2)
@@ -929,3 +941,67 @@ def test_output_retrieval_and_bounds_checks(tmp_path: Path):
         ]
         status, resp, _ = http_get(env["base_url"], f"/v1/images/jobs/{job_id}/outputs/0")
         assert status == 503
+
+
+def _post_raw(base_url: str, path: str, body: bytes, headers: dict[str, str]):
+    req = urllib_request.Request(f"{base_url}{path}", data=body, headers=headers, method="POST")
+    try:
+        with urllib_request.urlopen(req, timeout=5) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib_error.HTTPError as exc:
+        with exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+
+def test_image_input_upload_validation_and_forwarding(tmp_path: Path):
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    jpg_bytes = b"\xff\xd8\xff\xe0" + b"\x00" * 16
+    webp_bytes = b"RIFF\x24\x00\x00\x00WEBP" + b"\x00" * 16
+
+    with running_test_env(tmp_path, enable_comfy=True) as env:
+        # Valid PNG upload returns unique tare-input-* name without overwriting user files.
+        status, resp = _post_raw(
+            env["base_url"], "/v1/images/inputs", png_bytes,
+            {"Content-Type": "image/png", "X-Tare-Filename": "sketch.png"},
+        )
+        assert status == 200, resp
+        assert resp["name"].startswith("tare-input-") and resp["name"].endswith(".png")
+        assert resp["type"] == "input"
+        assert resp["mime_type"] == "image/png"
+        assert resp["size_bytes"] == len(png_bytes)
+        assert len(resp["sha256"]) == 64
+
+        # Valid JPEG and WebP uploads succeed without X-Tare-Filename.
+        s_jpg, r_jpg = _post_raw(env["base_url"], "/v1/images/inputs", jpg_bytes, {"Content-Type": "image/jpeg"})
+        assert s_jpg == 200 and r_jpg["name"].endswith(".jpg")
+        s_webp, r_webp = _post_raw(env["base_url"], "/v1/images/inputs", webp_bytes, {"Content-Type": "image/webp"})
+        assert s_webp == 200 and r_webp["name"].endswith(".webp")
+
+        # Magic-byte spoofing (HTML disguised as PNG) is refused.
+        s_spoof, _ = _post_raw(env["base_url"], "/v1/images/inputs", b"<html>not png</html>", {"Content-Type": "image/png"})
+        assert s_spoof == 400
+
+        # Mismatched filename extension vs Content-Type is refused.
+        s_ext, _ = _post_raw(
+            env["base_url"], "/v1/images/inputs", png_bytes,
+            {"Content-Type": "image/png", "X-Tare-Filename": "sketch.jpg"},
+        )
+        assert s_ext == 400
+
+        # Traversal in X-Tare-Filename is refused.
+        s_trav, _ = _post_raw(
+            env["base_url"], "/v1/images/inputs", png_bytes,
+            {"Content-Type": "image/png", "X-Tare-Filename": "../evil.png"},
+        )
+        assert s_trav == 400
+
+        # Disallowed MIME type is refused.
+        s_svg, _ = _post_raw(env["base_url"], "/v1/images/inputs", b"<svg/>", {"Content-Type": "image/svg+xml"})
+        assert s_svg == 400
+
+    # Unconfigured image routing returns 404.
+    no_comfy_dir = tmp_path / "no_comfy"
+    no_comfy_dir.mkdir()
+    with running_test_env(no_comfy_dir, enable_comfy=False) as env_off:
+        s_off, _ = _post_raw(env_off["base_url"], "/v1/images/inputs", png_bytes, {"Content-Type": "image/png"})
+        assert s_off == 404

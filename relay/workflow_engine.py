@@ -375,6 +375,12 @@ def _observe_node(state: dict[str, Any], node: dict[str, Any], *, allow_write: b
             return _observe_work_owner(state, node, work_observer=work_observer, interrupted=True)
         if op == OP_SKILL:
             return _observe_skill_interrupted(state, node)
+        if op == OP_MEDIA:
+            try:
+                from . import media_comfyui
+                return media_comfyui.observe_interrupted_media(state, node)
+            except ImportError:
+                return {'state': 'UNKNOWN', 'reason': 'prior media attempt interrupted without finalized receipt'}
         return {'state': 'UNKNOWN', 'reason': 'prior attempt interrupted without finalized receipt'}
     if status == 'WAITING':
         if node['operator_ref'] == OP_WORK:
