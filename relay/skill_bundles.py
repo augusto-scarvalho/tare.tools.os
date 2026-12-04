@@ -1719,6 +1719,12 @@ def main(argv=None) -> int:
                        help='Explicitly drop an auxiliary relative path (repeatable; SKILL.md cannot be dropped)')
     p_san.add_argument('--out-bundle', default=None, dest='out_bundle',
                        help='Explicit derived bundle id (default: <bundle>-sanitized)')
+    p_san.add_argument('--assist', action='store_true', dest='assist',
+                       help='Opt-in read-only model rewrite of SKILL.md prose when oversized (>64 KiB) or structural foreign-harness cues remain')
+    p_san.add_argument('--route', default=None,
+                       help='Explicit model route for --assist (defaults to admitted frontier route)')
+    p_san.add_argument('--max-attempts', type=int, default=2, dest='max_attempts',
+                       help='Maximum assisted rewrite attempts (1..2; default 2)')
     p_san.add_argument('--dry-run', action='store_true', dest='dry_run',
                        help='Compute sanitization report and diff without storing a derived snapshot')
     p_san.add_argument('--json', action='store_true', dest='as_json')
@@ -2134,6 +2140,9 @@ def main(argv=None) -> int:
                 drop_paths=args.drop_paths or None,
                 out_bundle=args.out_bundle,
                 dry_run=bool(args.dry_run),
+                assist=bool(args.assist),
+                route=args.route,
+                max_attempts=args.max_attempts,
             )
             print(json.dumps(report, indent=2, ensure_ascii=False) if args.as_json else sanitizer.format_sanitization_report(report))
             return 0 if report['status'] in ('CANDIDATE_READY', 'DRY_RUN_READY') else 2

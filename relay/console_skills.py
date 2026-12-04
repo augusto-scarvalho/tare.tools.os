@@ -298,6 +298,8 @@ class SkillsPanel(WorkbenchPanel):
         self.show_hidden_vendor = False
         self._remote_check: dict[str, dict] = {}
         self._checking_remote = False
+        self._sanitizing = False
+        self._pinned_snapshot: tuple[str, str] | None = None
         self._pending_status: tuple[str | None, str] | None = None
         self._load_rows()
         outdated = [
@@ -426,19 +428,29 @@ class SkillsPanel(WorkbenchPanel):
                 'label': f'[selector] Auto-select skills: {mode_tag}',
             })
 
-        # Show latest inert snapshot per bundle (fast manifest scan; preview/adopt still verify full files).
+        # Show latest inert snapshot per bundle (plus any exact pinned derived snapshot returned by Sanitize).
+        all_snaps = bundles.list_snapshots(verify=False)
         latest_by_bundle = {}
-        for s in bundles.list_snapshots(verify=False):
+        for s in all_snaps:
             latest_by_bundle[s['bundle_id']] = s
-        for bid in sorted(latest_by_bundle):
-            s = latest_by_bundle[bid]
+        shown_snaps = [latest_by_bundle[bid] for bid in sorted(latest_by_bundle)]
+        if self._pinned_snapshot is not None:
+            pbid, psid = self._pinned_snapshot
+            if not any(s['bundle_id'] == pbid and s['snapshot_id'] == psid for s in shown_snaps):
+                pinned_meta = next((s for s in all_snaps if s['bundle_id'] == pbid and s['snapshot_id'] == psid), None)
+                if pinned_meta is not None:
+                    shown_snaps.append(pinned_meta)
+                    shown_snaps.sort(key=lambda x: (x['bundle_id'], x['snapshot_id']))
+        for s in shown_snaps:
+            bid = s['bundle_id']
             state = 'managed' if bid in managed_bundle_ids else 'inert'
             scope_tag = 'full' if s['complete_directory'] else 'subset'
+            derived_tag = ' · derived' if s.get('derived_from') else ''
             rows.append({
                 **s,
                 'id': 'snapshot:' + s['bundle_id'] + '@' + s['snapshot_id'],
                 'row_kind': 'snapshot',
-                'label': f"[snapshot] {s['bundle_id']}@{s['snapshot_id'][:8]} · {state}/{scope_tag} · {s['skill_name']}",
+                'label': f"[snapshot] {s['bundle_id']}@{s['snapshot_id'][:8]} · {state}/{scope_tag}{derived_tag} · {s['skill_name']}",
             })
 
         # Read-only deduplicated vendor catalog (Claude Code / Codex / AGY).
@@ -479,6 +491,8 @@ class SkillsPanel(WorkbenchPanel):
             with Horizontal(id='skills-capture-row'):
                 yield Input(placeholder='Local skill folder to capture (inert snapshot)', id='skills-capture-path')
                 yield Button('Capture', id='skills-capture')
+                yield Button('Sanitize', id='skills-sanitize', disabled=True,
+                             tooltip='Create inert sanitized derived snapshot (zero tokens; original untouched)')
                 yield Button('GitHub', id='skills-check-remote',
                              tooltip='Check GitHub / Git remotes for newer commits (read-only)')
             yield OptionList(id='workbench-list')
@@ -538,6 +552,17 @@ class SkillsPanel(WorkbenchPanel):
         save_btn.disabled = not (valid and kind == 'managed')
         _set_button_label(save_btn, 'Save' if self.editing_overlay else 'Edit')
         self.query_one('#skills-update', Button).disabled = not (valid and kind == 'managed' and has_update)
+        san_btn = self.query_one('#skills-sanitize', Button)
+        can_sanitize = (
+            valid
+            and not self._sanitizing
+            and (
+                kind in ('snapshot', 'managed')
+                or (kind == 'vendor' and row.get('classification') not in {'blocked_capability', 'cli_internal'})
+            )
+        )
+        san_btn.disabled = not can_sanitize
+        _set_button_label(san_btn, 'Sanitizing…' if self._sanitizing else 'Sanitize')
         remote_btn = self.query_one('#skills-check-remote', Button)
         remote_btn.disabled = self._checking_remote
         _set_button_label(remote_btn, 'Checking…' if self._checking_remote else 'GitHub')
@@ -666,7 +691,7 @@ class SkillsPanel(WorkbenchPanel):
                 elif self.current['sync_status'] == 'in_sync':
                     message = f"Already managed as {self.current['managed_skill_id']} (in sync with vendor origin).{scan_warn}"
                 elif cls_tag == 'needs_sanitization':
-                    message = f'Classified as needs_sanitization (oversized or foreign harness cues). Review before importing.{scan_warn}'
+                    message = f'Classified as needs_sanitization (oversized or foreign harness cues). Click Sanitize for a reviewable derived candidate.{scan_warn}'
                 elif cls_tag in vendor_cat.HIDDEN_CLASSES:
                     message = f'Auto-hidden ({cls_tag}): vendor-specific or blocked external API; native CLI skill loading stays off.{scan_warn}'
                 else:
@@ -703,9 +728,21 @@ class SkillsPanel(WorkbenchPanel):
                 message = 'Click Show / Hide to toggle auto-hidden vendor-specific and blocked-capability skills.'
                 valid = True
             else:
-                manifest = bundles.load_snapshot(self.current['bundle_id'], self.current['snapshot_id'], verify=True)
-                body = bundles.format_manifest(manifest)
-                message = 'Inert snapshot outside active discovery. Click Manage to create a configurable managed skill.'
+                if self.view_mode == 'diff' and self.current.get('derived_from'):
+                    from . import skill_sanitizer as sanitizer
+                    san_report = sanitizer.load_sanitization_report(
+                        self.current['bundle_id'],
+                        self.current['snapshot_id'],
+                    )
+                    body = sanitizer.format_sanitization_report(san_report)
+                    message = 'Verified sanitization report (inert derived candidate). Click Manage to adopt, or View for bindings/audit.'
+                else:
+                    manifest = bundles.load_snapshot(self.current['bundle_id'], self.current['snapshot_id'], verify=True)
+                    body = bundles.format_manifest(manifest)
+                    if self.current.get('derived_from'):
+                        message = 'Inert sanitized derived snapshot (original untouched). Click View for diff/report, or Manage to adopt.'
+                    else:
+                        message = 'Inert snapshot outside active discovery. Click Manage to create a configurable managed skill.'
                 valid = True
             preview.load_text(plain(body))
         except (OSError, ValueError, UnicodeError) as exc:
@@ -851,6 +888,26 @@ class SkillsPanel(WorkbenchPanel):
                     note = f"Updated {sid} to upstream snapshot {view['origin']['snapshot_id'][:8]}."
                 self.view_mode = 'content'
                 self._reload_and_select('managed:' + sid, note)
+            elif bid == 'skills-sanitize' and self.current and not self._sanitizing:
+                from . import skill_sanitizer as sanitizer
+                kind = self.current['row_kind']
+                if kind == 'vendor':
+                    target = str(self.current['capture_root'])
+                    out_bundle = sanitizer._default_derived_bundle_id(self.current['slug'])
+                elif kind == 'snapshot':
+                    target = f"{self.current['bundle_id']}@{self.current['snapshot_id']}"
+                    out_bundle = None
+                elif kind == 'managed':
+                    target = self.current['skill_id']
+                    out_bundle = None
+                else:
+                    return
+                self._sanitizing = True
+                self._sync_buttons(self.current, valid=True)
+                self.query_one('#workbench-status', Static).update(
+                    'Sanitizing into inert derived candidate (zero tokens; original untouched)…'
+                )
+                self._run_sanitize(target, out_bundle)
             elif bid == 'skills-check-remote':
                 if not self._checking_remote:
                     self._checking_remote = True
@@ -917,5 +974,57 @@ class SkillsPanel(WorkbenchPanel):
         if self.is_mounted:
             try:
                 self.app.call_from_thread(self._finish_remote_check, report, err)
+            except RuntimeError:
+                pass
+
+    def _finish_sanitize(self, report: dict | None, error: str | None):
+        self._sanitizing = False
+        if not self.is_mounted:
+            return
+        if error is not None or report is None:
+            self._sync_buttons(self.current, valid=self.current is not None)
+            self.query_one('#workbench-status', Static).update(plain(f'Sanitize failed: {error or "unknown error"}'))
+            return
+        from . import skill_sanitizer as sanitizer
+        if report.get('status') == 'CANDIDATE_READY' and isinstance(report.get('derived_snapshot'), dict):
+            ds = report['derived_snapshot']
+            cap = report['capability_diff']
+            self._pinned_snapshot = (ds['bundle_id'], ds['snapshot_id'])
+            self.view_mode = 'diff'
+            target_id = f"snapshot:{ds['bundle_id']}@{ds['snapshot_id']}"
+            self._reload_and_select(
+                target_id,
+                (
+                    f"Derived inert candidate {ds['bundle_id']}@{ds['snapshot_id'][:8]} ready "
+                    f"(risk {cap['risk_before']}->{cap['risk_after']}; original untouched). Click Manage to adopt."
+                ),
+            )
+            return
+        # Fail-closed DECLINED: show full diagnostic report in preview without creating an adoptable snapshot.
+        preview = self.query_one('#workbench-preview', TextArea)
+        preview.read_only = True
+        preview.load_text(plain(sanitizer.format_sanitization_report(report)))
+        codes = ', '.join(r['code'] for r in (report.get('decline_reasons') or ())) or 'DECLINED'
+        self.query_one('#workbench-status', Static).update(
+            plain(f'Sanitize DECLINED (fail-closed — no adoptable snapshot created): {codes}.')
+        )
+        self._sync_buttons(self.current, valid=self.current is not None)
+
+    @work(thread=True, group='skills-sanitize', exclusive=True)
+    def _run_sanitize(self, target: str, out_bundle: str | None):
+        from . import skill_sanitizer as sanitizer
+        try:
+            report = sanitizer.sanitize_skill(
+                target,
+                project=self.root,
+                prune_docs=True,
+                out_bundle=out_bundle,
+            )
+            err = None
+        except Exception as exc:
+            report, err = None, str(exc)
+        if self.is_mounted:
+            try:
+                self.app.call_from_thread(self._finish_sanitize, report, err)
             except RuntimeError:
                 pass

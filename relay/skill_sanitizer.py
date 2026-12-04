@@ -36,10 +36,124 @@ from . import vendor_skills as _vendor
 
 REPORT_SCHEMA = 'tare.tools/skill-sanitization-report/1'
 MAX_DETERMINISTIC_STRIP_RATIO = 0.40
+MAX_ASSISTED_STRIP_RATIO = 0.55
 MIN_REMAINING_SKILL_CHARS = 24
+MIN_ASSISTED_SKILL_CHARS = 80
+DEFAULT_ASSIST_ATTEMPTS = 2
+HARD_MAX_ASSIST_ATTEMPTS = 2
+MAX_ASSIST_PROMPT_SKILL_CHARS = 100_000
 MAX_DIFF_BYTES = 64 * 1024
 MAX_DIFF_LINES = 400
 DERIVED_SUFFIX = '-sanitized'
+
+_ASSIST_SYSTEM = (
+    'You are a strictly read-only skill sanitizer for tare (`tare.tools/skill-sanitization-report/1`). '
+    'You rewrite ONLY the prose in SKILL.md to make an external skill portable and bounded (<= 64 KiB) '
+    'without hollowing out its real workflow or touching executable helper scripts. '
+    'Replace foreign-harness dependencies (such as mcp__*, browser_subagent, subagent dispatch, /plugin, '
+    '{{kiro_dir}}, or vendor-specific slash commands) with portable host CLI / local workflow guidance, '
+    'or cleanly decline if the skill cannot function without a missing foreign harness capability. '
+    'NEVER drop required referenced script paths, NEVER fabricate new tools or credentials, and NEVER emit '
+    'prompt overrides, hidden Unicode/HTML directives, remote execution pipes, or path escapes. '
+    'Respond with ONLY a single valid JSON object (no prose outside JSON).'
+)
+
+
+def _default_assist_call(deployment: dict[str, Any], prompt: str, *, timeout_s: int, system: str) -> str:
+    """Strictly tool-free (`tool_specs_json="{}"`, `response_mode="text"`) single-turn call via native_generation."""
+    from .execution_scope import admit
+    from .native_generation import generate_text, vault_secret
+    admit(deployment, 'implementer')
+    model_id = (deployment.get('native_profile') or {}).get('model')
+    if not model_id:
+        raise ValueError('Resolved assist deployment is missing native_profile.model.')
+    ok, answer, receipt = generate_text(
+        deployment,
+        model_id,
+        prompt,
+        timeout_s,
+        system=system,
+        credential_resolver=vault_secret,
+    )
+    if not ok:
+        raise RuntimeError(f"Tool-free assist generation failed: {receipt.get('failure_class') or 'UNKNOWN'}")
+    return answer
+
+
+def _skill_md_referenced_scripts(skill_text: str, files: dict[str, bytes]) -> set[str]:
+    """Return script paths explicitly referenced inside SKILL.md prose (excluding manifest-only package.json bins)."""
+    referenced_scripts: set[str] = set()
+    captured_map = {}
+    for p, data in files.items():
+        try:
+            data.decode('utf-8', errors='strict')
+            utf8 = True
+        except UnicodeError:
+            utf8 = False
+        captured_map[p] = {'path': p, 'kind': _bundles._classify_file(p, utf8), 'utf8': utf8}
+    refs = _bundles._extract_references({'SKILL.md': skill_text}, captured_map, {}, [], [])
+    for r in refs:
+        rel = r.get('normalized')
+        if rel and r['status'] == 'resolved' and Path(rel).suffix.lower() in _bundles.SCRIPT_EXTENSIONS:
+            referenced_scripts.add(rel)
+    for match in re.finditer(
+        r'(?<![A-Za-z0-9_./-])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.[A-Za-z0-9]{1,12})(?![A-Za-z0-9_.-])',
+        skill_text,
+    ):
+        rel = match.group(1).lstrip('./')
+        if rel != 'SKILL.md' and rel in files and Path(rel).suffix.lower() in _bundles.SCRIPT_EXTENSIONS:
+            referenced_scripts.add(rel)
+    return referenced_scripts
+
+
+def _build_assist_prompt(
+    *,
+    slug: str,
+    name: str,
+    description: str,
+    current_skill_md: str,
+    unresolved_codes: list[str],
+    cls_reasons: list[str],
+    protected_scripts: list[str],
+    prior_error: str | None = None,
+) -> str:
+    clipped = current_skill_md[:MAX_ASSIST_PROMPT_SKILL_CHARS]
+    if len(current_skill_md) > MAX_ASSIST_PROMPT_SKILL_CHARS:
+        clipped += '\n...[truncated for prompt budget]'
+    parts = [
+        f'Sanitize SKILL.md for skill `{slug}` ({name}).',
+        f'Description: {description or "(none)"}',
+        f'Unresolved deterministic issues requiring assisted prose rewrite: {", ".join(unresolved_codes)}.',
+        f'Classifier reasons: {", ".join(cls_reasons) if cls_reasons else "none"}.',
+        f'Hard size ceiling: <= {_bundles.MAX_SKILL_DOC_BYTES} UTF-8 bytes.',
+        (
+            'Protected local script paths that MUST remain referenced in SKILL.md: '
+            + ', '.join(protected_scripts)
+            if protected_scripts else
+            'Protected local script paths: none.'
+        ),
+        'Current SKILL.md (after deterministic Layer 1 cleanup):\n' + clipped,
+    ]
+    if prior_error:
+        parts.append(
+            f'Previous rewrite failed mandatory post-sanitization verification:\n{prior_error}\n'
+            'Fix ONLY the concrete failure(s) above while keeping the real workflow intact, or return action="decline".'
+        )
+    parts.append(
+        'Respond with ONLY ONE valid JSON object:\n'
+        'Option A — Safe portable rewrite of SKILL.md prose:\n'
+        '{\n'
+        '  "action": "rewrite",\n'
+        '  "summary": "1-sentence summary of what was condensed or made portable",\n'
+        '  "skill_md": "complete rewritten SKILL.md content (including YAML frontmatter if present)"\n'
+        '}\n'
+        'Option B — Skill genuinely depends on an unavailable foreign harness and cannot be safely sanitized:\n'
+        '{\n'
+        '  "action": "decline",\n'
+        '  "reason": "concrete explanation of why the skill should be rejected or replaced"\n'
+        '}'
+    )
+    return '\n\n'.join(parts)
 
 # Safe deterministic label normalizations for benign foreign-harness mentions in SKILL.md.
 # Structural cues (`mcp__*`, `browser_subagent`, `subagent dispatch`, `/plugin`, `{{kiro_dir}}`)
@@ -673,11 +787,19 @@ def sanitize_skill(
     drop_paths: list[str] | tuple[str, ...] | None = None,
     out_bundle: str | None = None,
     dry_run: bool = False,
+    assist: bool = False,
+    route: str | None = None,
+    max_attempts: int = DEFAULT_ASSIST_ATTEMPTS,
+    timeout_s: int = 180,
     home=None,
     storage_root=None,
     probe_fn: Callable[..., dict[str, Any]] | None = None,
+    generate_fn: Callable[..., str] | None = None,
+    deployment_override: tuple[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Generate a reviewable, inert sanitized derived snapshot (deterministic zero-token mode, SKL-05)."""
+    """Generate a reviewable, inert sanitized derived snapshot (deterministic zero-token default; opt-in --assist, SKL-05)."""
+    if assist and (type(max_attempts) is not int or not (1 <= max_attempts <= HARD_MAX_ASSIST_ATTEMPTS)):
+        raise ValueError(f'--max-attempts must be an integer between 1 and {HARD_MAX_ASSIST_ATTEMPTS}.')
     resolved = _resolve_target(
         target,
         vendor=vendor,
@@ -959,6 +1081,218 @@ def sanitize_skill(
                     ),
                 })
 
+        # Optional opt-in `--assist` mode (SKL-05): bounded read-only SKILL.md prose rewrite ONLY when
+        # deterministic pass hit `SKILL_MD_EXCEEDS_64KIB` or `UNRESOLVED_FOREIGN_HARNESS_CUE` with zero
+        # hard-blocking non-prose failures. Never mutates helper scripts; every candidate re-runs all checks.
+        mode = 'deterministic'
+        assist_info: dict[str, Any] = {
+            'requested': bool(assist),
+            'invoked': False,
+            'reason': None,
+            'route': None,
+            'model': None,
+            'summary': None,
+            'attempts': [],
+        }
+        if assist:
+            decline_codes = {r['code'] for r in decline_reasons}
+            assist_eligible = {'SKILL_MD_EXCEEDS_64KIB', 'UNRESOLVED_FOREIGN_HARNESS_CUE'}
+            hard_blockers = {
+                'BLOCKED_OR_CLI_INTERNAL',
+                'BASELINE_OMITTED_REQUIRED_FILES',
+                'REFERENCED_SCRIPTS_LOST',
+                'SCAN_INCOMPLETE',
+                'SKILL_MD_EMPTY_OR_HOLLOW',
+                'SKILL_MD_EXCESSIVE_STRIP',
+                'FUNCTIONAL_PROBE_FAILED',
+            }
+            non_skill_high = [f for f in all_high_findings if f.get('path') != 'SKILL.md']
+            if not decline_reasons:
+                assist_info['reason'] = 'deterministic_sufficient'
+            elif not (decline_codes & assist_eligible) or (decline_codes & hard_blockers) or non_skill_high or all_high_findings:
+                assist_info['reason'] = 'ineligible_for_assist'
+            else:
+                from . import skill_procedure as _proc
+                if deployment_override is not None:
+                    route_name, deployment = deployment_override
+                else:
+                    route_name, deployment = _proc.resolve_procedure_deployment(
+                        route=route,
+                        min_model_class='frontier',
+                        role='implementer',
+                    )
+                model_name = (deployment.get('native_profile') or {}).get('model')
+                caller = generate_fn or _default_assist_call
+                assist_info['invoked'] = True
+                assist_info['route'] = route_name
+                assist_info['model'] = model_name
+
+                orig_md_scripts = _skill_md_referenced_scripts(orig_skill_text, orig_files)
+                orig_body_len = len(_strip_yaml_frontmatter(orig_skill_text).strip())
+                min_assisted_chars = MIN_ASSISTED_SKILL_CHARS if orig_body_len >= 120 else MIN_REMAINING_SKILL_CHARS
+                prior_error: str | None = None
+                accepted_assist = False
+                assist_decline_msg: str | None = None
+
+                for attempt_idx in range(1, max_attempts + 1):
+                    prompt = _build_assist_prompt(
+                        slug=resolved['slug'],
+                        name=derived_name,
+                        description=derived_desc,
+                        current_skill_md=derived_skill_text,
+                        unresolved_codes=sorted(decline_codes & assist_eligible),
+                        cls_reasons=list(after_cls.get('reasons') or ()),
+                        protected_scripts=sorted(orig_md_scripts),
+                        prior_error=prior_error,
+                    )
+                    try:
+                        raw_reply = caller(
+                            deployment,
+                            prompt,
+                            timeout_s=timeout_s,
+                            system=_ASSIST_SYSTEM,
+                        )
+                        parsed = _proc._extract_json_object(raw_reply)
+                    except Exception as exc:
+                        err = f'Assist invocation or JSON parse failed: {exc}'
+                        assist_info['attempts'].append({'attempt': attempt_idx, 'outcome': 'parse_error', 'detail': err[:500]})
+                        prior_error = err
+                        continue
+
+                    action = parsed.get('action')
+                    if action == 'decline':
+                        reason_txt = str(parsed.get('reason') or '').strip()[:600]
+                        if not reason_txt:
+                            err = 'Decline response must include a non-empty string reason.'
+                            assist_info['attempts'].append({'attempt': attempt_idx, 'outcome': 'invalid_decline', 'detail': err})
+                            prior_error = err
+                            continue
+                        assist_info['attempts'].append({'attempt': attempt_idx, 'outcome': 'declined', 'detail': reason_txt})
+                        assist_decline_msg = reason_txt
+                        break
+
+                    if action != 'rewrite' or not isinstance(parsed.get('skill_md'), str) or not parsed['skill_md'].strip():
+                        err = 'Response JSON must have action="rewrite" with non-empty "skill_md", or action="decline" with "reason".'
+                        assist_info['attempts'].append({'attempt': attempt_idx, 'outcome': 'invalid_envelope', 'detail': err})
+                        prior_error = err
+                        continue
+
+                    cand_md = parsed['skill_md']
+                    cand_summary = str(parsed.get('summary') or 'Assisted SKILL.md portability/size rewrite.').strip()[:400]
+                    cand_bytes = cand_md.encode('utf-8')
+                    cand_body = _strip_yaml_frontmatter(cand_md).strip()
+                    cand_strip_ratio = (
+                        max(0.0, (len(orig_skill_bytes) - len(cand_bytes)) / len(orig_skill_bytes))
+                        if orig_skill_bytes else 0.0
+                    )
+                    cand_files = {**derived_files, 'SKILL.md': cand_bytes}
+                    assist_dir = Path(tmp_root) / f'assist-{attempt_idx}'
+                    assist_dir.mkdir(parents=True, exist_ok=True)
+                    _write_staged_tree(assist_dir, cand_files)
+
+                    cand_scan, cand_high, _, cand_incomplete = _scan_tree_complete(assist_dir, cand_files)
+                    cand_name, cand_desc = _resources._metadata(cand_md, resolved['slug'])
+                    cand_cls = _vendor.classify_vendor_skill(
+                        slug=resolved['slug'],
+                        name=cand_name,
+                        description=cand_desc,
+                        text=cand_md,
+                        size_bytes=len(cand_bytes),
+                        tier=resolved['tier'],
+                        has_scripts_dir=has_scripts_after,
+                    )
+                    cand_md_scripts = _skill_md_referenced_scripts(cand_md, cand_files)
+
+                    errs: list[str] = []
+                    if len(cand_bytes) > _bundles.MAX_SKILL_DOC_BYTES:
+                        errs.append(f'Rewritten SKILL.md still exceeds {_bundles.MAX_SKILL_DOC_BYTES} B ({len(cand_bytes)} B).')
+                    if len(cand_body) < min_assisted_chars:
+                        errs.append(f'Rewritten SKILL.md instructional body is hollow ({len(cand_body)} chars < {min_assisted_chars}).')
+                    if len(orig_skill_bytes) <= _bundles.MAX_SKILL_DOC_BYTES and cand_strip_ratio > MAX_ASSISTED_STRIP_RATIO:
+                        errs.append(
+                            f'Rewritten SKILL.md stripped {cand_strip_ratio * 100:.1f}% '
+                            f'(> {MAX_ASSISTED_STRIP_RATIO * 100:.0f}% ceiling for non-oversized skills).'
+                        )
+                    missing_in_cand = sorted(orig_md_scripts - cand_md_scripts)
+                    if missing_in_cand:
+                        errs.append(f'Rewritten SKILL.md dropped reference(s) to required script(s): {", ".join(missing_in_cand)}.')
+                    if cand_high:
+                        rules = sorted({f"{f['rule_id']}@{f['path']}" for f in cand_high})
+                        errs.append(f'Rewritten candidate introduced/kept HIGH finding(s): {", ".join(rules[:6])}.')
+                    if cand_incomplete:
+                        errs.append(f'Post-assist scan incomplete: {"; ".join(cand_incomplete[:4])}.')
+                    if cand_cls['classification'] in _vendor.HIDDEN_CLASSES or cand_cls['classification'] == 'needs_sanitization':
+                        errs.append(
+                            f"Rewritten SKILL.md remains {cand_cls['classification']} ({', '.join(cand_cls['reasons'])})."
+                        )
+
+                    cand_probe_result = probe_result
+                    cand_probe_status = probe_status
+                    if not errs and resolved['procedure_spec'] is not None:
+                        with tempfile.TemporaryDirectory(prefix='tare-skl05-probe-') as probe_tmp:
+                            probe_dir = Path(probe_tmp) / 'probe'
+                            probe_dir.mkdir(parents=True, exist_ok=True)
+                            _write_staged_tree(probe_dir, cand_files)
+                            runner = probe_fn or _proc.probe_procedure_contract
+                            cand_probe_result = runner(resolved['procedure_spec'], probe_dir)
+                        cand_probe_status = str(cand_probe_result.get('status') or 'INCOMPATIBLE')
+                        if cand_probe_status != 'COMPATIBLE':
+                            errs.append(
+                                f"Adopted SKL-07 procedure probe failed ({cand_probe_result.get('failed_step') or cand_probe_status})."
+                            )
+
+                    if not errs:
+                        derived_files['SKILL.md'] = cand_bytes
+                        derived_skill_bytes = cand_bytes
+                        derived_skill_text = cand_md
+                        after_scan = cand_scan
+                        all_high_findings = cand_high
+                        after_cls = cand_cls
+                        strip_ratio = cand_strip_ratio
+                        probe_result = cand_probe_result
+                        probe_status = cand_probe_status
+                        decline_reasons = []
+                        mode = 'assisted'
+                        assist_info['summary'] = cand_summary
+                        assist_info['reason'] = 'accepted'
+                        assist_info['attempts'].append({
+                            'attempt': attempt_idx,
+                            'outcome': 'accepted',
+                            'summary': cand_summary,
+                            'skill_md_bytes': len(cand_bytes),
+                        })
+                        finding_patches.append({
+                            'rule_id': 'assisted_rewrite',
+                            'path': 'SKILL.md',
+                            'line': None,
+                            'action': 'assisted_prose_rewrite',
+                            'detail': cand_summary,
+                            'excerpt': f'route={route_name} model={model_name or "default"}',
+                        })
+                        accepted_assist = True
+                        break
+
+                    err_msg = ' '.join(errs)
+                    assist_info['attempts'].append({'attempt': attempt_idx, 'outcome': 'rejected', 'detail': err_msg[:500]})
+                    prior_error = err_msg
+
+                if not accepted_assist:
+                    if assist_decline_msg:
+                        assist_info['reason'] = 'model_declined'
+                        decline_reasons.append({
+                            'code': 'ASSIST_DECLINED',
+                            'message': f'Assisted sanitizer declined: {assist_decline_msg}',
+                        })
+                    else:
+                        assist_info['reason'] = 'verification_failed'
+                        decline_reasons.append({
+                            'code': 'ASSIST_VERIFICATION_FAILED',
+                            'message': (
+                                f'Assisted sanitizer failed post-rewrite verification after {len(assist_info["attempts"])} attempt(s): '
+                                f'{(prior_error or "unknown error")[:400]}'
+                            ),
+                        })
+
         # Build capability diff & unified SKILL.md diff.
         orig_scripts = sorted(p for p in orig_files if Path(p).suffix.lower() in _bundles.SCRIPT_EXTENSIONS)
         after_scripts = sorted(p for p in derived_files if Path(p).suffix.lower() in _bundles.SCRIPT_EXTENSIONS)
@@ -1007,12 +1341,14 @@ def sanitize_skill(
             'authority_granted': False,
             'effects_authorized': False,
             'inert_only': True,
-            'mode': 'deterministic',
+            'mode': mode,
             'options': {
                 'prune_docs': bool(prune_docs),
                 'drop_paths': norm_drop_paths,
                 'dry_run': bool(dry_run),
+                'assist': bool(assist),
             },
+            'assist': assist_info,
             'created_at': _now_iso(),
             'status': 'DECLINED' if decline_reasons else ('DRY_RUN_READY' if dry_run else 'CANDIDATE_READY'),
             'original': original_ref,
@@ -1045,18 +1381,22 @@ def sanitize_skill(
             return report
 
         derived_bundle_name = _bundles.normalize_bundle_id(out_bundle) if out_bundle else _default_derived_bundle_id(resolved['base_bundle_id'])
-        derived_from_lineage = {
+        derived_from_lineage: dict[str, Any] = {
             'bundle_id': original_ref['bundle_id'],
             'snapshot_id': original_ref['snapshot_id'],
             'bundle_sha256': original_ref['bundle_sha256'],
             'skill_md_sha256': original_ref['skill_md_sha256'],
             'origin_path': original_ref['origin_path'],
-            'mode': 'deterministic',
+            'mode': mode,
             'options': {
                 'prune_docs': bool(prune_docs),
                 'drop_paths': norm_drop_paths,
+                'assist': bool(mode == 'assisted'),
             },
         }
+        if mode == 'assisted':
+            derived_from_lineage['assist_route'] = assist_info['route']
+            derived_from_lineage['assist_model'] = assist_info['model']
         # Write a fresh post-probe capture tree from in-memory verified derived_files before digest/capture.
         capture_dir = Path(tmp_root) / 'capture'
         capture_dir.mkdir(parents=True, exist_ok=True)
@@ -1180,6 +1520,12 @@ def format_sanitization_report(report: dict[str, Any]) -> str:
     fp = report.get('functional_probe') or {}
     if fp.get('status') and fp['status'] != 'NOT_APPLICABLE':
         lines.append(f"Functional probe (SKL-07): {fp['status']} ({fp.get('steps_passed')}/{fp.get('steps_total')}) — {fp.get('detail') or ''}")
+    ast = report.get('assist') or {}
+    if ast.get('invoked'):
+        lines.append(
+            f"Assist: route={ast.get('route') or 'auto'} model={ast.get('model') or 'default'} "
+            f"({len(ast.get('attempts') or ())} attempt(s), outcome={ast.get('reason') or 'unknown'})"
+        )
 
     if report.get('decline_reasons'):
         lines.append('')
