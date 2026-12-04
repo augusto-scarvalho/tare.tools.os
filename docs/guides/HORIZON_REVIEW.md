@@ -1,9 +1,28 @@
 # Review a bounded planning horizon
 
-The supported contract remains an explicit scheduling review or bounded PLAN
-proposal, followed by the Backlog owner's validation and revision comparison.
+The supported contract covers explicit scheduling review (`work_order`), Work replacement
+(`work_replacement`), and bounded horizon `GraphPatch` (`relay/graph_patch.py`,
+`tare.tools/graph-patch/1`: `create`, `reorder`, `group`, and explicit forward inverse
+rollback), followed by the Backlog owner's validation and revision comparison.
 Preview never dispatches a Work or authorizes execution. A changed base requires
 a new preview; completed results and existing dependency evidence are retained.
+
+## Bounded GraphPatch CLI and inverse rollback
+
+Use `tare graph-patch` (or the `OrderConsole` create/group/reorder controls in `tare console`)
+to preview and apply bounded patches (`<= 16` created Works, `<= 64` total touched Works)
+with CAS `base_revision` protection and receipts saved outside the project tree
+(`<storage>/graph-patch/<sha256>/review.json`):
+
+```bash
+tare graph-patch preview --root . --patch patch.json --reason "Why this horizon change" --out preview.json
+tare graph-patch apply --preview preview.json
+tare graph-patch rollback --receipt <storage>/graph-patch/<sha256>/review.json --reason "Why revert" --apply
+```
+
+Rollback always builds an explicit forward inverse `GraphPatch` against the new revision
+(never rewriting history) and fails closed if the graph diverged, any created or modified
+Work has started or completed, or a subsequent edge depends on a created Work.
 
 The scheduling preview now identifies the graph, base revision and proposal,
 and presents priorities, prerequisites and blockers as separate readable rows.

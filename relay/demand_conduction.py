@@ -19,7 +19,7 @@ def linkage(value):
             raise ValueError('A linked stage belongs to another project.')
         detail = event.get('detail') or {}
         result = detail.get('result') or detail
-        if (kind in {'graph_applied', 'work_prepared', 'work_revised', 'work_order_applied', 'work_replacement_applied'}
+        if (kind in {'graph_applied', 'work_prepared', 'work_revised', 'work_order_applied', 'work_replacement_applied', 'graph_patch_applied'}
                 or kind == 'execution_requested' and choice.get('mode') in {'work', 'sequence'}
                 or kind == 'mutation_reconciled' and result.get('work_ids')):
             from .console_backend import Selection, require_control_graph
@@ -36,7 +36,7 @@ def linkage(value):
                 raise ValueError('Recovered mutation belongs to another project.')
         if kind == 'work_replacement_applied' or (kind == 'mutation_reconciled' and detail.get('operation') == 'work_replacement_requested'):
             replacements.update(result.get('replacements', {}))
-        if kind == 'work_order_applied' or (kind == 'mutation_reconciled' and detail.get('operation') == 'work_order_requested'):
+        if kind in {'work_order_applied', 'graph_patch_applied'} or (kind == 'mutation_reconciled' and detail.get('operation') in {'work_order_requested', 'graph_patch_requested'}):
             ids.extend(result.get('work_ids', []))
         if kind == 'graph_applied' or (kind == 'mutation_reconciled' and detail.get('operation') == 'graph_apply_requested'):
             ids.extend(result.get('work_ids', [])); applied.add(choice.get('plan'))

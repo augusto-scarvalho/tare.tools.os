@@ -10,6 +10,7 @@ from .native_agent import read_json
 OPERATIONS = {'graph_apply_requested': 'graph_applied', 'preparation_requested': 'work_prepared',
               'sequence_revision_requested': 'sequence_revised',
               'work_order_requested': 'work_order_applied', 'work_replacement_requested': 'work_replacement_applied',
+              'graph_patch_requested': 'graph_patch_applied',
               'revision_requested': 'work_revised', 'decision_requested': 'decision_observed',
               'work_control_requested': 'work_control_observed'}
 
