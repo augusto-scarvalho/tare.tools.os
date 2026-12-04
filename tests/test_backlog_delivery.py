@@ -494,3 +494,32 @@ def test_revised_done_cannot_inherit_existing_grade_or_reason(graph_root):
         with pytest.raises(ValueError, match='EVIDENCE_GRADE'):
             delivery.apply(path, {'revision': revision, 'records': [row]}, revision)
         assert path.read_bytes() == before
+
+
+def test_repo_x03_evidence_provenance_discipline_and_crosscuts():
+    """Verify x03 is reconciled DONE with Grade B and its RB/TCP/I2I cross-cuts carry explicit grades."""
+    from pathlib import Path
+    from graph_backlog.validation import validate_work_graph
+
+    repo_graph = Path(__file__).resolve().parents[1] / 'work-graph.json'
+    graph = json.loads(repo_graph.read_text(encoding='utf-8'))
+    assert validate_work_graph(graph)['status'] == 'PASS'
+
+    by_id = {n['id']: n for n in graph['nodes']}
+    x03 = by_id['x03']
+    assert x03['work_status'] == 'done'
+    assert x03['completion']['status'] == 'DONE'
+    assert x03['completion']['dod_satisfied'] is True
+    assert x03['completion']['evidence_grade'] == 'B'
+    assert x03['completion']['residuals'] == []
+    assert 'X03_EVIDENCE_DISCIPLINE_2026_12_04' in x03['source_refs']
+
+    crosscuts = (
+        'rb01', 'rb02', 'rb03', 'rb05', 'rb06',
+        'tcp01', 'tcp02', 'tcp03', 'tcp04', 'tcp05', 'tcp06', 'tcp07',
+        'i2i01', 'i2i02', 'i2i03',
+    )
+    for nid in crosscuts:
+        node = by_id[nid]
+        assert node['completion'].get('evidence_grade') in ('A', 'B', 'C'), f'{nid} missing evidence_grade'
+        assert node.get('source_refs'), f'{nid} missing source_refs'
