@@ -158,6 +158,7 @@ HELP = ('Conversation sends ordinary messages directly to the assistant, with wo
         '/permissions shows saved permissions, instructions and project defaults for new conversations. '
         '/backlog binds and inspects the project graph for planning and individual Work execution. '
         '/workflows lists project workflows under .tare/workflows/, tracks run progress, and approves human gates. '
+        '/memory manages project_gotcha advisory notes (review, re-anchor, withdraw, and consolidate batches). '
         '/ship shows tracked pull requests, CI triage receipts, and ships the current branch. '
         '/project browses folders and recent projects, saving the current draft in its original project. '
         '/status shows the last result; /help shows this help. Ctrl+X cancels the current operation.')

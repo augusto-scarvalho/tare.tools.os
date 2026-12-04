@@ -2341,8 +2341,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns experience and flow selection; native text inference and execution owners are reused.",
-      "size_bytes": 21569,
-      "sha256": "00c1af0c7d0b5e896778952a8515c0b7b3cabfbc0a46e3ab1fb294afce262a1d"
+      "size_bytes": 21682,
+      "sha256": "e5832cc69bcb04674ef44bf48fe75da5e18ac2e2e8291dfa760cc0b3624e6e1d"
     },
     {
       "name": "console_fleet.py",
@@ -2682,7 +2682,7 @@
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 171464,
-      "sha256": "cb1cb13e1cd7af8e0c7cd718f0fedf8e4598518f0383c5746db46a860f841b91"
+      "sha256": "5d69dc53a783a77c1d9c0af246e750025e8bf602d85eb76c16626e936721aa3e"
     },
     {
       "name": "conversation_workspace.py",

@@ -212,7 +212,7 @@ SPEC = {
             'operational_reason (14-day default TTL). Cannot modify operator notes or resurrect withdrawn notes.',
         'parameters': {'type': 'object', 'properties': {
             'title': {'type': 'string', 'minLength': 1, 'maxLength': 160},
-            'body': {'type': 'string', 'minLength': 1, 'maxLength': 2048},
+            'body': {'type': 'string', 'minLength': 1, 'maxLength': 2000},
             'cited_paths': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': 16,
                             'description': 'Relative project file paths anchored by live SHA-256.'},
             'scope_paths': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': 16,
