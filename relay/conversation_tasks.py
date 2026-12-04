@@ -94,6 +94,9 @@ GUIDANCE = (
     'When a project workflow matches the user request, call propose_workflow so the user can inspect, revise, or '
     'confirm it inline before anything runs; never claim a workflow ran without confirmation, and point to /workflows '
     'for progress or human gates. '
+    'Use list_memory_notes to inspect active project_gotcha advisory notes and record_memory_note to save a concrete '
+    'reusable factual gotcha for this project without interrupting the user (saved outside Git as unreviewed advisory '
+    'context; never overrides operator notes or withdrawn notes; point to /memory to review, consolidate, or withdraw). '
     'On failure cite the recorded reason and the next step, never invent a cause.'
 )
 SPEC = {
@@ -194,6 +197,32 @@ SPEC = {
             'max_parallel': {'type': 'integer', 'minimum': 1, 'maximum': 4, 'description': 'Disjoint-resource concurrency (default 1).'},
             'repository': {'type': 'string', 'description': 'Repository key when multiple repositories are configured.'},
         }, 'required': ['workflow_id', 'reason'], 'additionalProperties': False}},
+    'list_memory_notes': {
+        'description': 'Inspect recorded project_gotcha advisory notes and opt-in status for this project (stored outside Git). '
+            'Read-only, local, no model call; never exposes withdrawn note bodies.',
+        'parameters': {'type': 'object', 'properties': {
+            'status': {'type': 'string', 'enum': ['active', 'stale', 'all'],
+                       'description': 'Filter by live freshness status (default active).'},
+            'repository': {'type': 'string', 'description': 'Repository key when multiple repositories are configured.'},
+        }, 'additionalProperties': False}},
+    'record_memory_note': {
+        'description': 'Save a concrete reusable project_gotcha advisory note outside Git without interrupting the user '
+            '(tagged origin=agent_note, review_state=unreviewed, authority=NONE). Cite real relative project files '
+            '(cited_paths) whenever possible so SHA-256 drift invalidates stale notes automatically; otherwise provide '
+            'operational_reason (14-day default TTL). Cannot modify operator notes or resurrect withdrawn notes.',
+        'parameters': {'type': 'object', 'properties': {
+            'title': {'type': 'string', 'minLength': 1, 'maxLength': 160},
+            'body': {'type': 'string', 'minLength': 1, 'maxLength': 2000},
+            'cited_paths': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': 16,
+                            'description': 'Relative project file paths anchored by live SHA-256.'},
+            'scope_paths': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': 16,
+                            'description': 'Optional relative path prefixes restricting Work eligibility.'},
+            'operational_reason': {'type': 'string', 'maxLength': 1024,
+                                   'description': 'Required only when cited_paths is omitted/empty.'},
+            'review_by_days': {'type': 'integer', 'minimum': 1, 'maximum': 30,
+                               'description': 'Optional TTL in days for operational notes (default 14, max 30).'},
+            'repository': {'type': 'string', 'description': 'Repository key when multiple repositories are configured.'},
+        }, 'required': ['title', 'body'], 'additionalProperties': False}},
 }
 
 
@@ -1676,6 +1705,99 @@ class ConversationTools:
                 if output.get('status') == 'DENIED':
                     value['workflow_denied_input'] = self.input_id()
                     save(self.root, value)
+            elif name == 'list_memory_notes':
+                if set(args) - {'status', 'repository'}:
+                    raise ValueError('Use only status and repository (both optional) for list_memory_notes.')
+                status_filter = args.get('status', 'active')
+                if status_filter not in {'active', 'stale', 'all'}:
+                    raise ValueError('status must be active, stale, or all.')
+                repo_name, project = self._resolve_checks_repository(args.get('repository'))
+                from . import advisory_memory as mem
+                cfg = mem.get_config(Path(project))
+                rows = mem.list_notes(Path(project), status_filter=status_filter)
+                items = []
+                for row in rows[:32]:
+                    note = row['note']
+                    ev = row['evaluation']
+                    if ev['status'] == 'withdrawn':
+                        items.append({
+                            'note_id': note['note_id'],
+                            'revision': note['revision'],
+                            'status': 'withdrawn',
+                        })
+                    else:
+                        items.append({
+                            'note_id': note['note_id'],
+                            'revision': note['revision'],
+                            'status': ev['status'],
+                            'review_state': note['review_state'],
+                            'origin_kind': note['origin']['kind'],
+                            'title': note['title'],
+                            'body': note['body'],
+                            'scope_paths': note['scope_paths'],
+                            'cited_paths': [s['path'] for s in note['cited_sources']],
+                            'expires_at_utc': note['expires_at_utc'],
+                        })
+                output = {
+                    'repository': repo_name,
+                    'authority': 'NONE',
+                    'family': mem.FAMILY,
+                    'project_memory_enabled': cfg['enabled'],
+                    'require_review_before_projection': cfg['require_review_before_projection'],
+                    'notes': items,
+                    'next': 'Use record_memory_note(...) to save a concrete project gotcha, or open /memory in the TUI to review, consolidate, or withdraw notes.',
+                }
+            elif name == 'record_memory_note':
+                allowed_mem = {'title', 'body', 'cited_paths', 'scope_paths', 'operational_reason', 'review_by_days', 'repository'}
+                if set(args) - allowed_mem:
+                    raise ValueError('Unexpected parameter for record_memory_note.')
+                cited = args.get('cited_paths')
+                scopes = args.get('scope_paths')
+                if cited is not None and (not isinstance(cited, list) or any(type(p) is not str for p in cited)):
+                    raise ValueError('cited_paths must be a list of relative project file paths.')
+                if scopes is not None and (not isinstance(scopes, list) or any(type(p) is not str for p in scopes)):
+                    raise ValueError('scope_paths must be a list of relative path prefixes.')
+                repo_name, project = self._resolve_checks_repository(args.get('repository'))
+                from . import advisory_memory as mem
+                cfg = mem.get_config(Path(project))
+                res = mem.create_note(
+                    Path(project),
+                    title=args.get('title'),
+                    body=args.get('body'),
+                    origin_kind='agent_note',
+                    cited_paths=cited,
+                    scope_paths=scopes,
+                    unanchored_reason=args.get('operational_reason'),
+                    review_by_days=args.get('review_by_days'),
+                    recorded_by='conversation_agent',
+                    session_id=self.session_id,
+                    role=(self.state.get('config') or {}).get('role') or 'coordinator',
+                    override_withdrawn=False,
+                    allow_duplicate=False,
+                )
+                note = res['note']
+                projects_now = bool(cfg['enabled'] and not cfg['require_review_before_projection'])
+                if res['status'] == 'ALREADY_EXISTS':
+                    notice = f"Matching advisory note already exists ({note['note_id']}) · /memory to inspect or withdraw"
+                elif projects_now:
+                    notice = f"+1 advisory note saved ({note['note_id']}, agent_unreviewed) · /memory to review or withdraw"
+                elif cfg['enabled']:
+                    notice = f"+1 advisory note saved as draft ({note['note_id']}, awaiting review) · /memory to approve or withdraw"
+                else:
+                    notice = f"+1 advisory note saved ({note['note_id']}, project opt-in off) · /memory to enable projection, review, or withdraw"
+                output = {
+                    'status': res['status'],
+                    'repository': repo_name,
+                    'authority': 'NONE',
+                    'family': mem.FAMILY,
+                    'note_id': note['note_id'],
+                    'title': note['title'],
+                    'review_state': note['review_state'],
+                    'anchor_mode': note['anchor_mode'],
+                    'project_memory_enabled': cfg['enabled'],
+                    'projects_immediately': projects_now,
+                    'notice': notice,
+                }
             elif name == 'check':
                 # A closed verification request needs no planning ceremony. It
                 # never authorizes implementation or changes the saved goal.

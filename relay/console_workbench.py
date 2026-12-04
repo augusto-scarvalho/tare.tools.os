@@ -513,6 +513,10 @@ class ConversationWorkbench:
         from .console_workflows import WorkflowsPanel
         self.push_screen(WorkflowsPanel(self.workspace_root))
 
+    def action_memory(self):
+        from .console_memory import MemoryPanel
+        self.push_screen(MemoryPanel(self.workspace_root))
+
     @work(thread=True, group='cli-discovery')
     def run_cli_discovery(self):
         from .cli_discovery import discover, summary

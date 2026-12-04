@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 464,
+  "total_modules": 465,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -2341,8 +2341,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns experience and flow selection; native text inference and execution owners are reused.",
-      "size_bytes": 21460,
-      "sha256": "0f6130a4d4cf71d0813b28ee1a9643b54c293f7e19d7b4447b08d1763050fd15"
+      "size_bytes": 21682,
+      "sha256": "e5832cc69bcb04674ef44bf48fe75da5e18ac2e2e8291dfa760cc0b3624e6e1d"
     },
     {
       "name": "console_fleet.py",
@@ -2395,6 +2395,16 @@
       "sha256": "9ac9f256b773f4e2be2e42e95121375396bd2726384256ecf449fc0d63dd33b0"
     },
     {
+      "name": "console_memory.py",
+      "path": "tare.tools.os/relay/console_memory.py",
+      "summary": "/memory Textual panel for project_gotcha advisory notes and MEM-06 consolidation",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns the interactive /memory TUI panel for reviewing, withdrawing and consolidating project advisory notes.",
+      "size_bytes": 23857,
+      "sha256": "9504d37969c82c8044704cac3166f08c5a9237730a40f11320edf1722fc36a0d"
+    },
+    {
       "name": "console_models.py",
       "path": "tare.tools.os/relay/console_models.py",
       "summary": "Compose future-conversation model preferences over immutable native profiles.",
@@ -2421,8 +2431,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS presents existing conversation checkpoints; execution and recovery remain with their owners.",
-      "size_bytes": 32193,
-      "sha256": "18aa5c6f09e2755e4c88cf8a9e0d582465999662a94f1b9cb7ce82859e50a770"
+      "size_bytes": 32307,
+      "sha256": "64e53550c0a23f8f04876b53a15e93bdd0086d8649efd0ede4349db02d54ee35"
     },
     {
       "name": "console_output.py",
@@ -2581,8 +2591,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator views and draft composition; Runtime retains execution authority.",
-      "size_bytes": 48848,
-      "sha256": "c58f7638d48f8d68d7a7db196b9e608684190345edbd473ad09a91a079b56942"
+      "size_bytes": 48985,
+      "sha256": "1190995361aa03be478fa7a4cd7e848fd27ba82da62a9d46c0387cbb9564d4cc"
     },
     {
       "name": "console_workflows.py",
@@ -2671,8 +2681,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 163285,
-      "sha256": "4232b32ae0df5a7f88ef5376f9a2da118ad38107f59e93f8f64a76a57207033b"
+      "size_bytes": 171464,
+      "sha256": "5d69dc53a783a77c1d9c0af246e750025e8bf602d85eb76c16626e936721aa3e"
     },
     {
       "name": "conversation_workspace.py",
@@ -3161,8 +3171,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS projects recorded activity; Runtime and Kernel retain execution ownership.",
-      "size_bytes": 26996,
-      "sha256": "b4af625395e3b870372bb94ceda23188b47ecc73ea7ada9f7bb42096e3044e7a"
+      "size_bytes": 27514,
+      "sha256": "434e7b89ebbc1b88bd035553ec79ffa8bf4eae7f9567a6b1d97faa01dc04a457"
     },
     {
       "name": "native_agent.py",

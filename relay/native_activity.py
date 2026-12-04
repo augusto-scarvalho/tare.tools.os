@@ -9,6 +9,7 @@ OPERATIONS = {'read': 'Read', 'list': 'List', 'search': 'Search', 'context': 'Fi
               'explore': 'Delegate exploration', 'plan': 'Plan units', 'implement': 'Delegate implementation',
               'delegate_plan': 'Delegate planning', 'agent_run': 'Model execution',
               'backlog_read': 'Read backlog item', 'backlog_record': 'Record backlog progress',
+              'list_memory_notes': 'List advisory notes', 'record_memory_note': 'Save advisory note',
               'conversation_history': 'Read previous conversation',
               'request_folder_access': 'Ask to read a folder', 'folder_list': 'List granted folder',
               'folder_read': 'Read granted folder', 'folder_search': 'Search granted folder',
@@ -46,6 +47,7 @@ CONVERSATION_WORK = '#conversation'  # graph Work ids never start with '#'
 
 
 ALIASES = {'backlog_read': 'read', 'backlog_record': 'edit', 'explore': 'search', 'plan': 'edit', 'implement': 'edit',
+           'list_memory_notes': 'read', 'record_memory_note': 'edit',
            'delegate_plan': 'edit', 'agent_run': 'read', 'request_folder_access': 'read',
            'folder_list': 'list', 'folder_read': 'read', 'folder_search': 'search', 'inspect_image': 'read', 'rename': 'edit'}
 
@@ -371,6 +373,11 @@ class ActivityJournal:
             if call['name'] == 'rename':
                 src, dst = str(args.get('path', '')), str(args.get('target', ''))
                 target = f'{src} -> {dst}' if src and dst else (dst or src)
+            if call['name'] == 'record_memory_note':
+                title = str(args.get('title', '')).strip()[:120]
+                target = (f'{title} · /memory to review or withdraw' if title else '/memory to review or withdraw')
+            if call['name'] == 'list_memory_notes':
+                target = str(args.get('status', 'active'))
             deleting = call['name'] == 'edit' and deletion_requested(args)
             if deleting:
                 self.deletions.add(event['effect_id'])

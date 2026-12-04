@@ -85,6 +85,7 @@ A instalação gerenciada (bundles prontos, com atualização automática e roll
 | `tare-ops agent` | Uma sessão nativa de agente, a partir de um script ou outro terminal. |
 | `tare-ops run <WorkId>` | Executar e assentar um Work explícito de um grafo de backlog ([guia](docs/guides/WORK_RUN.md)). |
 | `tare skills` e `tare workflow run-procedure` | Capturar skills gerenciadas, derivar procedimentos locais automaticamente e rodar workflows procedurais fail-closed ([skills](docs/guides/SKILLS.md), [skills procedurais](docs/guides/SKILL_PROCEDURES.md)). |
+| `tare memory` e `/memory` | Notas advisory `project_gotcha` fora do Git com frescor híbrido SHA-256/TTL, retirada conservadora `v2`, gravação sem modal pelo agente e consolidação finita sob demanda ([memória advisory](docs/guides/ADVISORY_MEMORY.md)). |
 | `tare serve`, CLI e MCP | Outros frontends e editores ([CLI e MCP](docs/guides/CLI_MCP.md)). |
 
 ## Estrutura do repositório
