@@ -2401,8 +2401,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns the interactive /memory TUI panel for reviewing, withdrawing and consolidating project advisory notes.",
-      "size_bytes": 23857,
-      "sha256": "9504d37969c82c8044704cac3166f08c5a9237730a40f11320edf1722fc36a0d"
+      "size_bytes": 24288,
+      "sha256": "0dc7172667a353e69b945df6927f2b4ba4ae0b4c669e415e81f18a7553a69727"
     },
     {
       "name": "console_models.py",

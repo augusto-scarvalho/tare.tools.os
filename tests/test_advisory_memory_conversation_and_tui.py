@@ -366,3 +366,58 @@ def test_memory_panel_actions_clickable_at_80x24(tmp_path: Path, monkeypatch: py
             assert panel._current_consolidation is not None
 
     asyncio.run(exercise())
+
+
+def test_memory_panel_stops_widget_events_and_no_spurious_mount_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project, storage = _setup_workspace(tmp_path, monkeypatch)
+    mem.configure(project, enabled=True, require_review_before_projection=False, storage_dir=storage)
+    ag = mem.create_note(
+        project,
+        title='Bubble check note',
+        body='Must never bubble Button.Pressed to WorkConsole.',
+        origin_kind='agent_note',
+        session_id='sess-bubble-1',
+        cited_paths=['relay/engine.py'],
+        storage_dir=storage,
+    )['note']
+
+    leaked: list[str] = []
+
+    class StrictParentApp(App):
+        def on_mount(self) -> None:
+            self.push_screen(MemoryPanel(project, storage_dir=storage))
+
+        def on_button_pressed(self, event: Button.Pressed) -> None:
+            leaked.append(f'button:{event.button.id}')
+
+        def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+            leaked.append(f'checkbox:{event.checkbox.id}')
+
+        def on_select_changed(self, event) -> None:
+            leaked.append(f'select:{event.select.id}')
+
+        def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+            leaked.append(f'option:{event.option_list.id}')
+
+    async def exercise() -> None:
+        app = StrictParentApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            await pilot.pause()
+            panel = app.screen
+            assert isinstance(panel, MemoryPanel)
+            # Initial mount with enabled=True must NOT trigger spurious status or leak Checkbox.Changed.
+            assert str(panel.query_one('#mem-status', Static).render()) == ''
+            assert leaked == []
+
+            panel.query_one('#mem-approve', Button).press()
+            await pilot.pause()
+            assert mem.inspect_note(project, ag['note_id'], storage_dir=storage)['note']['review_state'] == 'reviewed'
+
+            panel.query_one('#mem-require-review', Checkbox).toggle()
+            await pilot.pause()
+            assert mem.get_config(project, storage_dir=storage)['require_review_before_projection'] is True
+
+            assert leaked == [], f'MemoryPanel leaked events to parent App: {leaked}'
+
+    asyncio.run(exercise())
