@@ -585,3 +585,80 @@ def test_cli_residual_routing_policy_decide_and_eval_roundtrip(
     assert ev['schema'] == rr.EVAL_SCHEMA
     assert ev['dataset']['total_tasks'] == 1
     assert out_file.is_file()
+
+
+def test_mixed_tier_does_not_fast_path_to_cheap_route_on_high_risk_request(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression for PR #400 mixed-tier bug: `[[cheap, frontier], [frontier]]` must pick the
+    tier guaranteeing `frontier` (so `choose()` never picks `cheap`), and if no tier guarantees
+    the target class it must fall back to `RESIDUAL_AMBIGUOUS` instead of clear-case fast-path.
+    """
+    import compute_plane.jev_choice_worker as worker
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path))
+    monkeypatch.delenv('TARE_RESIDUAL_ROUTING', raising=False)
+    monkeypatch.delenv('TARE_JEV_SHADOW', raising=False)
+    monkeypatch.setattr('relay.environment.decides', lambda name: True)
+    monkeypatch.setattr(engine, 'jev_key', lambda: 'fixture-key')
+    monkeypatch.setattr(engine, 'local_judge', lambda: None)
+    monkeypatch.setattr(engine, 'surplus_first', lambda names: list(names))  # no surplus priority
+
+    profiles = {
+        'r-cheap': {'id': 'r-cheap', 'native_profile': {'model': 'swift27b', 'protocol': 'openai-chat'}},
+        'r-mid': {'id': 'r-mid', 'native_profile': {'model': 'sonnet-mid', 'protocol': 'anthropic'}},
+        'r-top-1': {'id': 'r-top-1', 'native_profile': {'model': 'opus-top-1', 'protocol': 'anthropic'}},
+        'r-top-2': {'id': 'r-top-2', 'native_profile': {'model': 'opus-top-2', 'protocol': 'anthropic'}},
+        'r-unk': {'id': 'r-unk', 'native_profile': {'model': 'custom-unknown', 'protocol': 'openai-chat'}},
+    }
+    class_map = {
+        'r-cheap': {'class': 'cheap'},
+        'r-mid': {'class': 'middling'},
+        'r-top-1': {'class': 'frontier'},
+        'r-top-2': {'class': 'frontier'},
+        'r-unk': None,
+    }
+    monkeypatch.setattr(engine, 'available', lambda name: (profiles[name], None))
+    monkeypatch.setattr('relay.execution_scope.refusal', lambda role, dep, name: None)
+    monkeypatch.setattr('relay.model_signals.klass', lambda dep: class_map.get(dep['id']))
+    monkeypatch.setattr(worker, 'assess', lambda *a, **kw: pytest.fail('pure frontier tier should resolve at 0 JEV calls'))
+
+    # 1. Exact reported scenario: tier 0 = [cheap, frontier], tier 1 = [frontier].
+    # Must NOT pick tier 0 (where choose() would select r-cheap); must pick tier 1 -> final route r-top-2!
+    tiers_mixed = [['r-cheap', 'r-top-1'], ['r-top-2']]
+    tier_sel, route_sel, chosen, _ = engine.initial_choice(
+        tiers_mixed,
+        'Audit sandbox confinement and OAuth security invariants across gateway.',
+    )
+    assert tier_sel == 1
+    assert route_sel == 'r-top-2'
+    assert chosen['native_auto_selection']['route'] == 'r-top-2'
+    assert chosen['native_auto_selection']['decision']['source'] == 'deterministic_clear'
+
+    # 2. Tier mixing [unknown, frontier] must also be skipped in favor of pure [frontier].
+    tiers_unknown_mixed = [['r-cheap'], ['r-unk', 'r-top-1'], ['r-top-2']]
+    tier_u, route_u, _, _ = engine.initial_choice(
+        tiers_unknown_mixed,
+        'Audit sandbox confinement and OAuth security invariants across gateway.',
+    )
+    assert tier_u == 2
+    assert route_u == 'r-top-2'
+
+    # 3. When NO tier guarantees the target class (e.g., [[cheap, frontier], [middling]]),
+    # classifier must NOT treat it as CLEAR_DETERMINISTIC — must fall through to RESIDUAL_AMBIGUOUS!
+    cls_no_pure = rr.classify_initial_request(
+        {0: ['r-cheap', 'r-top-1'], 1: ['r-mid']},
+        {0: {'cheap', 'frontier'}, 1: {'middling'}},
+        'Audit sandbox confinement and OAuth security invariants across gateway.',
+    )
+    assert cls_no_pure['classification'] == 'RESIDUAL_AMBIGUOUS'
+    assert cls_no_pure['reason'] == 'mixed_tier_cannot_guarantee_class'
+
+    # 4. Mirror case for trivial prompt: [[frontier, cheap], [cheap]] skips mixed tier 0 and picks pure cheap tier 1.
+    cls_triv = rr.classify_initial_request(
+        {0: ['r-top-1', 'r-cheap'], 1: ['r-cheap-2']},
+        {0: {'frontier', 'cheap'}, 1: {'cheap'}},
+        'Fix typo in docs/README.md',
+    )
+    assert cls_triv['classification'] == 'CLEAR_DETERMINISTIC'
+    assert cls_triv['selected_tier'] == 1

@@ -4311,8 +4311,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns the product turn coordination shared by its frontends; the agent loop stays in the runtime.",
-      "size_bytes": 142915,
-      "sha256": "02279ece5959c05bf0c9cc6f6cc7f9ce13a3dc241fbe015b028b72a68c1bcd1f"
+      "size_bytes": 142934,
+      "sha256": "65f5b4eb6ab0f210880805aaaa6e18ba10aad9e40e77d632510ac5bbd49ed816"
     },
     {
       "name": "vendor_models.py",
@@ -4677,8 +4677,8 @@
     {
       "name": "residual_routing.py",
       "path": "tare.tools.os/relay/residual_routing.py",
-      "size_bytes": 84544,
-      "sha256": "79246de3e112fecd39a5827b6a813285fa3edb8e4ed2d82718b9a373bbaf1db7",
+      "size_bytes": 85646,
+      "sha256": "b1947c62eee65ab4e2f17e02557d33d7d1bcea23b394026f1ded73d80bee6236",
       "summary": "Deterministic clear-case delegation routing with bounded decision model only on the ambiguous residual (DEC-05).",
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
