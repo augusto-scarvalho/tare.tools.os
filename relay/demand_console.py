@@ -165,8 +165,8 @@ class DemandConsole:
             self.demand_stages[key] = selection
             owner = selection.get('batch' if mode == 'parallel' else mode) or ''
             rows.append((mode+' · '+event['kind']+' · '+owner[-24:], key))
-            if event['kind'] in {'graph_applied', 'work_order_applied', 'work_replacement_applied'} or (event['kind'] == 'mutation_reconciled'
-                    and event['detail']['operation'] in {'graph_apply_requested', 'work_order_requested', 'work_replacement_requested'}):
+            if event['kind'] in {'graph_applied', 'work_order_applied', 'work_replacement_applied', 'graph_patch_applied'} or (event['kind'] == 'mutation_reconciled'
+                    and event['detail']['operation'] in {'graph_apply_requested', 'work_order_requested', 'work_replacement_requested', 'graph_patch_requested'}):
                 detail = event.get('detail') or {}
                 result = detail.get('result') or detail
                 for work_id in result.get('work_ids', []):
@@ -338,7 +338,7 @@ class DemandConsole:
             return
         previous = self.last_result
         previous_order = self.order_snapshot()
-        if observation.get('operation') in {'work_order_requested', 'work_replacement_requested'} and result:
+        if observation.get('operation') in {'work_order_requested', 'work_replacement_requested', 'graph_patch_requested'} and result:
             from graph_backlog.jsonutil import sha256_canonical
             request = self.demand_state['events'][observation['request_event']]['detail']
             if request.get('draft_sha256') == sha256_canonical(previous_order):

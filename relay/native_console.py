@@ -616,15 +616,25 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
                     yield Input(placeholder='Reason for revision', id='revision-reason')
                     yield Input(placeholder='New paths JSON (optional): ["src/file.py"]', id='revision-paths')
                     yield Button('Preview Work revision', id='revise-work')
-                    yield Label('Review scheduling across Works')
-                    yield Button('Load current priority and prerequisites', id='load-order')
+                    yield Label('Review scheduling and horizon GraphPatch across Works')
+                    yield Button('Load current priority, prerequisites and group', id='load-order')
                     yield Select([(p, p) for p in ('P0', 'P1', 'P2', 'P3')], value='P2', allow_blank=False, id='order-priority')
                     yield Input(placeholder='Prerequisite Work IDs, separated by commas; empty means none', id='order-prerequisites')
                     yield Button('Stage this Work in the review', id='stage-order')
+                    yield Input(placeholder='Cluster name for selected Work', id='order-cluster')
+                    yield Select([(h, h) for h in ('H0', 'H1', 'H2', 'H3', 'H4')], value='H1', allow_blank=False, id='order-horizon')
+                    yield Button('Stage cluster/horizon group', id='stage-group')
+                    yield Input(placeholder='New Work ID (e.g. feat-item-1)', id='create-work-id')
+                    yield Input(placeholder='New Work title', id='create-work-title')
+                    yield Input(placeholder='New Work cluster (default: general)', id='create-work-cluster')
+                    yield Select([(p, p) for p in ('P0', 'P1', 'P2', 'P3')], value='P1', allow_blank=False, id='create-work-priority')
+                    yield Select([(h, h) for h in ('H0', 'H1', 'H2', 'H3', 'H4')], value='H1', allow_blank=False, id='create-work-horizon')
+                    yield Input(placeholder='New Work prerequisite IDs, comma separated (optional)', id='create-work-deps')
+                    yield Button('Stage new Work', id='stage-create')
                     yield Input(placeholder='Existing successor Work ID', id='replacement-work')
                     yield Button('Stage replacement of selected Work', id='stage-replacement')
                     yield Static('No scheduling changes staged.', id='order-staged', markup=False)
-                    yield Input(placeholder='Why change this work order?', id='order-reason')
+                    yield Input(placeholder='Why change this work order or horizon?', id='order-reason')
                     yield Button('Preview scheduling changes', id='preview-order')
                     yield Button('Confirm scheduling changes', id='confirm-order', disabled=True)
                     yield Button('Clear scheduling draft', id='clear-order')
@@ -1798,6 +1808,7 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
                    'review-outcome-evidence': self.review_demand_outcome,
                    'confirm-demand-outcome': self.confirm_demand_outcome,
                    'stage-replacement': self.stage_replacement, 'load-order': self.load_order, 'stage-order': self.stage_order,
+                   'stage-group': self.stage_group, 'stage-create': self.stage_create,
                    'preview-order': self.preview_order, 'confirm-order': self.confirm_order, 'clear-order': self.clear_order,
                    'open-demand-stage': self.open_demand_stage,
                    'start-suggested': self.start_suggested,

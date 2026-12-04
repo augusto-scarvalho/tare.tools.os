@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 465,
+  "total_modules": 466,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -2421,8 +2421,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS preserves action identity and historical outcomes without replaying owner mutations.",
-      "size_bytes": 4447,
-      "sha256": "da048d1ad7faee6ebbd0d90684028e3e7f06bf09ddee124d03326e7fdc08c825"
+      "size_bytes": 4509,
+      "sha256": "ceee72435f50342e037282c750194c81aa468c664258c75538220163ef9ee80b"
     },
     {
       "name": "console_navigation.py",
@@ -2801,8 +2801,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS guides existing PLAN and Work services from current graph dependencies and saved demand links.",
-      "size_bytes": 14366,
-      "sha256": "6cacd6549b57e04b10f81150e553817d9dc39e22cc2f192dee8bd409b06e52ba"
+      "size_bytes": 14441,
+      "sha256": "b94da60a981fccf78a3202477ee30728c7476b16cbb6059ba043e0f6df060b14"
     },
     {
       "name": "demand_console.py",
@@ -2811,8 +2811,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns conversation and cross-flow navigation; execution and evidence owners stay unchanged.",
-      "size_bytes": 43129,
-      "sha256": "ca161b23123d4016cf6febdb4757192d1f665e8a1f7b1758761e3769e4c2af90"
+      "size_bytes": 43202,
+      "sha256": "ebe2a14ffe5c10d42c4d48de82b68653c8cd17079bbc48778d69136edca4edf8"
     },
     {
       "name": "demand_outcome.py",
@@ -3261,8 +3261,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "Native flows/TUI composition qualified in the post-Aider roadmap; provider and tactical loop owners remain Kernel and Runtime.",
-      "size_bytes": 201130,
-      "sha256": "80bf16a7deb43c9912451b39afc5f70857278f33abc0d429b339c311f6081f33"
+      "size_bytes": 202335,
+      "sha256": "d92d28fc914ce40b1e5cb2085b8f0393b59d60eb37a6c6061a34589caf47d94d"
     },
     {
       "name": "native_continuity.py",
@@ -3571,8 +3571,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composes scheduling previews and confirmations; Backlog retains graph validation and transaction ownership.",
-      "size_bytes": 8798,
-      "sha256": "84adc95c6121039bbea6f6c84202b538d40037ec97d30e8f744a73fbf1eb455e"
+      "size_bytes": 13400,
+      "sha256": "712349ffa7278f890fec8c9e4b3df9187952b9f2a53feaebcb7cfea92b16319d"
     },
     {
       "name": "output_limit_recovery.py",
@@ -4653,6 +4653,16 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 29541,
       "sha256": "c4dd94e255d60474def8909d2c6ea69bc362d9cc95da1bdee8c8326b169ab8d8"
+    },
+    {
+      "name": "graph_patch.py",
+      "path": "tare.tools.os/relay/graph_patch.py",
+      "summary": "Bounded reviewable GraphPatch (create, reorder, group, and explicit forward inverse rollback) for FLOW-15",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded horizon GraphPatch preview, lock/CAS enforcement, out-of-project receipts, and inverse rollback over Backlog transactions.",
+      "size_bytes": 38995,
+      "sha256": "42e3539f614ec49f96e0be05f562e2a39a7fc9ba8ec923b336b14c7b9408be76"
     }
   ]
 }
