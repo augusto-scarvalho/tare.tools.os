@@ -666,11 +666,24 @@ def mine_observation_episodes(
             status == 'PROPOSED' and model_calls is not None and model_calls >= 25
         )
         later_reads = rs_sorted[1:]
+        # An unverified PROPOSED stop after a truncated read (`next_start` set) or with unread cited
+        # paths cannot safely be labeled as `no_replan_needed` (which would reward abandoning reads),
+        # nor can we fabricate a continuation label without an observed failure or later read.
+        if (
+            len(later_reads) == 0
+            and status == 'PROPOSED'
+            and not failed_outcome
+            and prefix_refusals == 0
+            and (first_has_more or uncovered_cited)
+        ):
+            continue
         no_replan_needed = (
             len(later_reads) == 0
             and status == 'PROPOSED'
             and not failed_outcome
             and prefix_refusals == 0
+            and not first_has_more
+            and not uncovered_cited
         )
         ground_truth_continue = not no_replan_needed
 

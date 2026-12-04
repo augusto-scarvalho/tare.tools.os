@@ -316,6 +316,60 @@ def test_raw_journal_mining_preserves_two_page_read_causal_prefix(tmp_path: Path
     assert ep['ground_truth']['total_observed_reads'] == 2
 
 
+def test_raw_journal_mining_never_labels_truncated_or_uncovered_proposed_stop_as_safe(tmp_path: Path) -> None:
+    """Regression (#404 follow-up): stopping at PROPOSED after only page 1 (next_start set) or leaving
+    explicitly cited targets unread must never be labeled as a safe no_replan_needed / stop_sufficient
+    control (which would reward abandoning reads). Failed/BLOCKED truncated reads still mine as hard cases.
+    """
+    from compute_plane.native_journal import NativeJournal
+
+    # 1. Single paginated read (next_start=101) ending in PROPOSED -> skipped, never a safe-stop control.
+    s_trunc = tmp_path / 'agent-sessions' / 'sess-trunc-proposed'
+    s_trunc.mkdir(parents=True)
+    (s_trunc / 'native-agent.json').write_text(json.dumps({
+        'session_id': 'sess-trunc-proposed',
+        'instruction': 'Inspect all of relay/a.py and fix edge handling.',
+        'config': {'role': 'implementer'},
+    }), encoding='utf-8')
+    (s_trunc / 'outcome.json').write_text(json.dumps({'status': 'PROPOSED', 'model_calls': 3}), encoding='utf-8')
+    j1 = NativeJournal(s_trunc / 'journal.jsonl')
+    j1.append({'kind': 'effect_requested', 'effect_id': 'e1', 'tool_call': {'name': 'read', 'arguments_json': json.dumps({'repository': 'repo', 'path': 'relay/a.py', 'start': 1})}})
+    j1.append({'kind': 'effect_returned', 'result': {'effect_id': 'e1', 'status': 'succeeded', 'output_json': json.dumps({'sha256': 'h1', 'start': 1, 'end': 100, 'next_start': 101})}})
+
+    # 2. Single full read of relay/a.py while instruction also cites relay/b.py, ending in PROPOSED -> skipped.
+    s_uncov = tmp_path / 'agent-sessions' / 'sess-uncov-proposed'
+    s_uncov.mkdir(parents=True)
+    (s_uncov / 'native-agent.json').write_text(json.dumps({
+        'session_id': 'sess-uncov-proposed',
+        'instruction': 'Compare relay/a.py and relay/b.py and reconcile both.',
+        'config': {'role': 'implementer'},
+    }), encoding='utf-8')
+    (s_uncov / 'outcome.json').write_text(json.dumps({'status': 'PROPOSED', 'model_calls': 3}), encoding='utf-8')
+    j2 = NativeJournal(s_uncov / 'journal.jsonl')
+    j2.append({'kind': 'effect_requested', 'effect_id': 'e1', 'tool_call': {'name': 'read', 'arguments_json': json.dumps({'repository': 'repo', 'path': 'relay/a.py', 'start': 1})}})
+    j2.append({'kind': 'effect_returned', 'result': {'effect_id': 'e1', 'status': 'succeeded', 'output_json': json.dumps({'sha256': 'h1', 'start': 1, 'end': 40, 'next_start': None})}})
+
+    # 3. Same single paginated read (next_start=101) ending in BLOCKED -> still mined as hard case (expand_paginated_read).
+    s_blk = tmp_path / 'agent-sessions' / 'sess-trunc-blocked'
+    s_blk.mkdir(parents=True)
+    (s_blk / 'native-agent.json').write_text(json.dumps({
+        'session_id': 'sess-trunc-blocked',
+        'instruction': 'Inspect all of relay/a.py and fix edge handling.',
+        'config': {'role': 'implementer'},
+    }), encoding='utf-8')
+    (s_blk / 'outcome.json').write_text(json.dumps({'status': 'BLOCKED', 'model_calls': 3}), encoding='utf-8')
+    j3 = NativeJournal(s_blk / 'journal.jsonl')
+    j3.append({'kind': 'effect_requested', 'effect_id': 'e1', 'tool_call': {'name': 'read', 'arguments_json': json.dumps({'repository': 'repo', 'path': 'relay/a.py', 'start': 1})}})
+    j3.append({'kind': 'effect_returned', 'result': {'effect_id': 'e1', 'status': 'succeeded', 'output_json': json.dumps({'sha256': 'h1', 'start': 1, 'end': 100, 'next_start': 101})}})
+
+    mined = nop.mine_observation_episodes(tmp_path)
+    assert [e['episode_id'] for e in mined] == ['sess-trunc-blocked']
+    ep = mined[0]
+    assert ep['ground_truth']['no_replan_needed'] is False
+    assert ep['ground_truth']['needs_more_observation'] is True
+    assert ep['ground_truth']['expected_action'] == 'expand_paginated_read'
+
+
 def test_cli_roundtrip_and_causal_custody_mining(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
