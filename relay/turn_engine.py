@@ -643,12 +643,12 @@ def initial_choice(tiers, text, start=0, role='implementer'):
             profile = deployment.get('native_profile') or {}
             descriptions.append({'route': name, **{k: profile[k] for k in (
                 'model', 'protocol', 'context_window', 'output_tokens', 'source') if k in profile}})
+            found_cls = None
             try:
                 found_cls = (_signal_klass(deployment) or {}).get('class')
-                if found_cls:
-                    classes.add(found_cls)
             except Exception:
                 pass
+            classes.add(found_cls if found_cls else 'unknown')
         if descriptions:
             tier_descriptions[tier] = descriptions
             tier_classes[tier] = classes

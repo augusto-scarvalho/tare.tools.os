@@ -229,24 +229,20 @@ def _safe_signals(signals: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _tier_for_class(tier_classes: dict[int, set[str]], target_class: str, *, fallback: int) -> int:
-    """Find the earliest eligible tier whose known model classes reach at least `target_class`."""
+def _guaranteed_tier_for_class(tier_classes: dict[int, set[str]], target_class: str) -> int | None:
+    """Find the earliest eligible tier where EVERY eligible route guarantees `target_class`.
+
+    Because `turn_engine.choose(tiers, selected)` selects the first available route inside the chosen
+    tier, a mixed tier (e.g. `[cheap, frontier]` or `[unknown, frontier]`) cannot guarantee the target
+    class and must NOT be returned as a clear deterministic fast-path match.
+    """
     if target_class not in _CLASS_ORDER:
-        return fallback
-    want_idx = _CLASS_ORDER.index(target_class)
+        return None
     for tier in sorted(tier_classes):
-        classes = tier_classes[tier]
-        if any(c in _CLASS_ORDER and _CLASS_ORDER.index(c) >= want_idx for c in classes):
+        raw_classes = tier_classes.get(tier) or set()
+        if raw_classes and all(c == target_class for c in raw_classes):
             return tier
-    # If no tier reaches target_class, prefer the highest-classed eligible tier.
-    best_tier = fallback
-    best_rank = -1
-    for tier in sorted(tier_classes):
-        ranks = [_CLASS_ORDER.index(c) for c in tier_classes[tier] if c in _CLASS_ORDER]
-        if ranks and max(ranks) > best_rank:
-            best_rank = max(ranks)
-            best_tier = tier
-    return best_tier
+    return None
 
 
 def classify_initial_request(
@@ -256,7 +252,9 @@ def classify_initial_request(
 ) -> dict[str, Any]:
     """Arm B deterministic clear-case classifier for `turn_engine.initial_choice`.
 
-    Never assumes tier index implies intelligence when tiers carry no `model_signals` classes (opaque custom lists).
+    Never assumes tier index implies intelligence when tiers carry no `model_signals` classes (opaque custom lists),
+    and never treats a mixed-class tier as a clear deterministic match unless every eligible route in the chosen
+    tier guarantees the target class.
     """
     ordered_tiers = sorted(eligible_tiers)
     if not ordered_tiers:
@@ -303,22 +301,34 @@ def classify_initial_request(
             'signals': signals,
         }
 
-    # Clear high-risk / security / architecture / deep multi-file prompt -> strongest eligible class (0 JEV calls).
+    # Clear high-risk / security / architecture / deep multi-file prompt -> earliest tier guaranteeing
+    # the strongest configured class (0 JEV calls). If only mixed tiers contain that class, fall through
+    # to RESIDUAL_AMBIGUOUS instead of risking choose() picking a weaker route inside a mixed tier.
     if (
         signals['high_risk_hits']
         or signals['file_count'] >= 4
         or (signals['char_len'] >= 1200 and signals['line_count'] >= 6)
     ):
-        top_tier = _tier_for_class(known_per_tier, 'frontier', fallback=ordered_tiers[-1])
+        desired_high = max(distinct_classes, key=_CLASS_ORDER.index)
+        top_tier = _guaranteed_tier_for_class(tier_classes, desired_high)
+        if top_tier is not None:
+            return {
+                'classification': 'CLEAR_DETERMINISTIC',
+                'selected_tier': top_tier,
+                'reason': 'clear_high_risk_or_broad_scope',
+                'classified_tiers': True,
+                'signals': signals,
+            }
         return {
-            'classification': 'CLEAR_DETERMINISTIC',
-            'selected_tier': top_tier,
-            'reason': 'clear_high_risk_or_broad_scope',
+            'classification': 'RESIDUAL_AMBIGUOUS',
+            'selected_tier': earliest,
+            'reason': 'mixed_tier_cannot_guarantee_class',
+            'ambiguity_reasons': ['mixed_tier_cannot_guarantee_class'],
             'classified_tiers': True,
             'signals': signals,
         }
 
-    # Clear tiny trivial/explanation/typo request -> cheapest eligible class (0 JEV calls).
+    # Clear tiny trivial/explanation/typo request -> earliest tier guaranteeing the cheapest configured class.
     if (
         signals['char_len'] <= 140
         and signals['line_count'] <= 2
@@ -326,11 +336,21 @@ def classify_initial_request(
         and signals['trivial_hits']
         and not signals['non_trivial_hits']
     ):
-        low_tier = _tier_for_class(known_per_tier, 'cheap', fallback=earliest)
+        desired_low = min(distinct_classes, key=_CLASS_ORDER.index)
+        low_tier = _guaranteed_tier_for_class(tier_classes, desired_low)
+        if low_tier is not None:
+            return {
+                'classification': 'CLEAR_DETERMINISTIC',
+                'selected_tier': low_tier,
+                'reason': 'clear_trivial_bounded_request',
+                'classified_tiers': True,
+                'signals': signals,
+            }
         return {
-            'classification': 'CLEAR_DETERMINISTIC',
-            'selected_tier': low_tier,
-            'reason': 'clear_trivial_bounded_request',
+            'classification': 'RESIDUAL_AMBIGUOUS',
+            'selected_tier': earliest,
+            'reason': 'mixed_tier_cannot_guarantee_class',
+            'ambiguity_reasons': ['mixed_tier_cannot_guarantee_class'],
             'classified_tiers': True,
             'signals': signals,
         }
