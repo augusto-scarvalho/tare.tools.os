@@ -55,6 +55,8 @@ documents are the reference.
   fast-path + bounded JEV/local_judge only on the ambiguous residual, with `A vs B vs C` qualification.
 - [Isolated Harbor evaluation adapter & regrade (AQA-07)](guides/AQA07_HARBOR_EVAL.md): opt-in isolated
   verifier execution over preserved candidate artifacts, provenance regrade without agent reruns, and 12-scenario qualification.
+- [Dynamic next-observation & retrieval stop-vs-continue planner (AQA-12 / DEC-09 / MEM-08)](guides/AQA12_NEXT_OBSERVATION_PLANNER.md):
+  bounded single-step next-observation / continue-vs-stop selector with causal custody mining, MEM-08 hard-case protection, and A vs B vs C evaluation.
 - [See who performed the work](guides/EXECUTION_TEAM.md): the **Team** view (`/team`) of a conversation's saved
   executions.
 - [Why a route cannot start](guides/SCHEDULING_DIAGNOSTICS.md): rejected routes under **tare auto**, with code,
