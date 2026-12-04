@@ -466,6 +466,12 @@ def delivery_view(value, *, config=None, unit=None):
                                   'checks_before', 'checks_after', 'gui_checks', 'already_red', 'checks_set_aside', 'needs', 'route_class', 'kind', 'class_source', 'kinds', 'critical', 'effort', 'effort_from', 'review_edits', 'source_state', 'implementer_report',
                                   'verification', 'summary', 'remaining', 'next', 'folder_access_request','last_attempt','implementation_stop',
                                   'checks_proposal_outcome', 'goal_drift', 'goal_drift_stop', 'out_of_scope_blockers') if k in value}
+    if value.get('split_units'):
+        result['split_units'] = [
+            {k: u[k] for k in ('key', 'title', 'route', 'kind', 'kinds', 'critical', 'split_reason',
+                               'applied', 'verdict', 'reason', 'integration_final') if k in u}
+            for u in value['split_units'] if isinstance(u, dict)
+        ]
     if 'gui_checks' in result:
         result['gui_checks'] = _public_gui_checks(result['gui_checks'])
     if value.get('needs') and value.get('route_class'):
@@ -791,7 +797,7 @@ def retained_delivery(output):
     result={k:output[k] for k in ('verdict','applied','files','reason','route','receipt','targets',
         'source_state','candidate','worker','folder_access_request','implementer_report','implementation_stop',
         'handoff_index','scope_needed','checks_proposal_outcome','goal_drift','goal_drift_stop',
-        'out_of_scope_blockers','out_of_scope_blocker_state') if k in output}
+        'out_of_scope_blockers','out_of_scope_blocker_state','split_deliveries','active_split_unit') if k in output}
     if output.get('audit'):
         # The labels are kept as well: confirm_apply's refusal has no review session to classify again (labelled).
         result['audit']={k:output['audit'][k] for k in ('verdict','route','session','reason','failure_code','budget','actor',
@@ -836,7 +842,18 @@ def recover_unapplied_delivery(root,state,value):
                     preceding[event['result']['effect_id']]=record.sequence
         if not preceding:return False
     matches=[]
-    for path in (Path(root)/'units').glob(task['id']+'-*/receipt.json'):
+    plan_rec = task.get('plan') or {}
+    plan_candidates = [u for u in (plan_rec.get('units') or [plan_rec.get('unit') or {}]) if isinstance(u, dict)]
+    is_split_plan = len(plan_rec.get('units') or ()) > 1
+    agg_unit = plan_rec.get('unit') or {}
+    receipt_paths, seen_paths = [], set()
+    for pu in plan_candidates:
+        if ukey := pu.get('key'):
+            for path in (Path(root)/'units').glob(ukey + '-*/receipt.json'):
+                if path not in seen_paths:
+                    seen_paths.add(path)
+                    receipt_paths.append(path)
+    for path in receipt_paths:
         receipt=read_json(regular(path),1024*1024)
         if not receipt.get('finished') or not receipt.get('result'):continue
         if lost:
@@ -849,20 +866,32 @@ def recover_unapplied_delivery(root,state,value):
             started=datetime.fromisoformat(receipt['started'].replace('Z','+00:00')).timestamp()
             finished=datetime.fromisoformat(receipt['finished'].replace('Z','+00:00')).timestamp()
             if not attempt['started_at']-1<=started<=finished<=attempt['ended_at']+1:continue
-        plan=task.get('plan',{}).get('unit',{})
-        if any(receipt.get('unit',{}).get(k)!=plan.get(k) for k in ('key','repository','target_paths','delete_paths','criteria','test_paths')):continue
+        rec_unit = receipt.get('unit') or {}
+        matched_plan = None
+        for pu in plan_candidates:
+            if any(rec_unit.get(k) != pu.get(k) for k in ('key', 'repository', 'target_paths', 'delete_paths', 'criteria')):
+                continue
+            if not is_split_plan and rec_unit.get('test_paths') != pu.get('test_paths'):
+                continue
+            if is_split_plan:
+                allowed_tests = set(pu.get('test_paths') or ()) | set(agg_unit.get('test_paths') or ())
+                if not set(rec_unit.get('test_paths') or ()) <= allowed_tests:
+                    continue
+            matched_plan = pu
+            break
+        if matched_plan is None:continue
         result=receipt['result'];candidate=result.get('candidate')
         if result.get('applied') or not candidate:continue
         patch=regular(Path(candidate['patch']))
         if (not patch.resolve().is_relative_to(Path(root).resolve()/'units')
                 or hashlib.sha256(patch.read_bytes()).hexdigest()!=candidate['sha256']
                 or source_state(state['config'],candidate['targets'])!=candidate['basis']):continue
-        matches.append((path,result,preceding.get(receipt.get('effect_id'),0)))
+        matches.append((path,result,preceding.get(receipt.get('effect_id'),0),matched_plan))
     if lost and matches:
         latest=max(row[2] for row in matches)
         matches=[row for row in matches if row[2]==latest]
     if len(matches)!=1:return False
-    path,result,_=matches[0]
+    path,result,_,plan=matches[0]
     candidate={**result['candidate'],'producer':producer_reference(path.parent,candidate_producer(root,result['candidate']['producer']))}
     # The receipt keeps the whole audit: files it requires outside the plan still gate the next plan.
     needed=audit_scope(result,plan)
@@ -870,11 +899,14 @@ def recover_unapplied_delivery(root,state,value):
     drift_signals = [s for s in raw_signals if isinstance(s, dict) and s.get('kind') == 'goal_drift']
     blocker_signals = [s for s in raw_signals if isinstance(s, dict) and s.get('kind') == 'out_of_scope_blocker']
     blocker_state = _blocker_state(state['config'], plan, blocker_signals) if blocker_signals else None
+    prior_split_deliveries = (task.get('delivery') or {}).get('split_deliveries')
     delivery=retained_delivery({**result,'candidate':candidate,'receipt':str(path),
                                 **({'scope_needed':needed} if needed else {}),
                                 **({'goal_drift':drift_signals} if drift_signals else {}),
                                 **({'out_of_scope_blockers':blocker_signals} if blocker_signals else {}),
-                                **({'out_of_scope_blocker_state':blocker_state} if blocker_state else {})})
+                                **({'out_of_scope_blocker_state':blocker_state} if blocker_state else {}),
+                                **({'split_deliveries': prior_split_deliveries} if is_split_plan and prior_split_deliveries else {}),
+                                **({'active_split_unit': plan['key']} if is_split_plan else {})})
     if lost:delivery['last_attempt']=task['delivery']
     task.update(stage='PENDING',delivery=delivery)
     if (result.get('goal_drift_stop') or drift_signals) and task.get('attempt_input'):
@@ -1002,7 +1034,7 @@ def replanned_delivery(config, plan, previous):
     return result  # No approval, check result, patch byte or producer identity is manufactured.
 
 
-def task_plan(root, config, task, result):
+def task_plan(root, config, task, result, *, parent=None, chosen=None):
     """The executable unit is derived from the actual planner artifact, never coordinator edits."""
     from .native_agent import read_json
     from .work_forms import lint, record_plan
@@ -1082,9 +1114,37 @@ def task_plan(root, config, task, result):
                 +', '.join(ignored)+'. Select versioned target paths in the plan; do not change ignore rules or force-track private outputs.')
     if problems:
         raise ValueError('The planner must correct its executable scope: '+'; '.join(problems))
-    record_plan(root, executable, proposal)
+    split_units, split_summary, split_reason = [], [], None
+    if unit.get('parts') and len(tasks) > 1:
+        try:
+            from . import mixed_plan
+            sp = mixed_plan.plan_units(
+                tasks,
+                task_id=task['id'],
+                repository=repository,
+                base_criteria=unit['criteria'],
+                all_verifiers=unit['verifiers'],
+                parent=parent,
+                chosen=chosen,
+                project_root=Path(config['repositories'][repository]),
+            )
+            if sp.get('split') and len(sp.get('units') or ()) > 1:
+                cand_units = sp['units']
+                for su in cand_units:
+                    admit(config['repositories'][repository], su)
+                split_exec = {**config, 'conversation_flow': True,
+                              'verifiers': {**config['verifiers'], **detected_checks(config),
+                                            **host_checks(config, unit)}}
+                if not lint(split_exec, {'units': cand_units, 'criteria': plan['criteria']}):
+                    split_units = cand_units
+                    split_summary = sp.get('split_summary') or []
+                    split_reason = sp.get('reason')
+        except Exception:
+            split_units, split_summary, split_reason = [], [], None  # fail-safe: single aggregate unit stands
+    record_plan(root, executable, {'units': split_units or [unit], 'criteria': plan['criteria']})
     task.update(stage='PLANNED', plan={'artifact': str(artifact),
         'sha256': hashlib.sha256(artifact.read_bytes()).hexdigest(), 'unit': unit,
+        **({'units': split_units, 'split_summary': split_summary, 'split_reason': split_reason} if split_units else {}),
         'sources': plan.get('sources', [])})
 
 
@@ -2138,7 +2198,8 @@ class ConversationTools:
                 # Rehydrate the executable projection from the same immutable
                 # artifact. Earlier plan-only summary/phase limits are history,
                 # never implementation criteria, and require no paid replanning.
-                task_plan(self.root, self.state['config'], task, {'artifact': str(artifact)})
+                task_plan(self.root, self.state['config'], task, {'artifact': str(artifact)},
+                          parent=self.state.get('deployment'), chosen=args.get('route'))
                 plan = task['plan']
                 from .work_units import run_unit, check_failures, child_limits, GuardRefusal
                 from .conversation_recheck import retry_decision
@@ -2162,15 +2223,21 @@ class ConversationTools:
                         prior_audit.get('verdict') == 'INCONCLUSIVE' and not candidate_revision)}
                 # Diagnose a stopped/exhausted unit before asking for consent.
                 # Dispatch still rechecks the shared budget after human waiting.
+                split_plan_units = plan.get('units') or []
+                active_split_key = (previous or {}).get('active_split_unit')
+                preflight_unit = (
+                    next((u for u in split_plan_units if u['key'] == active_split_key), split_plan_units[0])
+                    if len(split_plan_units) > 1 else execution_unit
+                )
                 operator_retry = False
                 try:
                     if not candidate or not candidate['review_only']:
                         explicit_retry = bool(getattr(self, '_host_retry_delivery', False))
-                        operator_retry = retry_decision(self.root, task, execution_unit, explicit=explicit_retry) or explicit_retry
-                        check_failures(self.root, execution_unit, conversation=True,
+                        operator_retry = retry_decision(self.root, task, preflight_unit, explicit=explicit_retry) or explicit_retry
+                        check_failures(self.root, preflight_unit, conversation=True,
                             **({'operator_retry': True} if operator_retry else {}))
                 except GuardRefusal:
-                    retry_decision(self.root, task, execution_unit, register=True)
+                    retry_decision(self.root, task, preflight_unit, register=True)
                     task['stage'] = 'PENDING'; save(self.root, value)
                     raise
                 try:
@@ -2251,90 +2318,270 @@ class ConversationTools:
                             'verdict','reason','failure_code','requires_candidate_revision','diff_projection',
                             'summary', 'findings', 'remaining', 'audit_label', 'independence') if k in feedback})
                 from .work_forms import record_plan
-                record_plan(self.root, state['config'], {'units': [execution_unit], 'criteria': execution_unit['criteria']})
-                task.update(stage='IMPLEMENTING', attempt_invocation=self.invocation_id, attempt_effect=request.effect_id,
-                            attempt_plan_sha256=execution_unit['planner_input']['sha256'])
-                # A cached-review lookup did not attempt an implementation. It must not consume
-                # the new human input before the coordinator corrects its relation in this turn.
-                if not candidate or not candidate['review_only']:task['attempt_input']=self.input_id()
-                if candidate_revision:task['candidate_correction_invocation']=self.invocation_id
-                save(self.root, value)
-                def audit(tree, producer, unit, changed, checks):
-                    task['stage'] = 'AUDITING'; save(self.root, value)
-                    if progress is not None:
-                        progress.audit()
-                    result = review(self, task, tree, producer, unit, changed, checks, control)
-                    # The checks passed (run_unit reviews only then). A same-family ACCEPT (local-only), or any
-                    # completed INCONCLUSIVE audit with zero findings and explicit open items (in an interactive TUI),
-                    # asks the user; findings take the ordinary correction path.
-                    if (result.get('audit_label') and result.get('verdict') == 'ACCEPT') or uncovered_review(result):
-                        from .conversation_permissions import confirm_apply
-                        result = confirm_apply(self.root, self.state, task, changed, result, request.effect_id,
-                                               control, self.permission_directory)
-                    return result
-                from .conversation_review import available, packet_preflight, resume_tree, uncovered_review
-                audit.preflight = lambda producer: available(producer, self)
-                audit.packet_preflight = packet_preflight
-                audit.resume_tree = lambda: resume_tree(self, task)
-                from .conversation_permissions import deletion_permission, gui_check_permission, outside_sandbox, red_baseline, stall_question
-                from .work_units import PROGRESS, Progress, STALL_ASK
-                project = config['repositories'][plan['unit']['repository']]
-                # The implement row says what is running (its checks, its implementer) where a screen can show it.
-                progress = Progress(lambda target, detail: self.describe(request.effect_id, target, detail)) if self.describe else None
-                said = PROGRESS.set(progress)
-                # The unit's checks and its implementer's commands ask this conversation's user about a stall.
-                stall = STALL_ASK.set(stall_question(self.root, self.state, task, request.effect_id, project, control,
-                                                     self.permission_directory))
-                try:
-                    output = run_unit(self.root, state, {'unit': task['id'], **args}, control.should_stop, review=audit,
-                                      candidate=candidate, worker=(task.get('delivery') or {}).get('worker'),
-                                      control=control, spend_model=self.parent_model, review_effect=request.effect_id,
-                                      outside=outside_sandbox(self.root, self.state, task, request.effect_id,
-                                          project, control, self.permission_directory, self.invocation_id),
-                                      red_baseline=red_baseline(self.root, self.state, task, request.effect_id,
-                                          project, control, self.permission_directory, self.invocation_id),
-                                      gui_check=gui_check_permission(self.root, self.state, task, request.effect_id,
-                                          project, control, self.permission_directory, self.invocation_id),
-                                      confirm_deletions=deletion_permission(self.root, self.state, task, request.effect_id,
-                                          project, control, self.permission_directory, self.invocation_id))
-                except (ValueError, OSError, KeyError, TypeError):
-                    task['stage'] = 'PENDING'; save(self.root, value)
-                    raise
-                finally:
-                    STALL_ASK.reset(stall)
-                    PROGRESS.reset(said)
-                if output.get('agent_signals'):
-                    self._route_agent_signals(output, output['agent_signals'], request=request,
-                                              control=control, value=value, task=task)
-                if not output.get('applied') and output.get('out_of_scope_blockers'):
-                    if bstate := _blocker_state(self.state['config'], plan['unit'], output['out_of_scope_blockers']):
-                        output['out_of_scope_blocker_state'] = bstate
-                if output.get('applied'):
-                    task['verification'] = {'status': 'green', 'checks': output.get('checks_after', ''), 'applied': True}
-                    output['targets'] = proof_paths(config, plan['unit'], [*plan.get('sources', []),
-                        *(output.get('audit') or {}).get('sources', [])])
-                    output['source_state'] = source_state(self.state['config'], output['targets'])
-                if needed := audit_scope(output, plan['unit']):
-                    output['scope_needed'] = needed
-                retained = retained_delivery(output)
-                if (not output.get('applied') and not output.get('candidate') and not output.get('worker')
-                        and previous.get('candidate')):
-                    retained={**previous,'last_attempt':retained}
-                    output.update(candidate=previous['candidate'],last_attempt={k:output[k] for k in
-                        ('verdict','reason','route') if k in output})
-                task.update(stage='DELIVERED' if output.get('applied') else 'PENDING', delivery=retained,
-                            delivery_invocation=self.invocation_id,
-                            delivery_plan_sha256=execution_unit['planner_input']['sha256'])
-                save(self.root, value)
-                output = delivery_view(output, config=self.state['config'], unit=plan['unit'])
-                if not output.get('applied') and (not candidate or not candidate['review_only']):
+                split_plan_units = plan.get('units') or []
+                if len(split_plan_units) > 1:
+                    split_meta = {s['key']: s for s in (plan.get('split_summary') or []) if isinstance(s, dict)}
+                    prior_applied = {
+                        d['key']: d for d in ((previous or {}).get('split_deliveries') or [])
+                        if isinstance(d, dict) and d.get('applied')
+                    }
+                    active_split_key = (previous or {}).get('active_split_unit')
+                    exec_split_units = []
+                    for idx, raw_su in enumerate(split_plan_units):
+                        is_final = (idx == len(split_plan_units) - 1)
+                        su = deepcopy(raw_su)
+                        su['verifiers'] = list(dict.fromkeys([
+                            *discovered, *(su.get('verifiers') or []),
+                            *(plan['unit'].get('verifiers') or () if is_final else ()),
+                        ]))
+                        diff_name = 'conversation-diff' if is_final else f"conversation-diff-{idx + 1}"
+                        diff_targets = plan['unit']['target_paths'] if is_final else su['target_paths']
+                        state['config']['verifiers'][diff_name] = {
+                            'repository': repository,
+                            'argv': ['git', '-c', 'core.fsmonitor=false', '-c',
+                                     'core.whitespace=trailing-space,space-before-tab,cr-at-eol',
+                                     'diff', '--check', 'HEAD', '--', *diff_targets],
+                        }
+                        su['verifiers'] = list(dict.fromkeys([*su['verifiers'], diff_name]))
+                        if BACKLOG_CHECK in su['verifiers']:
+                            contract = backlog_authoring_contract()
+                            su['verification_contract'] = contract
+                            su['verification_contract_digest'] = hashlib.sha256(encode(contract).encode()).hexdigest()
+                        su['proof_paths'] = proof_paths(config, plan['unit'] if is_final else su, plan.get('sources', []))
+                        su_advice = deepcopy(advice)
+                        tkeys = set((split_meta.get(su['key']) or {}).get('task_keys') or ())
+                        if tkeys:
+                            su_advice['split_unit'] = {
+                                'key': su['key'],
+                                'index': idx + 1,
+                                'total': len(split_plan_units),
+                                'task_keys': sorted(tkeys),
+                                'integration_final': is_final,
+                            }
+                        su['planner_advice'] = encode(su_advice)
+                        su['planner_input'] = {'path': str(artifact), 'sha256': plan['sha256']}
+                        if su['key'] == active_split_key:
+                            for fb_key in ('implementation_feedback', 'verification_feedback',
+                                           'previous_candidate_changes', 'review_feedback'):
+                                if fb_key in execution_unit:
+                                    su[fb_key] = execution_unit[fb_key]
+                        exec_split_units.append(su)
+                    record_plan(self.root, state['config'], {'units': exec_split_units, 'criteria': execution_unit['criteria']})
+                    task.update(stage='IMPLEMENTING', attempt_invocation=self.invocation_id, attempt_effect=request.effect_id,
+                                attempt_plan_sha256=execution_unit['planner_input']['sha256'])
+                    if not candidate or not candidate['review_only']:
+                        task['attempt_input'] = self.input_id()
+                    if candidate_revision:
+                        task['candidate_correction_invocation'] = self.invocation_id
+                    save(self.root, value)
+                    def audit(tree, producer, unit, changed, checks):
+                        task['stage'] = 'AUDITING'; save(self.root, value)
+                        if progress is not None:
+                            progress.audit()
+                        result = review(self, task, tree, producer, unit, changed, checks, control)
+                        if (result.get('audit_label') and result.get('verdict') == 'ACCEPT') or uncovered_review(result):
+                            from .conversation_permissions import confirm_apply
+                            result = confirm_apply(self.root, self.state, task, changed, result, request.effect_id,
+                                                   control, self.permission_directory)
+                        return result
+                    from .conversation_review import available, packet_preflight, resume_tree, uncovered_review
+                    audit.preflight = lambda producer: available(producer, self)
+                    audit.packet_preflight = packet_preflight
+                    audit.resume_tree = lambda: resume_tree(self, task)
+                    from .conversation_permissions import deletion_permission, gui_check_permission, outside_sandbox, red_baseline, stall_question
+                    from .work_units import PROGRESS, Progress, STALL_ASK
+                    project = config['repositories'][plan['unit']['repository']]
+                    progress = Progress(lambda target, detail: self.describe(request.effect_id, target, detail)) if self.describe else None
+                    said = PROGRESS.set(progress)
+                    stall = STALL_ASK.set(stall_question(self.root, self.state, task, request.effect_id, project, control,
+                                                         self.permission_directory))
+                    split_deliveries = []
+                    output = None
+                    active_failed_key = None
                     try:
-                        check_failures(self.root, execution_unit, conversation=True)
-                    except GuardRefusal as stop:
-                        # This run reached the failure limit: ask now, so the reply to the coordinator's question
-                        # is the consent, instead of a second question when the next correction is refused.
-                        retry_decision(self.root, task, execution_unit, register=True)
-                        output['next'] = str(stop)
+                        for idx, su in enumerate(exec_split_units):
+                            is_final = (idx == len(exec_split_units) - 1)
+                            if su['key'] in prior_applied:
+                                split_deliveries.append(prior_applied[su['key']])
+                                continue
+                            # Before the final integration unit runs, attach all combined test_paths
+                            # (newly created test files from earlier applied units now exist on disk).
+                            if is_final:
+                                combined_tests = list(dict.fromkeys([
+                                    *(su.get('test_paths') or ()),
+                                    *(plan['unit'].get('test_paths') or ()),
+                                ]))
+                                if combined_tests != list(su.get('test_paths') or ()):
+                                    su['test_paths'] = combined_tests
+                                    record_plan(self.root, state['config'], {'units': exec_split_units, 'criteria': execution_unit['criteria']})
+                            su_cand = candidate if (candidate and (not active_split_key or active_split_key == su['key'])) else None
+                            su_worker = (task.get('delivery') or {}).get('worker') if (not active_split_key or active_split_key == su['key']) else None
+                            su_args = {k: v for k, v in args.items() if k != 'unit'}
+                            su_out = run_unit(
+                                self.root, state, {'unit': su['key'], **su_args}, control.should_stop, review=audit,
+                                candidate=su_cand, worker=su_worker,
+                                control=control, spend_model=self.parent_model, review_effect=request.effect_id,
+                                outside=outside_sandbox(self.root, self.state, task, request.effect_id,
+                                    project, control, self.permission_directory, self.invocation_id),
+                                red_baseline=red_baseline(self.root, self.state, task, request.effect_id,
+                                    project, control, self.permission_directory, self.invocation_id),
+                                gui_check=gui_check_permission(self.root, self.state, task, request.effect_id,
+                                    project, control, self.permission_directory, self.invocation_id),
+                                confirm_deletions=deletion_permission(self.root, self.state, task, request.effect_id,
+                                    project, control, self.permission_directory, self.invocation_id),
+                            )
+                            smeta = split_meta.get(su['key']) or {}
+                            split_deliveries.append({
+                                'key': su['key'],
+                                'title': su['title'],
+                                'route': su_out.get('route'),
+                                'kind': su.get('kind'),
+                                'kinds': su.get('kinds') or [],
+                                'critical': bool(su.get('critical')),
+                                'split_reason': smeta.get('reason') or 'base',
+                                'integration_final': is_final,
+                                'applied': bool(su_out.get('applied')),
+                                'verdict': su_out.get('verdict'),
+                                'reason': su_out.get('reason'),
+                                'receipt': su_out.get('receipt'),
+                            })
+                            output = su_out
+                            if not su_out.get('applied'):
+                                active_failed_key = su['key']
+                                break
+                            # Persist applied split progress immediately so an interruption on a later
+                            # split unit never re-runs already-applied work.
+                            task['delivery'] = retained_delivery({
+                                **su_out, 'applied': False, 'split_deliveries': list(split_deliveries),
+                            })
+                            save(self.root, value)
+                    except (ValueError, OSError, KeyError, TypeError):
+                        task['stage'] = 'PENDING'; save(self.root, value)
+                        raise
+                    finally:
+                        STALL_ASK.reset(stall)
+                        PROGRESS.reset(said)
+                    if output is None:
+                        output = {'verdict': 'VERIFIED', 'applied': True, 'files': list(plan['unit']['target_paths'])}
+                    output['split_units'] = split_deliveries
+                    if output.get('agent_signals'):
+                        self._route_agent_signals(output, output['agent_signals'], request=request,
+                                                  control=control, value=value, task=task)
+                    if not output.get('applied') and output.get('out_of_scope_blockers'):
+                        if bstate := _blocker_state(self.state['config'], plan['unit'], output['out_of_scope_blockers']):
+                            output['out_of_scope_blocker_state'] = bstate
+                    if output.get('applied'):
+                        task['verification'] = {'status': 'green', 'checks': output.get('checks_after', ''), 'applied': True}
+                        output['targets'] = proof_paths(config, plan['unit'], [*plan.get('sources', []),
+                            *(output.get('audit') or {}).get('sources', [])])
+                        output['source_state'] = source_state(self.state['config'], output['targets'])
+                    if needed := audit_scope(output, plan['unit']):
+                        output['scope_needed'] = needed
+                    retained = retained_delivery({**output, 'split_deliveries': split_deliveries,
+                                                  **({'active_split_unit': active_failed_key} if active_failed_key else {})})
+                    if (not output.get('applied') and not output.get('candidate') and not output.get('worker')
+                            and previous.get('candidate') and (not active_split_key or active_split_key == active_failed_key)):
+                        retained = {**previous, 'last_attempt': retained, 'split_deliveries': split_deliveries,
+                                    **({'active_split_unit': active_failed_key} if active_failed_key else {})}
+                        output.update(candidate=previous['candidate'], last_attempt={k: output[k] for k in
+                            ('verdict', 'reason', 'route') if k in output})
+                    task.update(stage='DELIVERED' if output.get('applied') else 'PENDING', delivery=retained,
+                                delivery_invocation=self.invocation_id,
+                                delivery_plan_sha256=execution_unit['planner_input']['sha256'])
+                    save(self.root, value)
+                    output = delivery_view(output, config=self.state['config'], unit=plan['unit'])
+                    if not output.get('applied') and active_failed_key and (not candidate or not candidate['review_only']):
+                        failed_su = next((u for u in exec_split_units if u['key'] == active_failed_key), execution_unit)
+                        try:
+                            check_failures(self.root, failed_su, conversation=True)
+                        except GuardRefusal as stop:
+                            retry_decision(self.root, task, failed_su, register=True)
+                            output['next'] = str(stop)
+                else:
+                    record_plan(self.root, state['config'], {'units': [execution_unit], 'criteria': execution_unit['criteria']})
+                    task.update(stage='IMPLEMENTING', attempt_invocation=self.invocation_id, attempt_effect=request.effect_id,
+                                attempt_plan_sha256=execution_unit['planner_input']['sha256'])
+                    # A cached-review lookup did not attempt an implementation. It must not consume
+                    # the new human input before the coordinator corrects its relation in this turn.
+                    if not candidate or not candidate['review_only']:task['attempt_input']=self.input_id()
+                    if candidate_revision:task['candidate_correction_invocation']=self.invocation_id
+                    save(self.root, value)
+                    def audit(tree, producer, unit, changed, checks):
+                        task['stage'] = 'AUDITING'; save(self.root, value)
+                        if progress is not None:
+                            progress.audit()
+                        result = review(self, task, tree, producer, unit, changed, checks, control)
+                        # The checks passed (run_unit reviews only then). A same-family ACCEPT (local-only), or any
+                        # completed INCONCLUSIVE audit with zero findings and explicit open items (in an interactive TUI),
+                        # asks the user; findings take the ordinary correction path.
+                        if (result.get('audit_label') and result.get('verdict') == 'ACCEPT') or uncovered_review(result):
+                            from .conversation_permissions import confirm_apply
+                            result = confirm_apply(self.root, self.state, task, changed, result, request.effect_id,
+                                                   control, self.permission_directory)
+                        return result
+                    from .conversation_review import available, packet_preflight, resume_tree, uncovered_review
+                    audit.preflight = lambda producer: available(producer, self)
+                    audit.packet_preflight = packet_preflight
+                    audit.resume_tree = lambda: resume_tree(self, task)
+                    from .conversation_permissions import deletion_permission, gui_check_permission, outside_sandbox, red_baseline, stall_question
+                    from .work_units import PROGRESS, Progress, STALL_ASK
+                    project = config['repositories'][plan['unit']['repository']]
+                    # The implement row says what is running (its checks, its implementer) where a screen can show it.
+                    progress = Progress(lambda target, detail: self.describe(request.effect_id, target, detail)) if self.describe else None
+                    said = PROGRESS.set(progress)
+                    # The unit's checks and its implementer's commands ask this conversation's user about a stall.
+                    stall = STALL_ASK.set(stall_question(self.root, self.state, task, request.effect_id, project, control,
+                                                         self.permission_directory))
+                    try:
+                        output = run_unit(self.root, state, {'unit': task['id'], **args}, control.should_stop, review=audit,
+                                          candidate=candidate, worker=(task.get('delivery') or {}).get('worker'),
+                                          control=control, spend_model=self.parent_model, review_effect=request.effect_id,
+                                          outside=outside_sandbox(self.root, self.state, task, request.effect_id,
+                                              project, control, self.permission_directory, self.invocation_id),
+                                          red_baseline=red_baseline(self.root, self.state, task, request.effect_id,
+                                              project, control, self.permission_directory, self.invocation_id),
+                                          gui_check=gui_check_permission(self.root, self.state, task, request.effect_id,
+                                              project, control, self.permission_directory, self.invocation_id),
+                                          confirm_deletions=deletion_permission(self.root, self.state, task, request.effect_id,
+                                              project, control, self.permission_directory, self.invocation_id))
+                    except (ValueError, OSError, KeyError, TypeError):
+                        task['stage'] = 'PENDING'; save(self.root, value)
+                        raise
+                    finally:
+                        STALL_ASK.reset(stall)
+                        PROGRESS.reset(said)
+                    if output.get('agent_signals'):
+                        self._route_agent_signals(output, output['agent_signals'], request=request,
+                                                  control=control, value=value, task=task)
+                    if not output.get('applied') and output.get('out_of_scope_blockers'):
+                        if bstate := _blocker_state(self.state['config'], plan['unit'], output['out_of_scope_blockers']):
+                            output['out_of_scope_blocker_state'] = bstate
+                    if output.get('applied'):
+                        task['verification'] = {'status': 'green', 'checks': output.get('checks_after', ''), 'applied': True}
+                        output['targets'] = proof_paths(config, plan['unit'], [*plan.get('sources', []),
+                            *(output.get('audit') or {}).get('sources', [])])
+                        output['source_state'] = source_state(self.state['config'], output['targets'])
+                    if needed := audit_scope(output, plan['unit']):
+                        output['scope_needed'] = needed
+                    retained = retained_delivery(output)
+                    if (not output.get('applied') and not output.get('candidate') and not output.get('worker')
+                            and previous.get('candidate')):
+                        retained={**previous,'last_attempt':retained}
+                        output.update(candidate=previous['candidate'],last_attempt={k:output[k] for k in
+                            ('verdict','reason','route') if k in output})
+                    task.update(stage='DELIVERED' if output.get('applied') else 'PENDING', delivery=retained,
+                                delivery_invocation=self.invocation_id,
+                                delivery_plan_sha256=execution_unit['planner_input']['sha256'])
+                    save(self.root, value)
+                    output = delivery_view(output, config=self.state['config'], unit=plan['unit'])
+                    if not output.get('applied') and (not candidate or not candidate['review_only']):
+                        try:
+                            check_failures(self.root, execution_unit, conversation=True)
+                        except GuardRefusal as stop:
+                            # This run reached the failure limit: ask now, so the reply to the coordinator's question
+                            # is the consent, instead of a second question when the next correction is refused.
+                            retry_decision(self.root, task, execution_unit, register=True)
+                            output['next'] = str(stop)
             elif name == 'explore':
                 result = self.tools.execute(request, control)
                 if result.status != 'succeeded':

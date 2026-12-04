@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 470,
+  "total_modules": 471,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -2641,8 +2641,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 54295,
-      "sha256": "52cd9f8195747ed9cfe85c166badc1e0def38c15868ed3f9510ae9c667f0d412"
+      "size_bytes": 54562,
+      "sha256": "445a51b8cfc9bf71252e1fb9b61d41c906251e58ad7543d6219cec0cb9416e59"
     },
     {
       "name": "conversation_recheck.py",
@@ -2681,8 +2681,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 171464,
-      "sha256": "5d69dc53a783a77c1d9c0af246e750025e8bf602d85eb76c16626e936721aa3e"
+      "size_bytes": 189235,
+      "sha256": "3c83f04ae033a06d866383122055a2b2f856ffdb1ce781bf3bf284032326b839"
     },
     {
       "name": "conversation_workspace.py",
@@ -4703,6 +4703,16 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "Single-step bounded observation/retrieval stop-vs-continue policy with explicit abstention, MEM-08 hard-case protection, branch-before-action receipts, and instant rollback."
+    },
+    {
+      "name": "mixed_plan.py",
+      "path": "tare.tools.os/relay/mixed_plan.py",
+      "size_bytes": 22373,
+      "sha256": "5ae5eaf04055219825d5380e0fb525ab86d8d1532a8b511d82fed50e7910b711",
+      "summary": "Deterministic mixed-plan unit splitting for uncovered task types and specialist critical tasks (Step 4).",
+      "disposition": "MIGRATE_KEEP",
+      "target_repository": "tare.tools.os",
+      "rationale": "Splits mixed-type plans into sequential units only when no single eligible route covers every task or when a critical task needs a distinct specialist route."
     }
   ]
 }

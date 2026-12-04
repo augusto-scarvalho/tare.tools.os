@@ -80,6 +80,9 @@ def plan_text(root, request):
                  *(['effort '+task['effort']] if task.get('effort') else [])]
         if hints:
             out.append('  Model: '+'; '.join(hints))
+    if request.get('split_summary'):
+        from .mixed_plan import format_split_lines
+        out += format_split_lines(request.get('split_summary'))
     out += ['', 'Done when:', *('- '+c for c in plan.get('criteria', []))]
     if plan.get('remaining'):
         out += ['', 'Left uncertain by the planner:', *('- '+r for r in plan['remaining'])]
@@ -251,6 +254,8 @@ def authorize(root, state, task, effect_id, control, directory):
         allowed = True
     if ask:  # one dialog: the plan, and the files when they still need permission
         request.update(artifact=task['plan']['artifact'], files_allowed=allowed)
+        if task['plan'].get('split_summary'):
+            request['split_summary'] = task['plan']['split_summary']
     value = wait_for_answer(folder, request, control)
     if value is None:
         raise PermissionError('Execution permission was not granted before cancellation or the time limit. No implementer started.')
