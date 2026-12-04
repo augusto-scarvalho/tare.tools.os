@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 471,
+  "total_modules": 472,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -13,6 +13,16 @@
       "rationale": "Read-only Frugal Assurance marginal-value accounting over custody receipts (AQA-03).",
       "size_bytes": 183593,
       "sha256": ""
+    },
+    {
+      "name": "skill_sanitizer.py",
+      "path": "relay/skill_sanitizer.py",
+      "size_bytes": 74220,
+      "sha256": "3def0386770268b74241459c5706e39f61af5603a203b33930d70e06cc6586ed",
+      "summary": "Reviewable derived skill sanitization preserving originals and risk diffs (SKL-05 / PA-04).",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "SKL-05 deterministic skill sanitization producing immutable derived inert snapshots with verified risk diffs and fail-closed guardrails."
     },
     {
       "name": "acceptances.py",
@@ -2411,8 +2421,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator model selection; Runtime retains session execution.",
-      "size_bytes": 21543,
-      "sha256": "bf17ed5ed18562ddf4a1f36f2800fecbd72cc4007e0c3d57cf5e2418cacda552"
+      "size_bytes": 21860,
+      "sha256": "e129ef9cd34a4a51fd52d24b34e5ae0718659ba261e2d26b7032320206b3d196"
     },
     {
       "name": "console_mutation.py",
@@ -2511,8 +2521,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 48208,
-      "sha256": "760406e9cf3d9f8d50a8dccd59c1ef5a1418678bac4d685a6d543ff777ea8d5a"
+      "size_bytes": 48931,
+      "sha256": "2bd2ded45d78f9ef06c230cc7d80ca6e45cebf111c511fa7b87526b28b75aa81"
     },
     {
       "name": "console_routes.py",
@@ -3015,6 +3025,16 @@
       "sha256": "da2875e73824e2abc6ad80973205ed4c283dadb88837e4fa7605507f76318f11"
     },
     {
+      "name": "graph_patch.py",
+      "path": "tare.tools.os/relay/graph_patch.py",
+      "summary": "Bounded reviewable GraphPatch (create, reorder, group, and explicit forward inverse rollback) for FLOW-15",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded horizon GraphPatch preview, lock/CAS enforcement, out-of-project receipts, and inverse rollback over Backlog transactions.",
+      "size_bytes": 38995,
+      "sha256": "42e3539f614ec49f96e0be05f562e2a39a7fc9ba8ec923b336b14c7b9408be76"
+    },
+    {
       "name": "guidance.py",
       "path": "tare.tools.os/relay/guidance.py",
       "summary": "The owner's guidance choices (/guidance): role-guidance edits and vendor CLI block choices, stored and listed.",
@@ -3033,6 +3053,16 @@
       "rationale": "OS owns opt-in guidance qualification, negative-lineage preservation, and external-oracle whole-tree evaluation without altering default prompts or authority.",
       "size_bytes": 78893,
       "sha256": "d97ca06eee53573fff91ae9a61c4b4556aeafc7a8e80f8d73a9196add12678d1"
+    },
+    {
+      "name": "harbor_eval.py",
+      "path": "tare.tools.os/relay/harbor_eval.py",
+      "size_bytes": 102589,
+      "sha256": "f9f6187e625a57c928da3f1c9228727f618a6e8309cece15348b4a3d38189c0b",
+      "summary": "AQA-07 opt-in isolated Harbor evaluation adapter, provenance-bound regrade without agent reruns, and 12-scenario qualification suite.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "Bounded observation-only Harbor verifier isolation, stale-reward purge, grader tamper checks, OS process-tree containment, AQA-06 contract-oracle composition, and regrade parity."
     },
     {
       "name": "heads_up.py",
@@ -3115,14 +3145,24 @@
       "sha256": "71b07472d8e3fe27601acc6dde5731653f6539901657d987c38eff22325f3608"
     },
     {
+      "name": "mixed_plan.py",
+      "path": "tare.tools.os/relay/mixed_plan.py",
+      "size_bytes": 22373,
+      "sha256": "5ae5eaf04055219825d5380e0fb525ab86d8d1532a8b511d82fed50e7910b711",
+      "summary": "Deterministic mixed-plan unit splitting for uncovered task types and specialist critical tasks (Step 4).",
+      "disposition": "MIGRATE_KEEP",
+      "target_repository": "tare.tools.os",
+      "rationale": "Splits mixed-type plans into sequential units only when no single eligible route covers every task or when a critical task needs a distinct specialist route."
+    },
+    {
       "name": "model_choices.py",
       "path": "tare.tools.os/relay/model_choices.py",
       "summary": "Group configured model connections and realize supported reasoning choices.",
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator model selection; Runtime retains session execution.",
-      "size_bytes": 36053,
-      "sha256": "cbdb779e80f56280a3d4bdb077a8209fc7bd146ef4d6900ece8bfed441520f69"
+      "size_bytes": 36941,
+      "sha256": "9a45ea661d3408d4f662d4bc437672fcf5f575d776defa42b9230b446b0b4c04"
     },
     {
       "name": "model_evidence.py",
@@ -3545,6 +3585,16 @@
       "sha256": "788dda4466da470ef3afcb2195f2144a1105899baa570c72c8c4d1700c3e8399"
     },
     {
+      "name": "next_observation_planner.py",
+      "path": "tare.tools.os/relay/next_observation_planner.py",
+      "size_bytes": 63523,
+      "sha256": "63542b03980a5d0f361ade041d1b20dcecaf4be6784decf45c1a53824a518410",
+      "summary": "AQA-12 / DEC-09 / MEM-08 bounded next-observation and retrieval stop-vs-continue selector (Subhypothesis C) with causal custody mining and A vs B vs C evaluation.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "Single-step bounded observation/retrieval stop-vs-continue policy with explicit abstention, MEM-08 hard-case protection, branch-before-action receipts, and instant rollback."
+    },
+    {
       "name": "opencode.py",
       "path": "tare.tools.os/relay/opencode.py",
       "summary": "OpenCode gateway facts shared by the catalog, the picker and the HTTP client: connection label, client name and named tool choice support.",
@@ -3863,6 +3913,16 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 20064,
       "sha256": "0388887bf4568754dd91b3269d05d91c1fccec9b4a2b0af8caa8377bbb529215"
+    },
+    {
+      "name": "residual_routing.py",
+      "path": "tare.tools.os/relay/residual_routing.py",
+      "size_bytes": 85646,
+      "sha256": "b1947c62eee65ab4e2f17e02557d33d7d1bcea23b394026f1ded73d80bee6236",
+      "summary": "Deterministic clear-case delegation routing with bounded decision model only on the ambiguous residual (DEC-05).",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "DEC-05 residual delegation routing with explicit abstention, calibration floors, instant rollback, and A vs B vs C custody qualification."
     },
     {
       "name": "review_checks_panel.py",
@@ -4315,6 +4375,16 @@
       "sha256": "65f5b4eb6ab0f210880805aaaa6e18ba10aad9e40e77d632510ac5bbd49ed816"
     },
     {
+      "name": "user_refutation.py",
+      "path": "tare.tools.os/relay/user_refutation.py",
+      "summary": "Strictly local, display-only per-route user refutation indicator (applied-delivery corrections, confirmed/missed heads-ups, and configured local-judge follow-up turn refutations; steers no route).",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns operator model signals and display-only local route summaries; Runtime retains session execution.",
+      "size_bytes": 27076,
+      "sha256": "e6224443786f557c59f18a63c6c70bea9966c9e363799d68726abdb5e35c972c"
+    },
+    {
       "name": "vendor_models.py",
       "path": "tare.tools.os/relay/vendor_models.py",
       "summary": "Expand vendor model profiles from explicit catalogues such as Codex's per-account models cache.",
@@ -4653,66 +4723,6 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 29541,
       "sha256": "c4dd94e255d60474def8909d2c6ea69bc362d9cc95da1bdee8c8326b169ab8d8"
-    },
-    {
-      "name": "graph_patch.py",
-      "path": "tare.tools.os/relay/graph_patch.py",
-      "summary": "Bounded reviewable GraphPatch (create, reorder, group, and explicit forward inverse rollback) for FLOW-15",
-      "disposition": "RETAIN_CORE",
-      "target_repository": "tare.tools.os",
-      "rationale": "OS owns bounded horizon GraphPatch preview, lock/CAS enforcement, out-of-project receipts, and inverse rollback over Backlog transactions.",
-      "size_bytes": 38995,
-      "sha256": "42e3539f614ec49f96e0be05f562e2a39a7fc9ba8ec923b336b14c7b9408be76"
-    },
-    {
-      "name": "skill_sanitizer.py",
-      "path": "relay/skill_sanitizer.py",
-      "size_bytes": 74220,
-      "sha256": "3def0386770268b74241459c5706e39f61af5603a203b33930d70e06cc6586ed",
-      "summary": "Reviewable derived skill sanitization preserving originals and risk diffs (SKL-05 / PA-04).",
-      "disposition": "RETAIN_CORE",
-      "target_repository": "tare.tools.os",
-      "rationale": "SKL-05 deterministic skill sanitization producing immutable derived inert snapshots with verified risk diffs and fail-closed guardrails."
-    },
-    {
-      "name": "residual_routing.py",
-      "path": "tare.tools.os/relay/residual_routing.py",
-      "size_bytes": 85646,
-      "sha256": "b1947c62eee65ab4e2f17e02557d33d7d1bcea23b394026f1ded73d80bee6236",
-      "summary": "Deterministic clear-case delegation routing with bounded decision model only on the ambiguous residual (DEC-05).",
-      "disposition": "RETAIN_CORE",
-      "target_repository": "tare.tools.os",
-      "rationale": "DEC-05 residual delegation routing with explicit abstention, calibration floors, instant rollback, and A vs B vs C custody qualification."
-    },
-    {
-      "name": "harbor_eval.py",
-      "path": "tare.tools.os/relay/harbor_eval.py",
-      "size_bytes": 102589,
-      "sha256": "f9f6187e625a57c928da3f1c9228727f618a6e8309cece15348b4a3d38189c0b",
-      "summary": "AQA-07 opt-in isolated Harbor evaluation adapter, provenance-bound regrade without agent reruns, and 12-scenario qualification suite.",
-      "disposition": "RETAIN_CORE",
-      "target_repository": "tare.tools.os",
-      "rationale": "Bounded observation-only Harbor verifier isolation, stale-reward purge, grader tamper checks, OS process-tree containment, AQA-06 contract-oracle composition, and regrade parity."
-    },
-    {
-      "name": "next_observation_planner.py",
-      "path": "tare.tools.os/relay/next_observation_planner.py",
-      "size_bytes": 63523,
-      "sha256": "63542b03980a5d0f361ade041d1b20dcecaf4be6784decf45c1a53824a518410",
-      "summary": "AQA-12 / DEC-09 / MEM-08 bounded next-observation and retrieval stop-vs-continue selector (Subhypothesis C) with causal custody mining and A vs B vs C evaluation.",
-      "disposition": "RETAIN_CORE",
-      "target_repository": "tare.tools.os",
-      "rationale": "Single-step bounded observation/retrieval stop-vs-continue policy with explicit abstention, MEM-08 hard-case protection, branch-before-action receipts, and instant rollback."
-    },
-    {
-      "name": "mixed_plan.py",
-      "path": "tare.tools.os/relay/mixed_plan.py",
-      "size_bytes": 22373,
-      "sha256": "5ae5eaf04055219825d5380e0fb525ab86d8d1532a8b511d82fed50e7910b711",
-      "summary": "Deterministic mixed-plan unit splitting for uncovered task types and specialist critical tasks (Step 4).",
-      "disposition": "MIGRATE_KEEP",
-      "target_repository": "tare.tools.os",
-      "rationale": "Splits mixed-type plans into sequential units only when no single eligible route covers every task or when a critical task needs a distinct specialist route."
     }
   ]
 }

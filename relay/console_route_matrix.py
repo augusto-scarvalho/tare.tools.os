@@ -249,6 +249,7 @@ class RouteMatrix(Vertical):
         self.value = self.routes = self.saved = None
         self.role, self.warned, self.labels, self.proving, self.proved = 'coordinator', False, {}, False, {}  # what a user meets first
         self.mirrors, self.grants, self.all_provable = {}, {}, []
+        self.record, self.refutations = {}, {}
         self.message, self.extra, self.identities, self.warnings = 'Reading the routes…', [], {}, []
         self._id_rule_cache, self._rule_cache, self._profile_cache = {}, {}, {}
         self._row_classes, self._task_cache, self._drawn_glyphs, self._last_highlighted = {}, {}, {}, None
@@ -286,12 +287,14 @@ class RouteMatrix(Vertical):
     async def load(self):
         from .model_signals import own_record
         from .native_catalog import select_cache
+        from .user_refutation import own_refutations
         existing = self.value
 
         def load_bundle():
             with select_cache():
                 value, routes, labels, grants = load()
                 record = own_record()  # each route's outcomes as implementer on this machine
+                refutations = own_refutations()  # strictly local, display-only user refutations per route
                 found_mirrors = mirrors(routes)
                 cells = {role: {} for role in routes}
                 for role, rows in routes.items():
@@ -313,9 +316,9 @@ class RouteMatrix(Vertical):
                             parsed_entry = env.entry(text)
                             if parsed_entry and isinstance(parsed_entry[1], str) and text not in id_rules:
                                 id_rules[text] = env.id_rule(text)
-            return value, routes, labels, grants, record, found_mirrors, cells, row_classes, all_provable, id_rules
+            return value, routes, labels, grants, record, refutations, found_mirrors, cells, row_classes, all_provable, id_rules
 
-        (value, routes, labels, self.grants, self.record, self.mirrors,
+        (value, routes, labels, self.grants, self.record, self.refutations, self.mirrors,
          self.cells, self._row_classes, self.all_provable, id_rules) = await asyncio.to_thread(load_bundle)
         if self.value is None:
             self.value, self.saved = value, copy.deepcopy(value.get('routing_profile'))
@@ -603,6 +606,7 @@ class RouteMatrix(Vertical):
         own, _, usable = seen
         routes = self.cells[self.role][row, where]
         from .model_signals import describe_record, describe_task
+        from .user_refutation import describe_refutations
         reasons = ', '.join(sorted({now for _, _, now, _ in routes} - {'usable'}))
         lead = 'on' if own == 'on' else 'off by you'
         if all(r['id'] in self.grants.get(self.role, ()) for _, r, _, _ in routes):  # a local model: the tick grants
@@ -611,11 +615,15 @@ class RouteMatrix(Vertical):
         if not usable:
             lead += (', but not used automatically now: ' if own == 'on' else '; not usable now either: ') + reasons + \
                 ' (a tick does not override this rule)'
-        return f'{title} {self.glyph(row, where)}: {lead}. ' + '; '.join(
+        ref_note = (' User refutations count local applied-delivery corrections, confirmed/missed heads-ups, and '
+                    'local-judge turn refutations (shown only; steers no route).'
+                    if any(describe_refutations(self.refutations.get(n)) for n, *_ in routes) else '')
+        return f'{title} {self.glyph(row, where)}: {lead}.{ref_note} ' + '; '.join(
             f'{n} {self.state(r)}, {now}' + (' (press p to prove it once)' if self.liftable(n, now, k) else '')
             + (f' ({self.proved[n]})' if n in self.proved else '')
             + (f' ({cost})' if (cost := describe_task(self.task(r))) else '')
             + (f' (as implementer here: {did})' if (did := describe_record(self.record.get(n))) else '')
+            + (f' (user refutations here: {ref})' if (ref := describe_refutations(self.refutations.get(n))) else '')
             for n, r, now, k in routes)
 
     def cursor_cell(self):
