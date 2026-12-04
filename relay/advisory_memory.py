@@ -1468,6 +1468,20 @@ def apply_consolidation(
             if ev['status'] != 'active':
                 raise ValueError(f"CONSOLIDATION_INPUT_DRIFT: note {nid} is no longer fresh ({ev['status']}).")
 
+        if archive_stale:
+            for item in plan['stale_for_archive']:
+                nid = item['note_id']
+                cur = by_id[nid]
+                if resuming_apply and cur.get('archived') is True and cur.get('archived_reason') == stale_reason:
+                    continue
+                ev = _evaluate_note(cur, root, tombstones, now=current_time)
+                if ev['status'] == 'withdrawn':
+                    raise ValueError(f'CONSOLIDATION_WITHDRAWN_CONFLICT: note {nid} is withdrawn.')
+                if ev['status'] != 'stale':
+                    raise ValueError(
+                        f"CONSOLIDATION_INPUT_DRIFT: note {nid} is no longer stale ({ev['status']}); replan consolidation."
+                    )
+
         if plan['findings_fingerprints']:
             from . import planning_findings
             for fp in plan['findings_fingerprints']:

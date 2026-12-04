@@ -1901,8 +1901,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns scoped advisory memory eligibility, conservative withdrawal and on-demand batch consolidation.",
-      "size_bytes": 77702,
-      "sha256": "e94c890aaad994b289722c5a1f707b40ee1f1bde62924f711af2897d806582e1"
+      "size_bytes": 78447,
+      "sha256": "d7bd07ac8b82716c539a8f430ee569e34763ff178153e09a2ec45a6aa368e4c7"
     },
     {
       "name": "advisory_memory_cli.py",

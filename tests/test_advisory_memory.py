@@ -459,6 +459,95 @@ def test_mem06_cursor_pagination_drift_refusal_and_discard(tmp_path: Path) -> No
         mem.apply_consolidation(project, b1['batch_digest'], now=t0 + timedelta(minutes=12), storage_dir=storage)
 
 
+def test_mem06_apply_rechecks_stale_notes_when_cited_file_reverts(tmp_path: Path) -> None:
+    project, storage = _make_project(tmp_path)
+    t0 = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
+    guide = project / 'docs' / 'guide.md'
+    original = guide.read_text(encoding='utf-8')
+
+    # Note created while cited file is at state A.
+    note = mem.create_note(
+        project,
+        title='Guide invariant',
+        body='Guide stays at version A.',
+        cited_paths=['docs/guide.md'],
+        now=t0,
+        storage_dir=storage,
+    )['note']
+    nid = note['note_id']
+
+    # State A -> B -> Plan: note is stale and planned for archival.
+    guide.write_text('# Guide\nChanged to B\n', encoding='utf-8')
+    plan = mem.plan_consolidation(project, max_batch=25, now=t0 + timedelta(minutes=1), storage_dir=storage)
+    assert [x['note_id'] for x in plan['plan']['stale_for_archive']] == [nid]
+
+    # Restore B -> A before Apply: apply must refuse, ask to replan, and keep note active & projected.
+    guide.write_text(original, encoding='utf-8')
+    with pytest.raises(ValueError, match=r'CONSOLIDATION_INPUT_DRIFT:.*no longer stale \(active\); replan consolidation'):
+        mem.apply_consolidation(project, plan['batch_digest'], now=t0 + timedelta(minutes=2), storage_dir=storage)
+
+    assert mem.inspect_note(project, nid, now=t0 + timedelta(minutes=2), storage_dir=storage)['evaluation']['status'] == 'active'
+    proj = mem.project_advisory_notes(project, now=t0 + timedelta(minutes=2), storage_dir=storage)
+    assert [n['id'] for n in proj['notes']] == [nid]
+    listed_batches = mem.list_consolidations(project, storage_dir=storage)
+    assert listed_batches[0]['status'] == 'PENDING_REVIEW'
+
+    # If file stays at state B, the planned batch archives normally.
+    guide.write_text('# Guide\nChanged to B\n', encoding='utf-8')
+    applied = mem.apply_consolidation(project, plan['batch_digest'], now=t0 + timedelta(minutes=3), storage_dir=storage)
+    assert applied['status'] == 'APPLIED'
+    assert applied['applied_receipt']['archived_stale'] == [nid]
+    assert mem.inspect_note(project, nid, now=t0 + timedelta(minutes=3), storage_dir=storage)['evaluation']['status'] == 'archived'
+
+
+def test_mem06_apply_stale_recheck_allows_archive_stale_false_and_crash_resume(tmp_path: Path) -> None:
+    project, storage = _make_project(tmp_path)
+    t0 = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
+    guide = project / 'docs' / 'guide.md'
+    original = guide.read_text(encoding='utf-8')
+
+    # Case 1: archive_stale=False should not block unrelated promotions if a stale note reverted.
+    n_stale = mem.create_note(
+        project, title='Guide A', body='Guide A body.', cited_paths=['docs/guide.md'], now=t0, storage_dir=storage,
+    )['note']
+    n_agent = mem.create_note(
+        project, title='Engine rule', body='Keep engine pure.', origin_kind='agent_note', session_id='s1',
+        cited_paths=['relay/engine.py'], now=t0 + timedelta(minutes=1), storage_dir=storage,
+    )['note']
+    guide.write_text('# Guide B\n', encoding='utf-8')
+    plan = mem.plan_consolidation(project, max_batch=25, now=t0 + timedelta(minutes=2), storage_dir=storage)
+    guide.write_text(original, encoding='utf-8')
+
+    applied_no_archive = mem.apply_consolidation(
+        project, plan['batch_digest'], archive_stale=False, now=t0 + timedelta(minutes=3), storage_dir=storage,
+    )
+    assert applied_no_archive['status'] == 'APPLIED'
+    assert applied_no_archive['applied_receipt']['archived_stale'] == []
+    assert len(applied_no_archive['applied_receipt']['promoted']) == 1
+    assert mem.inspect_note(project, n_stale['note_id'], now=t0 + timedelta(minutes=3), storage_dir=storage)['evaluation']['status'] == 'active'
+
+    # Case 2: crash-resume after stale note was already archived by APPLYING batch completes cleanly.
+    guide.write_text('# Guide C\n', encoding='utf-8')
+    plan2 = mem.plan_consolidation(project, max_batch=25, now=t0 + timedelta(minutes=4), storage_dir=storage)
+    bd = plan2['batch_digest']
+    store, _, _ = mem._storage_base(project, storage_dir=storage)
+    cand_path = mem._consolidation_path(store, bd)
+    cand = json.loads(cand_path.read_text(encoding='utf-8'))
+    cand['status'] = 'APPLYING'
+    cand['apply_options'] = {'archive_stale': True, 'promote_agent_notes': True}
+    cand_path.write_text(json.dumps(cand, indent=2), encoding='utf-8')
+    note_path = mem._note_path(store, n_stale['note_id'])
+    archived_note = json.loads(note_path.read_text(encoding='utf-8'))
+    archived_note['archived'] = True
+    archived_note['archived_reason'] = f'stale_archived:batch:{bd}'
+    note_path.write_text(json.dumps(archived_note, indent=2), encoding='utf-8')
+
+    resumed = mem.apply_consolidation(project, bd, now=t0 + timedelta(minutes=5), storage_dir=storage)
+    assert resumed['status'] == 'APPLIED'
+    assert resumed['applied_receipt']['archived_stale'] == [n_stale['note_id']]
+    assert n_agent['note_id'] != n_stale['note_id']
+
+
 # ---------------------------------------------------------------------------
 # CLI, native_agent config, and context_recall /usage integration
 # ---------------------------------------------------------------------------
