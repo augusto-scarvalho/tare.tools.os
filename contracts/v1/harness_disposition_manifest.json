@@ -3111,8 +3111,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 32874,
-      "sha256": "786f66e5b29b62175b5eff7233d15cc0434576fd3c6a42d0711821bfc9d0e95c"
+      "size_bytes": 33385,
+      "sha256": "71b07472d8e3fe27601acc6dde5731653f6539901657d987c38eff22325f3608"
     },
     {
       "name": "model_choices.py",
@@ -4631,8 +4631,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 39420,
-      "sha256": "a8eb3589f9574529209d00a472b98b3de8c57ebf93e459e28456f1cab8ccf12f"
+      "size_bytes": 39710,
+      "sha256": "ebbd70039787517baee8780a4e65cdb4806123e778c831706a0038217accc630"
     },
     {
       "name": "workflow_reducer.py",

@@ -458,6 +458,9 @@ def _validate_media_spec(spec: dict[str, Any], outputs: dict[str, dict[str, str]
                          node_id: str) -> tuple[dict[str, Any], str]:
     if any(out['scope'] == 'workspace' for out in outputs.values()):
         raise ValueError('WORKFLOW_V2_MEDIA_WORKSPACE_OUTPUT_FORBIDDEN: ' + node_id)
+    for out_name in outputs:
+        if re.fullmatch(r'image_[0-9]+', out_name):
+            raise ValueError(f'WORKFLOW_V2_MEDIA_OUTPUT_NAME_RESERVED: {node_id}.{out_name}')
     backend = spec.get('backend')
     mode = spec.get('mode')
     if backend not in _MEDIA_BACKENDS or mode not in _MEDIA_MODES:
@@ -469,6 +472,8 @@ def _validate_media_spec(spec: dict[str, Any], outputs: dict[str, dict[str, str]
     expected_outputs = spec.get('expected_outputs', 1)
     if type(expected_outputs) is not int or not (1 <= expected_outputs <= MAX_OUTPUTS):
         raise ValueError('WORKFLOW_V2_MEDIA_OUTPUTS_INVALID: ' + node_id)
+    if len(outputs) > expected_outputs:
+        raise ValueError('WORKFLOW_V2_MEDIA_OUTPUTS_MISMATCH: ' + node_id)
     normalized: dict[str, Any] = {
         'backend': backend,
         'mode': mode,
