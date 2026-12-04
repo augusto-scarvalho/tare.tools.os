@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 469,
+  "total_modules": 470,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -4693,6 +4693,16 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "Bounded observation-only Harbor verifier isolation, stale-reward purge, grader tamper checks, OS process-tree containment, AQA-06 contract-oracle composition, and regrade parity."
+    },
+    {
+      "name": "next_observation_planner.py",
+      "path": "tare.tools.os/relay/next_observation_planner.py",
+      "size_bytes": 62914,
+      "sha256": "9d4ba81cd75a07f343ff4a63b8b876cacfd762e26ecbc65563bdcfbe666d751e",
+      "summary": "AQA-12 / DEC-09 / MEM-08 bounded next-observation and retrieval stop-vs-continue selector (Subhypothesis C) with causal custody mining and A vs B vs C evaluation.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "Single-step bounded observation/retrieval stop-vs-continue policy with explicit abstention, MEM-08 hard-case protection, branch-before-action receipts, and instant rollback."
     }
   ]
 }
