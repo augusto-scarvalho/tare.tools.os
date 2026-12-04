@@ -85,7 +85,7 @@ Opt-in automatic selection evaluates lightweight metadata (`triggers`, `skill_id
 ## 5. Session activation and runtime bindings
 
 - **CLI:** pass `--skill <skill-id>` (repeatable) and/or `--auto-skills` when starting a new `tare agent` session. Both flags are refused on `--resume`, `--config`, or `--continue-provider`.
-- **TUI (`/skills`):** inspect project skills (**Add to draft** still appends an atomic hash-checked snapshot up to 16 KiB), capture local folders into inert snapshots (**Capture**), promote snapshots to managed skills (**Manage**), edit overlays (**Edit** / **Save**), configure per-skill roles and global/project role policies (**Roles**), inspect diffs and per-runtime bindings (**View**), apply upstream updates (**Update**), and **Activate / Deactivate** managed skills for new conversations.
+- **TUI (`/skills`):** inspect project skills (**Add to draft** still appends an atomic hash-checked snapshot up to 16 KiB), capture local folders into inert snapshots (**Capture**), generate reviewable sanitized derived snapshots (**Sanitize**), promote snapshots to managed skills (**Manage**), edit overlays (**Edit** / **Save**), configure per-skill roles and global/project role policies (**Roles**), inspect diffs, sanitization reports, security audits, and per-runtime bindings (**View**), apply upstream updates (**Update**), and **Activate / Deactivate** managed skills for new conversations.
 - **Frozen per session:** when a new session starts, tare verifies each selected skill's backing inert snapshot and freezes its rendered text, SHA-256, parameters, effective roles, and origin into `native-agent.json`. Later edits, parameter changes, role edits, or upstream updates never reach already-started or resumed sessions.
 - **Runtime support (`tare skills bindings`):** portable skill text is frozen into the session system prompt across Claude CLI, Codex CLI (where Codex's own `skills_instructions` are left out by default via `/guidance`), AGY CLI, Direct HTTP API, and Local Gateway. Auxiliary scripts and external bindings remain inert data unless authorized separately through host permissions.
 
@@ -102,3 +102,25 @@ tare workflow run-procedure <procedure-id> --workspace <DIR> --target <PATH> --p
 ```
 
 Derived `tare.tools/skill-procedure-spec/1` specs live strictly in local user storage (`<storage>/serve/skills/procedures/<skill_id>/`). Pure-prose or non-CLI skills cleanly return `DECLINED` and remain free-agent managed skills. See the complete user guide in [Procedural skills: deriving and running host-controlled CLI workflows](SKILL_PROCEDURES.md).
+
+## 7. Reviewable skill sanitization (`SKL-05`)
+
+When an external or local skill triggers static security findings (`tare skills scan`) or is flagged as `needs_sanitization` (oversized `> 64 KiB` or foreign-harness cues), you can generate an **immutable derived inert snapshot** without touching the original folder or baseline snapshot:
+
+```powershell
+tare skills sanitize <dir|bundle[@snapshot]|vendor-slug|skill-id> --dry-run
+tare skills sanitize <target> --prune-docs                    # zero-token deterministic cleanup + prune noisy unreferenced auxiliary files
+tare skills sanitize <target> --drop-path docs/legacy.md      # explicitly drop an auxiliary path (SKILL.md and referenced scripts/manifests are protected)
+tare skills sanitize <target> --assist [--route <route>]      # opt-in read-only model rewrite of SKILL.md prose only (<= 2 attempts)
+tare skills sanitize-show <bundle-sanitized> [snapshot]       # verify and display the stored finding->patch report & SKILL.md diff
+tare skills adopt <bundle-sanitized> <snapshot-id>            # explicit operator adoption (never automatic)
+```
+
+Key invariants:
+
+- **Original untouched & trivial rollback:** the source directory and original captured snapshot are never modified. The derived snapshot (`<bundle>-sanitized` by default) records cryptographic `provenance.derived_from` lineage bound into its `bundle_sha256` alongside a SHA-256-verified `sanitize-report.json` (`finding -> patch`, before/after static security scans, capability diff, and unified `SKILL.md` diff). Rolling back simply means adopting or keeping the original snapshot.
+- **No silent promotion:** sanitization always produces an **inert** snapshot (`authority_granted=false`, `effects_authorized=false`, `inert_only=true`). A clean post-sanitization scan never adopts or activates a skill; operator adoption (**Manage** in `/skills` or `tare skills adopt`) remains explicit.
+- **Zero-token deterministic default:** Layer 1 strips invisible/BiDi/Tag Unicode (`hidden_unicode`), directive HTML comments (`hidden_html_directive`), `prompt_override` and `remote_exec_pipe` lines, normalizes benign foreign-harness labels (`Claude Code`/`Codex CLI` -> `host CLI`, `slash command` -> `command`), and excludes symlinks (never followed) and binary executables. Optional Layer 2 (`--prune-docs`, `--drop-path`) drops only unreferenced auxiliary files while protecting `SKILL.md`, all referenced scripts, root manifests (`package.json`, `pyproject.toml`, etc.), and `package.json` `bin` entries.
+- **Fail-closed functional preservation (`DECLINED`):** sanitization refuses to create an adoptable candidate if `SKILL.md`'s instructional body (excluding YAML frontmatter) becomes hollow, deterministic cleanup strips `> 40%` of `SKILL.md`, `SKILL.md` stays `> 64 KiB`, unresolved foreign-harness/blocked cues remain, capture limits omitted required files, any referenced script disappears, exhaustive post-sanitization scanning finds residual HIGH findings or incomplete coverage, or an adopted SKL-07 procedure spec fails to load or fails its isolated contract probe.
+- **Opt-in `--assist` (bounded prose rewrite only):** triggers only when deterministic cleanup leaves `SKILL_MD_EXCEEDS_64KIB` or `UNRESOLVED_FOREIGN_HARNESS_CUE` (skipped with zero model calls when deterministic cleanup already succeeded). Runs strictly tool-free (`native_generation.generate_text` with `tool_specs_json="{}"` and `response_mode="text"`, <= 2 attempts), rewrites `SKILL.md` prose only (never executable helper scripts), and re-runs every deterministic security scan, classification, script-continuity, hollow-body, and SKL-07 probe check before accepting.
+- **TUI (`/skills`):** select a vendor, snapshot, or managed skill and click **Sanitize** to run zero-token deterministic sanitization in the background. Derived snapshots display a `derived` tag; clicking **View** cycles to the verified sanitization report/diff, and **Manage** remains a separate explicit click.

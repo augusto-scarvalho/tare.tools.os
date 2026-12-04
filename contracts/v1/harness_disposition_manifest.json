@@ -2551,8 +2551,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 48794,
-      "sha256": "573a99e95a82e8a82fac442e2b9e36f0124c55a8f51eb9ea6f255dff12ee1c9d"
+      "size_bytes": 54629,
+      "sha256": "0babe3f4129fe3ea23731da0694dd97bac2d0bb290890d878ab4479379671940"
     },
     {
       "name": "console_storage.py",
@@ -4091,8 +4091,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 109721,
-      "sha256": "13f3ec5ed71a26a0e3373502843ee3f9ad19ebcf3b9eef39ba67ddf4df3570a2"
+      "size_bytes": 110380,
+      "sha256": "8b86a2b4f1d591f0cba602fa63e0f2e9350544d0d499ffec0c9329d33a7c452e"
     },
     {
       "name": "skill_procedure.py",
@@ -4667,8 +4667,8 @@
     {
       "name": "skill_sanitizer.py",
       "path": "relay/skill_sanitizer.py",
-      "size_bytes": 55726,
-      "sha256": "b0ca54ae32b79f0a766a5701b657323420d11a76bdd30518bc47df928f7ee24a",
+      "size_bytes": 74220,
+      "sha256": "3def0386770268b74241459c5706e39f61af5603a203b33930d70e06cc6586ed",
       "summary": "Reviewable derived skill sanitization preserving originals and risk diffs (SKL-05 / PA-04).",
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
