@@ -635,6 +635,11 @@ def inspect_session_context(
         obligation_gaps.append(_gap('UNVERIFIED_CLAIM_UNMARKED',
                                     'Previous proposed answer lacks explicit unverified-claim basis marker.'))
     all_gaps = [*recall['gaps'], *obligation_gaps]
+    from .selective_compaction import analyze_session_compaction
+    try:
+        compaction_continuity = analyze_session_compaction(custody)
+    except (OSError, ValueError):
+        compaction_continuity = None
     return {
         'schema': SCHEMA,
         'source': str(custody),
@@ -643,6 +648,7 @@ def inspect_session_context(
         'evidence_only': True,
         'explanation': explanation,
         'recall': recall,
+        'compaction_continuity': compaction_continuity,
         'gaps': all_gaps,
     }
 
@@ -701,6 +707,17 @@ def render_report(report: dict) -> str:
         )
     else:
         lines.append('Recorded cost/usage: Unknown (no usage.json recorded)')
+    if cc := report.get('compaction_continuity'):
+        pre = cc['safe_pre_reduction']
+        cmp_ = cc['comparison']
+        lines.append(
+            f"Selective compaction continuity (DEC-08, mode={cc['mode']}): "
+            f"recommendation={cc['recommendation']}, reclaimable={pre['total_reclaimable_bytes']} B, "
+            f"open_failures={cmp_['arm_a_incumbent']['open_failures_retained']}->"
+            f"{cmp_['arm_b_selective']['open_failure_events_retained']}/{cmp_['open_failure_events_before']}, "
+            f"tool_pairs_intact={cmp_['arm_a_incumbent']['tool_pairs_intact']}, "
+            f"post_rereads={cmp_['post_compaction_rereads_same_sha']}"
+        )
     if report['gaps']:
         lines.append('Gaps:')
         for g in report['gaps']:

@@ -59,6 +59,8 @@ documents are the reference.
   verifier execution over preserved candidate artifacts, provenance regrade without agent reruns, and 12-scenario qualification.
 - [Dynamic next-observation & retrieval stop-vs-continue planner (AQA-12 / DEC-09 / MEM-08)](guides/AQA12_NEXT_OBSERVATION_PLANNER.md):
   bounded single-step next-observation / continue-vs-stop selector with causal custody mining, MEM-08 hard-case protection, and A vs B vs C evaluation.
+- [Selective context compaction (DEC-08) & complementary evidence-set selection (MEM-03 / DEC-06)](guides/DEC08_MEM03_COMPACTION_EVIDENCE.md):
+  7-invariant compaction recovery contract, opt-in `TARE_SELECTIVE_COMPACTION` pre-reduction and checkpoint, and deterministic complementary evidence-set packing with recoverable shortlist expansion.
 - [See who performed the work](guides/EXECUTION_TEAM.md): the **Team** view (`/team`) of a conversation's saved
   executions.
 - [Why a route cannot start](guides/SCHEDULING_DIAGNOSTICS.md): rejected routes under **tare auto**, with code,
