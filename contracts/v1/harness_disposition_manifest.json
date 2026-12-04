@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 472,
+  "total_modules": 474,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -2617,8 +2617,8 @@
     {
       "name": "context_recall.py",
       "path": "tare.tools.os/relay/context_recall.py",
-      "size_bytes": 35239,
-      "sha256": "922f685de000fbc670bfe8ef4fca12db35fe957a45011ab89bb580166c01f3c0",
+      "size_bytes": 36189,
+      "sha256": "ee0fd105c10c93912327a44608356af161469c0e70ec68ec8d5ba7ddececd6c1",
       "summary": "Read-only exact historical recall qualification and context-selection explanation (MEM-01/MEM-02/AQA-10).",
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
@@ -2843,6 +2843,16 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 94660,
       "sha256": "163b0dda1a3a2efffbebec0e9d183c2655410d3cbc78f789cfa1de800f8cb8a4"
+    },
+    {
+      "name": "evidence_set.py",
+      "path": "tare.tools.os/relay/evidence_set.py",
+      "summary": "MEM-03 / DEC-06 deterministic complementary sufficient evidence-set selector (AgentMemRec) with supersession protection, contradiction bundling, unanswerable abstention, recoverable shortlist expansion, and evaluation harness.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns context policy, continuity evidence, and deterministic evidence-set composition over existing custody.",
+      "size_bytes": 72608,
+      "sha256": "b5a0b80e5caf7a9361cd434c00fb43e378b35da253ab897ca0feac96f60891f0"
     },
     {
       "name": "execution_permission_panel.py",
@@ -3221,8 +3231,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 152702,
-      "sha256": "f5cf3d6a0769805d189901ca65412e21522a4e2b9aab8ef4f41b7041cd9bccbc"
+      "size_bytes": 154123,
+      "sha256": "7230ddc9ed92c96af4be9988b3f99eb8467e46ab344e154e4e372703cbd5dee3"
     },
     {
       "name": "native_artifacts.py",
@@ -4053,6 +4063,16 @@
       "rationale": "OS owns routing explanations and their frontend projection; existing owners retain admission, resource observations and execution.",
       "size_bytes": 9310,
       "sha256": "7f5216d4aa3698c139c5b58d62c8471604ec1c5d66e7daab36c43d2361c412f4"
+    },
+    {
+      "name": "selective_compaction.py",
+      "path": "tare.tools.os/relay/selective_compaction.py",
+      "summary": "DEC-08 / AQA-10 selective context compaction under pressure, 7-invariant recovery contract, opt-in invariant checkpoint, and Arm A vs Arm B historical cohort evaluation.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns context policy, continuity evidence, and deterministic evidence-set composition over existing custody.",
+      "size_bytes": 50378,
+      "sha256": "b743aed62e34818719cdeded0b9b3ea8b7bc9b2d5d4e5984b8e9350e756043d5"
     },
     {
       "name": "sentinel.py",

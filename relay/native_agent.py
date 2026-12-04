@@ -1073,16 +1073,32 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
             found = guidance_values(owner=state.get('guidance_variables', {}), model_id=profile.model,
                                     model_name=deployment.get('model'),
                                     folder=next(iter(config['repositories'].values()), None))
+            from .selective_compaction import compaction_mode as _compaction_mode
+            _selective_active = _compaction_mode() == 'active'
+            _proj_cfg = deployment.get('native_context_projection', {})
+            _is_agy_leaf = (profile.protocol == 'vendor-cli' and profile.endpoint == 'cli://agy'
+                            and bool(state.get('delegated_leaf')))
+            _can_edit_now = (config['role'] == 'implementer'
+                             and (config.get('capabilities') is None or 'edit' in config['capabilities'])
+                             and any(config['writable'].values()))
+            # Opt-in DEC-08 safe pre-reduction is evaluated per invocation (never persisted in state),
+            # so setting TARE_SELECTIVE_COMPACTION=off rolls back immediately even on resumed sessions.
+            _elide_edited_now = _proj_cfg.get(
+                'elide_edited_reads',
+                state.get('elide_edited_reads', False) or (_selective_active and _can_edit_now and not _is_agy_leaf),
+            )
+            _elide_dup_now = _proj_cfg.get(
+                'elide_duplicate_reads',
+                state.get('elide_duplicate_reads', False) or _selective_active,
+            )
             adapter = NativeModelAdapter(profile, client, local_counter=local_counter, **artifact_options, **attachment_options,
                 # Direct chats may answer in text. A delegated worker must
                 # explicitly deliver; an announcement is only intermediate text.
                 text_completes_turn=not artifact_options.get('delivery_schema_json') and not state.get('delegated_leaf'),
                 verified_delivery=bool(config['verifiers']) and 'verify' in tools.names,
                 streaming=session_streaming(state, deployment, root), on_progress=on_progress,
-                elide_edited_reads=deployment.get('native_context_projection', {}).get(
-                    'elide_edited_reads', state.get('elide_edited_reads', False)),
-                elide_duplicate_reads=deployment.get('native_context_projection', {}).get(
-                    'elide_duplicate_reads', state.get('elide_duplicate_reads', False)),
+                elide_edited_reads=_elide_edited_now,
+                elide_duplicate_reads=_elide_dup_now,
                 counter_protocol=deployment.get('native_counter_protocol', 'server-template-tokenize'),
                 observe=route_observer(deployment, client, observations.append), tool_specs_json=tools.tool_specs_json,
                 count_observations=(record.event() for record in observations.snapshot().records),
@@ -1251,11 +1267,17 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                 prefix_parts.append(config['advisory_notes']['prefix'])
             if prefix_parts:
                 session_instruction = '\n\n'.join(prefix_parts) + '\n\nCurrent task:\n' + instruction
+            from .selective_compaction import compaction_mode as _compaction_mode, selective_checkpoint as _selective_checkpoint
+            _cp_writable = config['writable'] if state.get('working_source_checkpoint') else None
+            _checkpoint_fn = (
+                (lambda snapshot: _selective_checkpoint(snapshot, writable=_cp_writable, custody_dir=root))
+                if _compaction_mode() == 'active'
+                else ((lambda snapshot: operational_checkpoint(snapshot, writable=config['writable']))
+                      if state.get('working_source_checkpoint') else operational_checkpoint)
+            )
             session = NativeSession(session_id=session_id, instruction=session_instruction, capabilities=tools.names,
                 model=model, tools=tools, journal=wrap(journal, session_id, config['role']), budget=selected_budget,
-                context=NativeContext(policy, counter=model.count, summarizer=model,
-                    checkpoint=(lambda snapshot: operational_checkpoint(snapshot, writable=config['writable']))
-                        if state.get('working_source_checkpoint') else operational_checkpoint),
+                context=NativeContext(policy, counter=model.count, summarizer=model, checkpoint=_checkpoint_fn),
                 required_context=(packet,), **session_options)
             if resume:
                 recovered_effect = tools.recover_effect(journal)
