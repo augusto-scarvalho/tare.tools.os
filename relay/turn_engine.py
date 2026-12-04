@@ -618,15 +618,18 @@ INITIAL_JEV_BYTES = 6000  # UTF-8, including question and tier descriptions; nev
 
 
 def initial_choice(tiers, text, start=0, role='implementer'):
-    """One hosted assessment for INITIAL only; policy and live availability retain execution authority.
+    """One bounded assessment for INITIAL only (DEC-05 clear-case deterministic fast-path + residual JEV).
 
     Tier labels are opaque policy positions, not a universal intelligence ranking. Only safe profile
     facts go to the judge, never endpoints, parameters, credential names or credential values.
     """
-    from .execution_scope import refusal
-    eligible, exclusions, options = {}, [], {}
+    from .execution_scope import current, refusal
+    from .model_signals import klass as _signal_klass
+    from . import residual_routing as _residual
+    eligible, exclusions, tier_descriptions, tier_classes = {}, [], {}, {}
     for tier in range(start, len(tiers)):
         descriptions = []
+        classes = set()
         for name in tiers[tier]:
             deployment, why = available(name)
             if deployment is None or (why := refusal(role, deployment, name)):
@@ -640,58 +643,37 @@ def initial_choice(tiers, text, start=0, role='implementer'):
             profile = deployment.get('native_profile') or {}
             descriptions.append({'route': name, **{k: profile[k] for k in (
                 'model', 'protocol', 'context_window', 'output_tokens', 'source') if k in profile}})
+            try:
+                found_cls = (_signal_klass(deployment) or {}).get('class')
+                if found_cls:
+                    classes.add(found_cls)
+            except Exception:
+                pass
         if descriptions:
-            options[f'tier_{tier}'] = json.dumps(descriptions, ensure_ascii=False)
+            tier_descriptions[tier] = descriptions
+            tier_classes[tier] = classes
     if not eligible:
         return None, None, None, exclusions
     selected = next(iter(eligible))
     decision = {'source': 'policy', 'reason': 'jev_unavailable', 'jev_model': None,
                 'input_tokens': None, 'exclusions': exclusions}
-    request = {'state': text, 'options': options, 'question': (
-        'Choose the first suitable tier in the owner policy for the full task. Use the configured model '
-        'identities and profile evidence, not the tier number as a quality score. Routes within a tier '
-        'are alternatives in owner order. Prefer the earliest suitable tier; advice grants no tool authority.')}
     try:
-        from .environment import decides
-        from .execution_scope import current
-        resident=current().only=='local'
-        if os.environ.get('TARE_JEV_SHADOW', '').lower() == 'off' or not decides('local_judge' if resident else 'jev'):
-            decision['reason'] = 'jev_disabled'
-        elif len(eligible) == 1:
-            decision['reason'] = 'single_eligible_tier'
-        elif not isinstance(text, str) or not text.strip():
-            decision['reason'] = 'no_request'
-        elif len(json.dumps(request, ensure_ascii=False).encode('utf-8')) > INITIAL_JEV_BYTES:
-            decision['reason'] = 'input_bound'
-        else:
-            endpoint=local_judge() if resident else None
-            key = None if resident else jev_key()
-            if endpoint or key:
-                # One cheap assessment; never replace it with frontier generation.
-                from compute_plane.jev_choice_worker import assess
-                if endpoint:
-                    from compute_plane.ninfer_litjev import assess as local_assess
-                    answer=local_assess(request,url=endpoint,model=LOCAL_JUDGE,timeout=3)
-                else:
-                    answer = assess(request, key=key, timeout=3, model=HOSTED_JEV_MODEL)
-                    if (answer.get('model_identity') or {}).get('model') != HOSTED_JEV_MODEL:
-                        raise ValueError('ASSESSMENT_CHECKPOINT_CHANGED')
-                probabilities = answer.get('probabilities')
-                choice = answer.get('choice')
-                valid = (isinstance(probabilities, dict) and set(probabilities) == set(options)
-                         and all(type(p) in (int, float) and math.isfinite(p) and 0 <= p <= 1
-                                 for p in probabilities.values())
-                         and abs(sum(probabilities.values()) - 1) <= 0.01
-                         and choice in options and probabilities[choice] == max(probabilities.values()))
-                model = (answer.get('model_identity') or {}).get('model')
-                tokens = (answer.get('usage') or {}).get('input_tokens')
-                decision['jev_model'] = model[:120] if isinstance(model, str) else None
-                decision['input_tokens'] = tokens if type(tokens) is int and tokens >= 0 else None
-                if valid:
-                    selected = int(choice.removeprefix('tier_'))
-                    decision.update(source='local_judge' if resident else 'hosted_jev', reason='tier_advice')
-                else:
-                    decision['reason'] = 'invalid_or_abstained'
+        resident = current().only == 'local'
+        picked = _residual.decide_initial_tier(
+            eligible,
+            tier_descriptions,
+            tier_classes,
+            text,
+            resident_local_only=resident,
+        )
+        selected = picked['selected_tier']
+        decision.update(
+            source=picked['source'],
+            reason=picked['reason'],
+            jev_model=picked['jev_model'],
+            input_tokens=picked['input_tokens'],
+            residual_routing=picked['residual_receipt'],
+        )
     except Exception:  # Advice must never fail a conversation; do not persist transport errors/secrets.
         decision['reason'] = 'jev_failed'
     # Reobserve credentials/quota/leases after classification. Keep order within the selected tier

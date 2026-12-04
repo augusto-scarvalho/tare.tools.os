@@ -51,6 +51,8 @@ documents are the reference.
   Data: [ordinary X5 case, 2026-10-29](guides/CHALLENGER_ORDINARY_X5_2026-10-29.json).
 - [FLOW-19 implementer profiles](guides/IMPLEMENTER_PROFILES.md): the Cheap, Intermediate and Smart
   implementer policy (v1).
+- [Residual delegation routing (DEC-05)](guides/DEC05_RESIDUAL_ROUTING.md): deterministic clear-case
+  fast-path + bounded JEV/local_judge only on the ambiguous residual, with `A vs B vs C` qualification.
 - [See who performed the work](guides/EXECUTION_TEAM.md): the **Team** view (`/team`) of a conversation's saved
   executions.
 - [Why a route cannot start](guides/SCHEDULING_DIAGNOSTICS.md): rejected routes under **tare auto**, with code,
