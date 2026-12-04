@@ -119,7 +119,8 @@ class MemoryPanel(SupportPanel):
         self._rows: list[dict[str, Any]] = []
         self._selected_note_id: str | None = None
         self._current_consolidation: dict[str, Any] | None = None
-        self._suppress_toggle = False
+        self._cfg_enabled: bool | None = None
+        self._cfg_require_review: bool | None = None
 
     def compose(self):
         with Vertical(classes='support-body'):
@@ -202,12 +203,14 @@ class MemoryPanel(SupportPanel):
             self._set_status(f'Could not load advisory memory: {exc}')
             return
 
-        self._suppress_toggle = True
-        try:
-            self.query_one('#mem-enabled', Checkbox).value = bool(cfg['enabled'])
-            self.query_one('#mem-require-review', Checkbox).value = bool(cfg['require_review_before_projection'])
-        finally:
-            self._suppress_toggle = False
+        self._cfg_enabled = bool(cfg['enabled'])
+        self._cfg_require_review = bool(cfg['require_review_before_projection'])
+        cb_enabled = self.query_one('#mem-enabled', Checkbox)
+        with cb_enabled.prevent(Checkbox.Changed):
+            cb_enabled.value = self._cfg_enabled
+        cb_review = self.query_one('#mem-require-review', Checkbox)
+        with cb_review.prevent(Checkbox.Changed):
+            cb_review.value = self._cfg_require_review
 
         counts = {'active': 0, 'stale': 0, 'withdrawn': 0}
         agent_active = 0
@@ -308,11 +311,12 @@ class MemoryPanel(SupportPanel):
                 return
 
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
-        if self._suppress_toggle:
-            return
+        event.stop()
         cid = event.checkbox.id
         try:
             if cid == 'mem-enabled':
+                if bool(event.value) == self._cfg_enabled:
+                    return
                 cfg = mem.configure(self.workspace_root, enabled=bool(event.value), storage_dir=self.storage_dir)
                 self._set_status(
                     'Project advisory notes enabled for new conversations and Works.'
@@ -320,6 +324,8 @@ class MemoryPanel(SupportPanel):
                 )
                 self.reload_all()
             elif cid == 'mem-require-review':
+                if bool(event.value) == self._cfg_require_review:
+                    return
                 cfg = mem.configure(
                     self.workspace_root, require_review_before_projection=bool(event.value), storage_dir=self.storage_dir
                 )
@@ -333,14 +339,17 @@ class MemoryPanel(SupportPanel):
             self._set_status(f'Could not update settings: {exc}')
 
     def on_select_changed(self, event: Select.Changed) -> None:
+        event.stop()
         if event.select.id == 'mem-filter':
             self.reload_all()
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        event.stop()
         if event.option_list.id == 'mem-list' and 0 <= event.option_index < len(self._rows):
             self._show_note(self._rows[event.option_index]['note']['note_id'])
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
         bid = event.button.id
         if bid == 'mem-close':
             self.action_close()
