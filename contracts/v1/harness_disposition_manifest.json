@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 467,
+  "total_modules": 468,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -4311,8 +4311,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns the product turn coordination shared by its frontends; the agent loop stays in the runtime.",
-      "size_bytes": 144947,
-      "sha256": "e18880a6fdbdae96691579d216674784554f5b4c0f6317a3bb11e8493f2decc7"
+      "size_bytes": 142915,
+      "sha256": "02279ece5959c05bf0c9cc6f6cc7f9ce13a3dc241fbe015b028b72a68c1bcd1f"
     },
     {
       "name": "vendor_models.py",
@@ -4581,8 +4581,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 187742,
-      "sha256": "dc9a4797bd5bc0eb86a49108f68903a8527d668411e55542050df660c6870dfa"
+      "size_bytes": 190935,
+      "sha256": "51ccd14efae775352b42cace1a7387aa56e1471b8687977faff3479d922afbf4"
     },
     {
       "name": "worker_wait.py",
@@ -4673,6 +4673,16 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "SKL-05 deterministic skill sanitization producing immutable derived inert snapshots with verified risk diffs and fail-closed guardrails."
+    },
+    {
+      "name": "residual_routing.py",
+      "path": "tare.tools.os/relay/residual_routing.py",
+      "size_bytes": 84544,
+      "sha256": "79246de3e112fecd39a5827b6a813285fa3edb8e4ed2d82718b9a373bbaf1db7",
+      "summary": "Deterministic clear-case delegation routing with bounded decision model only on the ambiguous residual (DEC-05).",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "DEC-05 residual delegation routing with explicit abstention, calibration floors, instant rollback, and A vs B vs C custody qualification."
     }
   ]
 }

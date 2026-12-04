@@ -1290,7 +1290,8 @@ def effective_unit_routing(unit: dict, state: dict | None):
 
 
 def routes(parent, chosen=None, effort=None, *, allow_parent=False, refused=None, needs=None, work_type=None,
-           critical=False, unit_effort=None, parts=None, original_needs=None, retry=False):
+           critical=False, unit_effort=None, parts=None, original_needs=None, retry=False,
+           residual_context=None, residual_receipt=None):
     """The implementer routes to try, whichever account the conversation runs on (owner, 2026-11-14): the routes of
     the kind --prefer_* names first, then those whose allowance lapses in surplus (the sooner lapse first), then tare's
     implementer ladder, cheapest tier first (the owner's <storage>/serve/routing.json, else the role table's, cheapest sufficient first). With nothing in
@@ -1398,6 +1399,65 @@ def routes(parent, chosen=None, effort=None, *, allow_parent=False, refused=None
             except (ValueError, OSError, KeyError, TypeError):
                 return ((1, 0, 0) if not parts else ((1, 0, 0), len(ORDER))) if critical else len(ORDER)  # after every route that is known
         allowed.sort(key=weaker)  # stable: the routes that reach the need first, each part in its own order
+    if not chosen and residual_context is not None and allowed:
+        try:
+            from . import residual_routing as _residual
+            from .model_signals import klass as _sig_klass
+            cand_meta = []
+            for rname in allowed:
+                try:
+                    dep = select(rname)
+                except (ValueError, OSError, KeyError, TypeError):
+                    dep = None
+                cls = (_sig_klass(dep) or {}).get('class') if dep else None
+                model_id = (dep.get('native_profile') or {}).get('model') if isinstance(dep, dict) else None
+                cand_meta.append({
+                    'route': rname,
+                    'model': model_id,
+                    'model_class': cls,
+                    'surplus_lapsing': False,
+                })
+            unit_ctx = {
+                **residual_context,
+                'needs': needs,
+                'original_needs': original_needs,
+                'work_type': work_type,
+                'parts': parts,
+                'critical': bool(critical),
+                'retry': bool(retry),
+                'has_explicit_pin': bool(temporary.pin('implementer')),
+                'has_explicit_chosen': bool(chosen),
+            }
+            res = _residual.evaluate_unit_delegation(
+                unit_ctx,
+                cand_meta,
+                resident_local_only=(temporary.only == 'local'),
+            )
+            if isinstance(residual_receipt, dict):
+                residual_receipt.update(res)
+            pref_cls = res.get('preferred_class')
+            skill_floor_cls = unit_ctx.get('skill_min_model_class')
+            floor_idx = ORDER.index(skill_floor_cls) if skill_floor_cls in ORDER else 0
+            if res.get('apply_preference') and pref_cls in ORDER and ORDER.index(pref_cls) >= floor_idx:
+                pref_idx = ORDER.index(pref_cls)
+                class_by_route = {c['route']: c['model_class'] for c in cand_meta}
+
+                def _pref_rank(rname: str) -> int:
+                    rc = class_by_route.get(rname)
+                    if rc not in ORDER:
+                        return 4
+                    r_idx = ORDER.index(rc)
+                    if r_idx < floor_idx:
+                        return 3  # never promote below computed skill floor
+                    if rc == pref_cls:
+                        return 0
+                    if r_idx > pref_idx:
+                        return 1
+                    return 2
+
+                allowed.sort(key=_pref_rank)
+        except Exception:
+            pass  # Residual advice must never block or fail deterministic unit delegation.
     gpu_busy = False
     def names():
         yield from [chosen] if chosen else allowed
@@ -2064,10 +2124,17 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
             }
     is_retry = bool(candidate or unit.get('review_feedback') or unit.get('verification_feedback')
                     or unit.get('implementation_feedback'))
+    residual_out: dict = {}
+    residual_ctx = {
+        'instruction': str(unit.get('objective') or unit.get('summary') or unit.get('instruction') or unit.get('title') or ''),
+        'target_paths': list(unit.get('target_paths') or ()),
+        'skill_min_model_class': skill_floor,
+    }
     choices = [(worker['route'], worker['producer'])] if worker else [(producer['id'], producer)] if producer else routes(
         state.get('deployment') or {}, args.get('route'), args.get('effort'), refused=refused, needs=effective_needs, work_type=unit.get('kind'),
         critical=bool(unit.get('critical')), unit_effort=unit.get('effort'), parts=effective_parts,
         original_needs=unit.get('needs'), retry=is_retry,
+        residual_context=residual_ctx, residual_receipt=residual_out,
         **({'allow_parent': True} if state.get('conversation_flow') else {}))
     visited = []  # rungs actually reached, for executed_decision only; selection is unchanged
     skipped_reasons = []
@@ -2106,6 +2173,8 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
         rung = executed_rungs
         executed_rungs += 1
         visited.append(name)
+        if residual_out and 'residual_routing' not in receipt:
+            receipt['residual_routing'] = dict(residual_out)
         progress = PROGRESS.get()
         if progress is not None:
             progress.rung(implementer_label(name, deployment))
