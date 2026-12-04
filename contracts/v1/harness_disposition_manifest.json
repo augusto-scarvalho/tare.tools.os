@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 468,
+  "total_modules": 469,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -4683,6 +4683,16 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "DEC-05 residual delegation routing with explicit abstention, calibration floors, instant rollback, and A vs B vs C custody qualification."
+    },
+    {
+      "name": "harbor_eval.py",
+      "path": "tare.tools.os/relay/harbor_eval.py",
+      "size_bytes": 102589,
+      "sha256": "f9f6187e625a57c928da3f1c9228727f618a6e8309cece15348b4a3d38189c0b",
+      "summary": "AQA-07 opt-in isolated Harbor evaluation adapter, provenance-bound regrade without agent reruns, and 12-scenario qualification suite.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "Bounded observation-only Harbor verifier isolation, stale-reward purge, grader tamper checks, OS process-tree containment, AQA-06 contract-oracle composition, and regrade parity."
     }
   ]
 }
