@@ -344,6 +344,19 @@ def _read_pinned_bytes(path: Path, limit_bytes: int) -> tuple[bytes | None, int]
         return data, len(data)
 
 
+def _provenance_identity(provenance: dict | None) -> dict | None:
+    """Extract stable canonical provenance lineage for bundle digest binding (excludes volatile report_sha256)."""
+    if provenance is None:
+        return None
+    if not isinstance(provenance, dict):
+        raise ValueError('Snapshot provenance must be a JSON object')
+    ident = dict(provenance)
+    derived = ident.get('derived_from')
+    if isinstance(derived, dict):
+        ident['derived_from'] = {k: v for k, v in derived.items() if k != 'report_sha256'}
+    return ident
+
+
 def _compute_bundle_sha256(
     file_entries: list[dict],
     *,
@@ -353,6 +366,7 @@ def _compute_bundle_sha256(
     skipped: list[dict],
     excluded_dirs: list[str],
     outside_filter: list[str],
+    provenance: dict | None = None,
 ) -> str:
     canonical = {
         'files': [
@@ -369,6 +383,8 @@ def _compute_bundle_sha256(
         'excluded_dirs': sorted(excluded_dirs),
         'outside_filter': sorted(outside_filter),
     }
+    if provenance is not None:
+        canonical['provenance'] = _provenance_identity(provenance)
     payload = json.dumps(canonical, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
     return hashlib.sha256(payload).hexdigest()
 
@@ -588,6 +604,7 @@ def _scan_bundle(
     max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
     max_depth: int = DEFAULT_MAX_DEPTH,
     excluded_dirs=DEFAULT_EXCLUDED_DIRS,
+    provenance: dict | None = None,
 ) -> tuple[dict, dict[str, bytes]]:
     """Bounded, pinned, read-only scan of a local skill directory. Never executes code or writes anything."""
     limits = _validate_limits(
@@ -781,6 +798,7 @@ def _scan_bundle(
         skipped=skipped,
         excluded_dirs=excluded_found,
         outside_filter=outside_filter_found,
+        provenance=provenance,
     )
     snapshot_id = bundle_sha256[:16]
 
@@ -946,6 +964,7 @@ def verify_snapshot_dir(directory: Path) -> dict:
         skipped=skipped_list,
         excluded_dirs=excluded_list,
         outside_filter=outside_list,
+        provenance=manifest.get('provenance'),
     )
     if manifest.get('bundle_sha256') != expected_sha:
         raise ValueError('Snapshot bundle_sha256 does not match manifest files and coverage')
@@ -997,9 +1016,14 @@ def capture_bundle(
     max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
     max_depth: int = DEFAULT_MAX_DEPTH,
     excluded_dirs=DEFAULT_EXCLUDED_DIRS,
+    source_overrides: dict | None = None,
+    provenance: dict | None = None,
+    extra_metadata_files: dict[str, bytes] | None = None,
     storage_root=None,
 ) -> dict:
     """Capture a local skill directory into an immutable, inert snapshot stored outside active discovery."""
+    if provenance is not None and not isinstance(provenance, dict):
+        raise ValueError('Snapshot provenance must be a JSON object')
     manifest, captured_bytes = _scan_bundle(
         root,
         name=name,
@@ -1009,10 +1033,44 @@ def capture_bundle(
         max_total_bytes=max_total_bytes,
         max_depth=max_depth,
         excluded_dirs=excluded_dirs,
+        provenance=provenance,
     )
+    if source_overrides:
+        for k, v in source_overrides.items():
+            if k not in {'kind', 'origin_path', 'origin_git_head', 'origin_git_remote'}:
+                raise ValueError(f'Unsupported snapshot source override field: {k!r}')
+            manifest['source'][k] = v
+    if provenance is not None:
+        manifest['provenance'] = provenance
+    extra_meta: dict[str, bytes] = {}
+    if extra_metadata_files:
+        for fname, raw_bytes in extra_metadata_files.items():
+            if (not isinstance(fname, str) or fname == 'manifest.json'
+                    or not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,63}\.json', fname)):
+                raise ValueError(f'Invalid extra snapshot metadata filename: {fname!r}')
+            if not isinstance(raw_bytes, (bytes, bytearray)) or len(raw_bytes) > 2 * 1024 * 1024:
+                raise ValueError(f'Extra snapshot metadata file {fname!r} must be <= 2 MiB bytes')
+            extra_meta[fname] = bytes(raw_bytes)
     bundle_id = manifest['bundle_id']
     bundle_sha = manifest['bundle_sha256']
     bundle_dir = _ensure_confined_dir(snapshots_root(storage_root) / bundle_id)
+
+    def _existing_compatible(existing_manifest: dict, existing_dir: Path) -> bool:
+        if existing_manifest.get('bundle_sha256') != bundle_sha:
+            return False
+        if _provenance_identity(existing_manifest.get('provenance')) != _provenance_identity(provenance):
+            return False
+        existing_derived = (existing_manifest.get('provenance') or {}).get('derived_from') or {}
+        expected_report_sha = existing_derived.get('report_sha256') if isinstance(existing_derived, dict) else None
+        for fname in extra_meta:
+            mpath = existing_dir / fname
+            if not mpath.is_file() or _is_link_or_reparse(mpath):
+                return False
+            if fname == 'sanitize-report.json' and expected_report_sha:
+                raw, _ = _read_pinned_bytes(mpath, 2 * 1024 * 1024)
+                if raw is None or hashlib.sha256(raw).hexdigest() != expected_report_sha:
+                    return False
+        return True
 
     # Guarantee strictly increasing capture ordering within a bundle even under coarse OS clocks.
     max_existing_ns = 0
@@ -1037,15 +1095,22 @@ def capture_bundle(
     if target_dir.exists() or os.path.lexists(target_dir):
         existing = verify_snapshot_dir(target_dir)
         if existing['bundle_sha256'] == bundle_sha:
-            return {**existing, 'stored': True, 'already_captured': True, 'snapshot_dir': str(target_dir)}
+            if _existing_compatible(existing, target_dir):
+                return {**existing, 'stored': True, 'already_captured': True, 'snapshot_dir': str(target_dir)}
+            raise ValueError(
+                f'Snapshot {bundle_id}@{snapshot_id} already exists with incompatible or corrupted metadata/provenance.'
+            )
         # Extremely rare 64-bit prefix collision: fall back to full 64-hex digest.
         snapshot_id = bundle_sha
         manifest['snapshot_id'] = snapshot_id
         target_dir = bundle_dir / snapshot_id
         if target_dir.exists() or os.path.lexists(target_dir):
             existing = verify_snapshot_dir(target_dir)
-            if existing['bundle_sha256'] == bundle_sha:
+            if _existing_compatible(existing, target_dir):
                 return {**existing, 'stored': True, 'already_captured': True, 'snapshot_dir': str(target_dir)}
+            raise ValueError(
+                f'Snapshot {bundle_id}@{snapshot_id} already exists with incompatible or corrupted metadata/provenance.'
+            )
 
     tmp_dir = bundle_dir / f'.tmp-{uuid.uuid4().hex[:12]}'
     try:
@@ -1060,12 +1125,14 @@ def capture_bundle(
             encoding='utf-8',
             newline='\n',
         )
+        for fname, raw_bytes in extra_meta.items():
+            (tmp_dir / fname).write_bytes(raw_bytes)
         try:
             os.replace(tmp_dir, target_dir)
         except OSError:
             if target_dir.exists():
                 existing = verify_snapshot_dir(target_dir)
-                if existing['bundle_sha256'] == bundle_sha:
+                if _existing_compatible(existing, target_dir):
                     shutil.rmtree(tmp_dir, ignore_errors=True)
                     return {**existing, 'stored': True, 'already_captured': True, 'snapshot_dir': str(target_dir)}
             raise
@@ -1131,6 +1198,7 @@ def list_snapshots(*, bundle_id: str | None = None, verify: bool = True, storage
                     'file_count': manifest['summary']['file_count'],
                     'total_bytes': manifest['summary']['total_bytes'],
                     'snapshot_dir': str(sdir),
+                    'derived_from': (manifest.get('provenance') or {}).get('derived_from'),
                 }
             except (OSError, ValueError, UnicodeError, KeyError, TypeError):
                 continue
@@ -1346,6 +1414,17 @@ def format_manifest(manifest: dict) -> str:
     ]
     if manifest.get('snapshot_dir'):
         lines.append(f"Stored at: {manifest['snapshot_dir']}")
+    derived = (manifest.get('provenance') or {}).get('derived_from')
+    if isinstance(derived, dict):
+        orig_ref = (
+            f"{derived['bundle_id']}@{derived['snapshot_id'][:12]}"
+            if derived.get('bundle_id') and derived.get('snapshot_id')
+            else (derived.get('origin_path') or 'unknown')
+        )
+        lines.append(
+            f"Derived from: {orig_ref} (mode={derived.get('mode', 'deterministic')}, "
+            f"report_sha256={str(derived.get('report_sha256') or '')[:12]})"
+        )
     ref_counts = summ['reference_counts']
     lines.append(
         f"References: resolved={ref_counts['resolved']}, missing={ref_counts['missing']}, "
@@ -1626,6 +1705,31 @@ def main(argv=None) -> int:
     p_scan.add_argument('target', help='Managed skill id, bundle[@snapshot], or local skill directory path')
     p_scan.add_argument('--project', type=Path, help='Resolve per-project overlay when scanning a managed skill')
     p_scan.add_argument('--json', action='store_true', dest='as_json')
+
+    p_san = sub.add_parser(
+        'sanitize',
+        help='Generate a reviewable, inert sanitized derived snapshot preserving original bytes and risk diff (SKL-05)',
+    )
+    p_san.add_argument('target', help='Local skill directory, bundle[@snapshot], vendor slug, or managed skill id')
+    p_san.add_argument('--vendor', choices=('claude', 'codex', 'agy'), help='Disambiguate a vendor catalog slug')
+    p_san.add_argument('--project', type=Path, help='Resolve per-project overlay when sanitizing a managed skill')
+    p_san.add_argument('--prune-docs', action='store_true', dest='prune_docs',
+                       help='Drop unreferenced auxiliary files carrying scanner findings while preserving SKILL.md and referenced scripts')
+    p_san.add_argument('--drop-path', action='append', default=[], dest='drop_paths',
+                       help='Explicitly drop an auxiliary relative path (repeatable; SKILL.md cannot be dropped)')
+    p_san.add_argument('--out-bundle', default=None, dest='out_bundle',
+                       help='Explicit derived bundle id (default: <bundle>-sanitized)')
+    p_san.add_argument('--dry-run', action='store_true', dest='dry_run',
+                       help='Compute sanitization report and diff without storing a derived snapshot')
+    p_san.add_argument('--json', action='store_true', dest='as_json')
+
+    p_san_show = sub.add_parser(
+        'sanitize-show',
+        help='Show the verified finding->patch report and diff stored with a derived sanitized snapshot',
+    )
+    p_san_show.add_argument('bundle', help='Derived bundle id (or bundle@snapshot)')
+    p_san_show.add_argument('snapshot', nargs='?', default='latest', help='Snapshot id, prefix, latest, or previous')
+    p_san_show.add_argument('--json', action='store_true', dest='as_json')
 
     args = parser.parse_args(argv)
     try:
@@ -2019,6 +2123,25 @@ def main(argv=None) -> int:
             from . import skill_scanner as scanner
             report = scanner.scan_target(args.target, project=args.project)
             print(json.dumps(report, indent=2, ensure_ascii=False) if args.as_json else scanner.format_scan(report))
+            return 0
+        if args.action == 'sanitize':
+            from . import skill_sanitizer as sanitizer
+            report = sanitizer.sanitize_skill(
+                args.target,
+                vendor=args.vendor,
+                project=args.project,
+                prune_docs=bool(args.prune_docs),
+                drop_paths=args.drop_paths or None,
+                out_bundle=args.out_bundle,
+                dry_run=bool(args.dry_run),
+            )
+            print(json.dumps(report, indent=2, ensure_ascii=False) if args.as_json else sanitizer.format_sanitization_report(report))
+            return 0 if report['status'] in ('CANDIDATE_READY', 'DRY_RUN_READY') else 2
+        if args.action == 'sanitize-show':
+            from . import skill_sanitizer as sanitizer
+            bid, sid = (args.bundle.split('@', 1) if '@' in args.bundle else (args.bundle, args.snapshot))
+            report = sanitizer.load_sanitization_report(bid.strip(), sid.strip() or 'latest')
+            print(json.dumps(report, indent=2, ensure_ascii=False) if args.as_json else sanitizer.format_sanitization_report(report))
             return 0
     except ValueError as exc:
         print(f'Error: {exc}', file=sys.stderr)
