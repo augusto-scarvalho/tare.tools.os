@@ -417,3 +417,44 @@ def test_created_work_enters_intake_preparation_and_h0_group_preserves_horizon(g
             assert app.order_draft['groups']['prep-ready'] == {'cluster': 'focused-h0', 'horizon': 'H0'}
 
     asyncio.run(scenario())
+
+
+def test_repo_work_graph_hygiene_and_live_graph_patch_preview(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from graph_backlog.validation import validate_work_graph
+
+    repo_root = Path(__file__).resolve().parent.parent
+    wg_path = repo_root / 'work-graph.json'
+    raw = json.loads(wg_path.read_text(encoding='utf-8'))
+
+    # 1. Zero schema validation errors (including valid staleness_state enum on every node).
+    validation = validate_work_graph(raw)
+    assert validation['errors'] == []
+
+    # 2. Zero non-DONE nodes advertise misleading "Landed via ... train" in active completion.evidence
+    #    while historical metrics.delivery_history audit trail remains intact.
+    offending = [
+        (n['id'], n['completion'].get('status'), n['completion'].get('evidence'))
+        for n in raw['nodes']
+        if isinstance(n.get('completion'), dict)
+        and n['completion'].get('status') != 'DONE'
+        and 'Landed via' in str(n['completion'].get('evidence') or '')
+    ]
+    assert offending == []
+    i2i01 = next(n for n in raw['nodes'] if n['id'] == 'i2i01')
+    assert i2i01['metrics']['delivery_history']
+
+    # 3. Live read-only GraphPatch preview succeeds directly against the repo's work-graph.json.
+    orig_relay = relay_mesh.RELAY_ROOT
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path / 'state'))
+    try:
+        relay_mesh.rebind_root(repo_root)
+        view = graph_patch.preview(
+            repo_root,
+            {'create': [{'id': 'hygiene-check-preview', 'title': 'Read-only preview check', 'horizon': 'H2'}]},
+            'Verify live GraphPatch preview against repository work-graph.json',
+        )
+        assert view['patch']['base_revision'] == raw['revision']
+        assert len(view['sha256']) == 64
+        assert '+ Create hygiene-check-preview: Read-only preview check' in graph_patch.render(view)
+    finally:
+        relay_mesh.rebind_root(orig_relay)
