@@ -372,13 +372,28 @@ def main(argv=None):
     except ValueError as error:
         parser.error(str(error)+' Consult tare models --help for valid alternatives.')
     record = signals.own_record()
+    from . import user_refutation
+    refutations = user_refutation.own_refutations()
     if args.json:
-        print(json.dumps({'models': [{**row, 'implementer_record': {'.'.join(k) if isinstance(k, tuple) else k: v
-            for k, v in record[row['deployment']].items()}} for row in rows] if record else rows,
-            'availability': 'UNVERIFIED', 'quota': 'UNVERIFIED'}, indent=2))
+        models_out = []
+        for row in rows:
+            item = dict(row)
+            if record:
+                item['implementer_record'] = {'.'.join(k) if isinstance(k, tuple) else k: v
+                                              for k, v in record[row['deployment']].items()}
+            if row['deployment'] in refutations:
+                item['user_refutation_record'] = refutations[row['deployment']]
+            models_out.append(item)
+        payload = {}
+        if any('user_refutation_record' in item for item in models_out):
+            payload['user_refutation_definition'] = user_refutation.DEFINITION
+        payload.update({'models': models_out, 'availability': 'UNVERIFIED', 'quota': 'UNVERIFIED'})
+        print(json.dumps(payload, indent=2))
     else:
         print('Offline connections — live availability and quota UNVERIFIED')
         print('Configuration = loaded profile + local setup eligibility only; authentication UNVERIFIED.')
+        if any(user_refutation.describe_refutations(refutations.get(row['deployment'])) for row in rows):
+            print(user_refutation.DEFINITION_SUMMARY)
         if not rows:
             print('No models match these valid filters and local configuration.')
         for row in rows:
@@ -395,6 +410,8 @@ def main(argv=None):
                 print('  Cost: '+signals.describe_task(row['task']))
             if own := signals.describe_record(record.get(row['deployment'])):
                 print('  As implementer on this machine: '+own)
+            if ref := user_refutation.describe_refutations(refutations.get(row['deployment'])):
+                print('  User refutations on this machine: '+ref)
             if (row.get('openrouter') or {}).get('notice'):
                 print('  Data use: '+row['openrouter']['notice'])
             for role, arguments in row['role_arguments'].items():

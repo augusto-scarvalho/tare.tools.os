@@ -252,9 +252,14 @@ class ConversationModels:
                         thread=True, group='heads-up', exclusive=True)
 
     def _heads_up(self, source, ids, request, local=True):
-        from . import heads_up
+        from . import heads_up, user_refutation
         from .native_agent import read_json
         from .turn_engine import local_models
+        try:
+            with local_models(local):
+                user_refutation.observe_turn(source, request, local=local, source='tui')
+        except (OSError, ValueError, KeyError, TypeError):
+            pass  # Strictly local, display-only observation: never fails a turn or blocks heads-up.
         if not heads_up.enabled():
             return
         try:

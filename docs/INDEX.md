@@ -32,6 +32,8 @@ documents are the reference.
   Windows, the requirements, and how an administrator allows bubblewrap on Ubuntu.
 - [Model and reasoning selection](guides/MODEL_PICKER.md): choosing the model and reasoning effort per
   conversation and role.
+- [User refutation indicator](guides/USER_REFUTATION.md): strictly local, display-only per-route counts of user
+  corrections and refutations shown in `tare models` and `/routes` (steers no route; nothing leaves the machine).
 - [Guidance sent to the models](guides/GUIDANCE.md): the `/guidance` panel; tare's role guidance (editable), the
   blocks Claude Code, Codex and AGY add on their own (remove or replace where allowed) and tare's protocol texts.
 - [Managed skills and inert bundle snapshots](guides/SKILLS.md): `/skills` and `tare skills`; inert local bundle
