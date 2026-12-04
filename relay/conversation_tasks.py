@@ -2198,9 +2198,26 @@ class ConversationTools:
                 # Rehydrate the executable projection from the same immutable
                 # artifact. Earlier plan-only summary/phase limits are history,
                 # never implementation criteria, and require no paid replanning.
+                prior_split_units = deepcopy(plan.get('units') or [])
+                prior_split_summary = deepcopy(plan.get('split_summary'))
+                prior_split_reason = plan.get('split_reason')
+                has_applied_split = any(
+                    isinstance(d, dict) and d.get('applied')
+                    for d in ((previous or {}).get('split_deliveries') or ())
+                )
                 task_plan(self.root, self.state['config'], task, {'artifact': str(artifact)},
                           parent=self.state.get('deployment'), chosen=args.get('route'))
                 plan = task['plan']
+                if has_applied_split and len(prior_split_units) > 1:
+                    # Earlier split unit(s) already landed on disk: preserve the locked split
+                    # partition so pinning a route (via args['route'] or execution_scope) or
+                    # changed route availability on retry runs only the remaining unapplied
+                    # unit(s) and never collapses back to the aggregate unit to re-run part 1.
+                    plan['units'] = prior_split_units
+                    if prior_split_summary:
+                        plan['split_summary'] = prior_split_summary
+                    if prior_split_reason:
+                        plan['split_reason'] = prior_split_reason
                 from .work_units import run_unit, check_failures, child_limits, GuardRefusal
                 from .conversation_recheck import retry_decision
                 from .conversation_review import review

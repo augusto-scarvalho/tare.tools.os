@@ -396,3 +396,92 @@ def test_split_preserves_retained_candidate_on_preflight_refusal_and_recovers_in
     kept_deliv = tasks.current(tasks.load(tools.root))['delivery']
     assert kept_deliv['candidate']['sha256'] == patch_sha
     assert kept_deliv['active_split_unit'] == u2['key']
+
+
+def test_split_retry_with_pinned_or_chosen_route_keeps_split_and_skips_applied_part1(host, split_world, monkeypatch):
+    """External-agent regression (#406): once part 1 of a split plan has already been applied and part 2
+    fails, fixing a route on retry (either via `implement(route=...)` or an `execution_scope` implementer pin)
+    must keep the locked split partition and run ONLY part 2 — never collapse back to the aggregate plan and
+    re-run already-applied part 1."""
+    from compute_plane.native_journal import save_json
+    from test_conversation_tasks import effect
+
+    tools, execution, repo, _ = host
+    (repo / 'code.py').write_text('x = 1\n', encoding='utf-8')
+    (repo / 'math_mod.py').write_text('y = 2\n', encoding='utf-8')
+    (repo / 'tests').mkdir(exist_ok=True)
+    (repo / 'tests' / 'test_code.py').write_text('def test_c(): assert True\n', encoding='utf-8')
+    (repo / 'tests' / 'test_math.py').write_text('def test_m(): assert True\n', encoding='utf-8')
+    intake(host)
+
+    split_world({
+        (Q, 'coding'): ('cheap', .1, None), (Q, 'math'): ('cheap', .1, None),
+        (DEEP, 'coding'): ('frontier', .9, None), (DEEP, 'math'): ('cheap', .1, None),
+        (FABLE, 'coding'): ('cheap', .1, None), (FABLE, 'math'): ('frontier', .95, None),
+    })
+
+    artifact = tools.root / 'planning' / 'p' / 'session' / 'artifact.json'
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    save_json(artifact, {'payload': dict(
+        PLAN,
+        criteria=['coding module ok', 'critical math module ok'],
+        tasks=[
+            _make_task('t1', 'code.py', needs='frontier', kind='coding', test_paths=['tests/test_code.py']),
+            _make_task('t2', 'math_mod.py', needs='frontier', kind='math', critical=True, test_paths=['tests/test_math.py']),
+        ],
+    )})
+    value = tasks.load(tools.root)
+    task = tasks.current(value)
+    with execution_scope.activated(execution_scope.Scope()):
+        tasks.task_plan(tools.root, tools.state['config'], task, {'artifact': str(artifact)})
+    tasks.save(tools.root, value)
+    u1_key, u2_key = task['plan']['units'][0]['key'], task['plan']['units'][1]['key']
+
+    calls: list[dict] = []
+    fail_u2_times = {'left': 2}
+
+    def fake_run_unit(custody, state, args, stop, **kwargs):
+        calls.append({'unit': args['unit'], 'route': args.get('route')})
+        if args['unit'] == u2_key and fail_u2_times['left'] > 0:
+            fail_u2_times['left'] -= 1
+            return {'verdict': 'NOT_VERIFIED', 'applied': False, 'route': args.get('route') or 'api',
+                    'reason': 'test_failed', 'files': ['math_mod.py'], 'checks_after': 'FAILED'}
+        return {'verdict': 'VERIFIED', 'applied': True,
+                'route': args.get('route') or ('openrouter-deepseek' if args['unit'] == u1_key else 'api'),
+                'files': ['code.py'] if args['unit'] == u1_key else ['math_mod.py'], 'checks_after': 'PASSED'}
+
+    monkeypatch.setattr(work_units, 'run_unit', fake_run_unit)
+    monkeypatch.setattr(conversation_permissions, 'authorize', lambda root, state, t, eid, ctrl, d: state['config'])
+
+    # Turn 1: u1 applies, u2 fails.
+    with execution_scope.activated(execution_scope.Scope()):
+        res1 = tools.execute(effect('implement', {}, key='eff-1'), execution)
+    assert res1.status == 'succeeded', res1.output_json
+    assert [c['unit'] for c in calls] == [u1_key, u2_key]
+
+    # Turn 2: retry fixes coordinator route='api' -> MUST run ONLY u2 with route='api' (never u1 or aggregate!).
+    tools.invocation_id = 'inv-2'
+    v2 = tasks.load(tools.root)
+    v2['turn'] = {'invocation': 'inv-2', 'intent': 'deliver', 'relation': 'correct'}
+    tasks.save(tools.root, v2)
+    with execution_scope.activated(execution_scope.Scope()):
+        res2 = tools.execute(effect('implement', {'route': 'api'}, key='eff-2'), execution)
+    assert res2.status == 'succeeded', res2.output_json
+    assert calls[2:] == [{'unit': u2_key, 'route': 'api'}]
+    assert len(tasks.current(tasks.load(tools.root))['plan']['units']) == 2
+
+    # Turn 3: retry with execution_scope implementer pin -> MUST STILL run ONLY u2 and finish DELIVERED!
+    monkeypatch.setattr(execution_scope.Scope, 'pin', lambda self, role: 'api' if role == 'implementer' else None)
+    tools.invocation_id = 'inv-3'
+    v3 = tasks.load(tools.root)
+    v3['turn'] = {'invocation': 'inv-3', 'intent': 'deliver', 'relation': 'correct'}
+    tasks.save(tools.root, v3)
+    with execution_scope.activated(execution_scope.Scope()):
+        res3 = tools.execute(effect('implement', {}, key='eff-3'), execution)
+    assert res3.status == 'succeeded', res3.output_json
+    out3 = json.loads(res3.output_json)
+    assert calls[3:] == [{'unit': u2_key, 'route': None}]
+    assert out3['applied'] is True
+    assert [u['key'] for u in out3['split_units']] == [u1_key, u2_key]
+    assert all(u['applied'] for u in out3['split_units'])
+    assert tasks.current(tasks.load(tools.root))['stage'] == 'DELIVERED'
