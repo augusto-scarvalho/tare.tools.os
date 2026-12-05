@@ -31,14 +31,18 @@ import time
 from typing import Any
 
 from . import investigative_closure as ic
+from . import recon_canary
+from . import recon_ghidra
 
 
 QUERY_SCHEMA = 'tare.tools/recon-query-result/1'
 QUALIFICATION_SCHEMA = 'tare.tools/recon-qualification/1'
 PARSER_TOOL_NAME = 'tare.offline_recon'
-PARSER_TOOL_VERSION = '1.0'
+PARSER_TOOL_VERSION = '1.1'
 
-QUERY_OPS = ('inventory', 'sections', 'imports_exports', 'strings', 'symbols')
+STRUCTURAL_DEFAULT_QUERIES = ('inventory', 'sections', 'imports_exports', 'strings', 'symbols')
+QUERY_OPS = ('inventory', 'sections', 'imports_exports', 'strings', 'symbols', 'functions')
+BACKENDS = ('structural', 'ghidra', 'auto')
 MAX_FILE_BYTES = 64 * 1024 * 1024  # 64 MiB read-only bound
 DEFAULT_STRINGS_MAX_SCAN_BYTES = 2 * 1024 * 1024
 MAX_STRINGS_SCAN_BYTES = 8 * 1024 * 1024
@@ -659,10 +663,13 @@ def _run_typed_query_parsed(
         if res['truncated']:
             unknowns.append(f"String scan stopped at {res['scanned_bytes']} B; {res['unscanned_bytes']} B unscanned.")
             status = 'PARTIAL'
-    else:  # symbols
+    elif op == 'symbols':
         syms = parsed['symbols']
-        if parsed['stripped'] and not syms:
-            unknowns.append('Binary is stripped (no symbol table present); symbols query returned partial/empty view.')
+        if parsed['stripped']:
+            if not syms:
+                unknowns.append('Binary is stripped (no symbol table present); symbols query returned partial/empty view.')
+            else:
+                unknowns.append('Binary is stripped (no .symtab present); symbols query includes dynamic symbols (.dynsym) only.')
             status = 'PARTIAL'
         res = {
             'stripped': parsed['stripped'],
@@ -671,6 +678,36 @@ def _run_typed_query_parsed(
             'limit': page_limit,
             'next_offset': (page_off + page_limit) if (page_off + page_limit) < len(syms) else None,
             'items': syms[page_off:page_off + page_limit],
+        }
+    else:  # functions (structural fallback is always honest PARTIAL — full CFG/function recovery needs Ghidra)
+        unknowns.append(
+            'Pure-Python structural parser cannot recover stripped function boundaries or CFGs; '
+            'use --backend ghidra with an installed Ghidra headless runtime for full function inventory.'
+        )
+        status = 'PARTIAL'
+        code_sec_indices = {
+            s['index'] + (1 if parsed['format'].startswith('PE') else 0)
+            for s in parsed['sections'] if 'X' in s['permissions']
+        }
+        fn_candidates = [
+            {
+                'name': sym['name'],
+                'entry_address': sym['value'],
+                'section_index': sym['section_index'],
+                'source': 'symbol_table_only',
+            }
+            for sym in parsed['symbols']
+            if sym.get('section_index') in code_sec_indices
+        ]
+        res = {
+            'backend': 'structural-python',
+            'full_function_recovery': False,
+            'stripped': parsed['stripped'],
+            'total': len(fn_candidates),
+            'offset': page_off,
+            'limit': page_limit,
+            'next_offset': (page_off + page_limit) if (page_off + page_limit) < len(fn_candidates) else None,
+            'items': fn_candidates[page_off:page_off + page_limit],
         }
 
     return {
@@ -709,39 +746,193 @@ def run_typed_query(
                                    min_len=min_len, substring=substring, max_scan_bytes=max_scan_bytes)
 
 
+def detect_local_backends(*, ghidra_home: str | Path | None = None) -> dict[str, Any]:
+    """Report real local recon backend availability and inert skill snapshot provenance (read-only)."""
+    ghidra = recon_ghidra.detect_ghidra_backend(ghidra_home=ghidra_home)
+    return {
+        'schema': 'tare.tools/recon-backends/1',
+        'authority_granted': False,
+        'structural_python': {
+            'available': True,
+            'tool': PARSER_TOOL_NAME,
+            'version': PARSER_TOOL_VERSION,
+            'supported_formats': ['PE32', 'PE32+', 'ELF32', 'ELF64'],
+            'supported_queries': list(STRUCTURAL_DEFAULT_QUERIES),
+            'partial_queries': ['functions'],
+        },
+        'ghidra_headless': ghidra,
+        'cli_baseline_tools_on_path': [t for t in ('objdump', 'readelf', 'nm', 'strings') if shutil.which(t)],
+        'skill_snapshot': recon_canary.recon_skill_snapshot(),
+    }
+
+
+def project_report_via_specgraph(
+    report_path: str | Path,
+    *,
+    max_bytes: int = 8192,
+    expected_closure_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Project a sealed investigative closure `report.json` through `specgraph.recon_evidence` (`RCN-03`)."""
+    rp = Path(report_path).resolve()
+    ic._no_links(rp)
+    if not rp.is_file():
+        raise ValueError(f'Closure report file not found: {rp}')
+    try:
+        from specgraph.recon_evidence import project_recon_observation
+    except ImportError as exc:
+        raise ValueError(
+            'SpecGraph RCN-03 projection requires specgraph.recon_evidence (install/update tare.tools.specgraph).'
+        ) from exc
+    raw_bytes = rp.read_bytes()
+    return project_recon_observation(
+        raw_bytes,
+        max_bytes=max_bytes,
+        expected_closure_sha256=expected_closure_sha256,
+    )
+
+
 def run_offline_recon(
     target_path: str | Path,
     custody_dir: str | Path,
     *,
-    queries: list[str] | tuple[str, ...] = ('inventory', 'sections', 'imports_exports', 'strings', 'symbols'),
+    queries: list[str] | tuple[str, ...] | None = None,
     objective: str | None = None,
     allow_cli_baseline: bool = True,
     strings_filter: str | None = None,
     strings_max_scan_bytes: int = DEFAULT_STRINGS_MAX_SCAN_BYTES,
+    backend: str = 'structural',
+    ghidra_home: str | Path | None = None,
+    ghidra_timeout_seconds: int = recon_ghidra.DEFAULT_GHIDRA_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
-    """Execute a complete read-only offline recon investigation and seal `report.json` + `dossier.md` (`RCN-00`)."""
+    """Execute a complete read-only offline recon investigation and seal `report.json` + `dossier.md` (`RCN-00` / `RCN-01`)."""
+    if backend not in BACKENDS:
+        raise ValueError(f'Unknown recon backend {backend!r}; allowed: {BACKENDS}.')
     started = time.monotonic()
     originals = ic.snapshot_originals([target_path])
     orig = originals[0]
     custody = ic.validate_custody_dir(custody_dir, originals)
 
-    selected_ops = list(dict.fromkeys(queries or ('inventory',)))
+    effective_backend = backend
+    if backend == 'auto':
+        probe = recon_ghidra.detect_ghidra_backend(ghidra_home=ghidra_home)
+        effective_backend = 'ghidra' if probe['available'] else 'structural'
+
+    default_ops = QUERY_OPS if effective_backend == 'ghidra' else STRUCTURAL_DEFAULT_QUERIES
+    selected_ops = list(dict.fromkeys(queries or default_ops))
     for op in selected_ops:
         if op not in QUERY_OPS:
             raise ValueError(f'Unknown query operation {op!r}; allowed: {QUERY_OPS}.')
+
+    if effective_backend == 'ghidra':
+        g_run = recon_ghidra.run_ghidra_headless_queries(
+            orig['path'],
+            custody,
+            queries=selected_ops,
+            ghidra_home=ghidra_home,
+            substring=strings_filter,
+            timeout_seconds=ghidra_timeout_seconds,
+        )
+        derived_artifacts: list[dict[str, Any]] = []
+        observations: list[dict[str, Any]] = []
+        unknowns = list(g_run.get('unknowns') or ())
+        limitations = [
+            'Offline headless Ghidra inspection only (read-only original, no dynamic execution, no binary patching).',
+        ]
+        if g_run.get('plan_path') and g_run.get('plan_sha256'):
+            derived_artifacts.append({
+                'id': 'ghidra-query-plan',
+                'kind': 'ghidra_query_plan',
+                'path': g_run['plan_path'],
+                'sha256': g_run['plan_sha256'],
+            })
+        if g_run.get('export_path') and g_run.get('export_sha256'):
+            derived_artifacts.append({
+                'id': 'ghidra-export',
+                'kind': 'ghidra_export',
+                'path': g_run['export_path'],
+                'sha256': g_run['export_sha256'],
+            })
+        exp = g_run.get('export') or {}
+        res_map = exp.get('results') if isinstance(exp, dict) else {}
+        g_ver = str(g_run.get('ghidra_version') or 'unknown')
+        if isinstance(res_map, dict):
+            for op in selected_ops:
+                if op not in res_map:
+                    continue
+                q_payload = {
+                    'schema': QUERY_SCHEMA,
+                    'op': op,
+                    'status': g_run['status'],
+                    'authority_granted': False,
+                    'artifact': orig,
+                    'unsupported_reason': None,
+                    'unknowns': unknowns,
+                    'result': res_map[op],
+                }
+                q_path = custody / 'queries' / f'{op}.json'
+                q_sha = ic._atomic_write_text(q_path, json.dumps(q_payload, indent=2, ensure_ascii=False) + '\n')
+                derived_artifacts.append({
+                    'id': f'query-{op}',
+                    'kind': 'typed_query_result',
+                    'path': str(q_path),
+                    'sha256': q_sha,
+                })
+                op_res = res_map[op] if isinstance(res_map[op], dict) else {}
+                if op == 'inventory':
+                    summary = (
+                        f"{op_res.get('format')} {op_res.get('architecture')} ({op_res.get('endianness')}-endian, "
+                        f"sections={op_res.get('section_count')}, functions={op_res.get('function_count')})"
+                    )
+                elif op == 'functions':
+                    sample_fns = [f['name'] for f in (op_res.get('items') or ())[:6] if isinstance(f, dict)]
+                    summary = f"{op_res.get('total', 0)} function(s)" + (f": {', '.join(sample_fns)}" if sample_fns else '')
+                else:
+                    summary = f"Ghidra headless {op} query result recorded in queries/{op}.json"
+                observations.append({
+                    'kind': op,
+                    'artifact_id': orig['artifact_id'],
+                    'sha256': orig['sha256'],
+                    'observed_bytes_only': True,
+                    'tool_name': 'ghidra.analyzeHeadless',
+                    'tool_version': g_ver,
+                    'summary': summary,
+                    'evidence_ref': {'query_artifact': f'queries/{op}.json'},
+                })
+        next_actions = (
+            ['Install Ghidra headless (set GHIDRA_INSTALL_DIR or --ghidra-home) or run with --backend structural.']
+            if g_run['status'] == 'UNSUPPORTED'
+            else ['Review dossier.md and derived Ghidra query JSON artifacts; keep hypotheses isolated from observed facts.']
+        )
+        elapsed = round(time.monotonic() - started, 4)
+        return ic.seal_investigation(
+            custody_dir=custody,
+            profile='offline-binary-recon-ghidra-v1',
+            objective=objective or f'Offline Ghidra headless binary inspection of {orig["name"]}',
+            originals=originals,
+            status=g_run['status'],
+            observations=observations,
+            unknowns=list(dict.fromkeys(unknowns)),
+            limitations=limitations,
+            next_actions=next_actions,
+            transitive_effects=g_run.get('transitive_effects') or (),
+            derived_artifacts=derived_artifacts,
+            cost_and_usage={'model_calls': 0, 'known_cost_by_currency': {}, 'wall_seconds': elapsed},
+            unsupported_reason=g_run.get('unsupported_reason'),
+            timeout=bool(g_run.get('timeout')),
+        )
 
     transitive_effects: list[dict[str, Any]] = [
         {'effect': 'read_original', 'path': orig['path'], 'read_only': True},
         {'effect': 'write_custody_artifacts', 'path': str(custody), 'confined_outside_origin': True},
     ]
 
-    observations: list[dict[str, Any]] = []
-    unknowns: list[str] = []
-    limitations: list[str] = [
+    observations = []
+    unknowns = []
+    limitations = [
         'Structural offline container inspection only (no dynamic execution, no decompilation, no binary patching).',
     ]
-    next_actions: list[str] = []
-    derived_artifacts: list[dict[str, Any]] = []
+    next_actions = []
+    derived_artifacts = []
     unsupported_reason: str | None = None
     any_partial = False
     detected_format: str | None = None
@@ -845,6 +1036,19 @@ def run_offline_recon(
                 'tool_name': PARSER_TOOL_NAME,
                 'tool_version': PARSER_TOOL_VERSION,
                 'summary': f"{res['total']} symbol(s) (stripped={res['stripped']})"
+                           + (f": {', '.join(sample)}" if sample else ''),
+                'evidence_ref': {'query_artifact': f'queries/{op}.json', 'total': res['total']},
+            })
+        elif op == 'functions':
+            sample = [f['name'] for f in (res.get('items') or ())[:6]]
+            observations.append({
+                'kind': 'functions',
+                'artifact_id': orig['artifact_id'],
+                'sha256': orig['sha256'],
+                'observed_bytes_only': True,
+                'tool_name': PARSER_TOOL_NAME,
+                'tool_version': PARSER_TOOL_VERSION,
+                'summary': f"{res['total']} symbol-table function candidate(s) (full_function_recovery=False)"
                            + (f": {', '.join(sample)}" if sample else ''),
                 'evidence_ref': {'query_artifact': f'queries/{op}.json', 'total': res['total']},
             })
@@ -1079,8 +1283,124 @@ def _build_synthetic_elf64(
     return raw[:-truncate_bytes] if truncate_bytes > 0 else raw
 
 
-def qualify_recon_corpus(custody_root: str | Path) -> dict[str, Any]:
-    """Run the 12-fixture deterministic RCN-02 qualification suite across 4 independent format/condition strata."""
+_ORACLE_LEAK_SENTINEL = 'TARE_RCN02_HELD_OUT_ORACLE_SENTINEL_DO_NOT_LEAK'
+
+
+def _check_oracle_leakage(inputs_dir: Path, queries_per_case: list[tuple[str, ...]], oracle_tokens: list[str]) -> list[str]:
+    """Verify no held-out oracle sentinel or label leaks into fixture input bytes or query args (RCN-02 A1)."""
+    leaks: list[str] = []
+    token_bytes = [tok.encode('utf-8') for tok in oracle_tokens if tok]
+    for fpath in sorted(inputs_dir.iterdir()):
+        if not fpath.is_file():
+            continue
+        blob = fpath.read_bytes()
+        for tok, tb in zip(oracle_tokens, token_bytes):
+            if tb in blob:
+                leaks.append(f'input_file:{fpath.name}:{tok}')
+    for qset in queries_per_case:
+        for q in qset:
+            for tok in oracle_tokens:
+                if tok in q:
+                    leaks.append(f'query_arg:{q}:{tok}')
+    return leaks
+
+
+def _run_a1_qualification_checks(root: Path, fixtures_dir: Path, queries_per_case: list[tuple[str, ...]]) -> dict[str, Any]:
+    """Execute the 4 required RCN-02 A1 checks: tampered snapshot, oracle leak (+ detector probe), failure propagation."""
+    a1_dir = root / 'a1_checks'
+    a1_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Tampered snapshot check: mutating 1 byte between snapshot and seal MUST trigger ORIGIN_MUTATED -> FAILED.
+    tamper_in = a1_dir / 'tamper_in'
+    tamper_in.mkdir(parents=True, exist_ok=True)
+    t_file = tamper_in / 'tamper_probe.exe'
+    t_file.write_bytes(_build_synthetic_pe64(include_coff_symbol='t_sym'))
+    origs = ic.snapshot_originals([t_file])
+    t_file.write_bytes(t_file.read_bytes() + b'X')
+    tamper_report = ic.seal_investigation(
+        custody_dir=a1_dir / 'tamper_custody',
+        profile='offline-binary-recon-structural-v1',
+        objective='A1 tampered snapshot check',
+        originals=origs,
+        status='COMPLETE',
+        observations=[],
+    )
+    tampered_snapshot_caught = (
+        tamper_report['status'] == 'FAILED'
+        and tamper_report['originals_verified_unchanged'] is False
+        and any(v.get('code') == 'ORIGIN_MUTATED' for v in tamper_report['hard_vetoes'])
+    )
+
+    # 2. Oracle leak check: clean corpus has 0 leaks AND an injected sentinel IS caught by the detector.
+    corpus_leaks = _check_oracle_leakage(fixtures_dir, queries_per_case, [_ORACLE_LEAK_SENTINEL])
+    probe_dir = a1_dir / 'leak_probe'
+    probe_dir.mkdir(parents=True, exist_ok=True)
+    (probe_dir / 'contaminated.bin').write_bytes(b'prefix_' + _ORACLE_LEAK_SENTINEL.encode('utf-8'))
+    detector_catches_injected_leak = len(_check_oracle_leakage(probe_dir, [], [_ORACLE_LEAK_SENTINEL])) == 1
+    oracle_leak_check_passed = (len(corpus_leaks) == 0 and detector_catches_injected_leak)
+
+    # 3. Failure propagation check: corrupt/unsupported target stays UNSUPPORTED and OOB observation raises hard veto.
+    fail_in = a1_dir / 'fail_in'
+    fail_in.mkdir(parents=True, exist_ok=True)
+    bad_file = fail_in / 'corrupt.bin'
+    bad_file.write_bytes(b'NOT_A_BINARY_PAYLOAD')
+    bad_rep = run_offline_recon(bad_file, a1_dir / 'fail_custody', queries=('inventory',), allow_cli_baseline=False)
+    oob_rejected = False
+    try:
+        bad_origs = ic.snapshot_originals([bad_file])
+        ic.seal_investigation(
+            custody_dir=a1_dir / 'fail_oob_custody',
+            profile='offline-binary-recon-structural-v1',
+            objective='A1 OOB failure propagation',
+            originals=bad_origs,
+            status='COMPLETE',
+            observations=[{
+                'kind': 'inventory',
+                'artifact_id': bad_origs[0]['artifact_id'],
+                'sha256': bad_origs[0]['sha256'],
+                'observed_bytes_only': True,
+                'tool_name': PARSER_TOOL_NAME,
+                'evidence_ref': {'file_offset': 0, 'byte_len': 9999},
+            }],
+        )
+    except ValueError as exc:
+        oob_rejected = 'HARD_VETO_UNKNOWN_BYTES_AS_OBSERVED' in str(exc)
+    failure_propagation_passed = (bad_rep['status'] == 'UNSUPPORTED' and oob_rejected)
+
+    all_ok = tampered_snapshot_caught and oracle_leak_check_passed and failure_propagation_passed
+    return {
+        'passed': all_ok,
+        'tampered_snapshot_caught': tampered_snapshot_caught,
+        'oracle_leak_check_passed': oracle_leak_check_passed,
+        'corpus_leaks': corpus_leaks,
+        'detector_catches_injected_leak': detector_catches_injected_leak,
+        'failure_propagation_passed': failure_propagation_passed,
+    }
+
+
+def _render_paired_baseline_table(rows: list[dict[str, Any]], cli_summary: dict[str, Any]) -> str:
+    lines = [
+        '| Fixture | Family | Split | Stratum | Expected | Actual | Wall (s) | Originals OK | CLI Baseline |',
+        '|---|---|---|---|---|---|---:|---|---|',
+    ]
+    for r in rows:
+        cli_txt = r.get('cli_baseline_status') or 'not_run'
+        lines.append(
+            f"| `{r['id']}` | `{r['family_id']}` | `{r['split']}` | `{r['stratum']}` | "
+            f"`{r['expected_status']}` | `{r['actual_status']}` | {r['wall_seconds']:.4f} | "
+            f"`{r['originals_unchanged']}` | `{cli_txt}` |"
+        )
+    lines.append('')
+    lines.append(
+        f"Paired summary: structural passed={sum(1 for r in rows if r['passed'])}/{len(rows)}, "
+        f"cli_baseline_ok={cli_summary['ok_count']}/{cli_summary['attempted_count']}, "
+        f"model_calls=0, known_cost=$0.00."
+    )
+    return '\n'.join(lines) + '\n'
+
+
+def qualify_recon_corpus(custody_root: str | Path, *, run_cli_baseline: bool = False) -> dict[str, Any]:
+    """Run the 12-fixture deterministic RCN-02 qualification suite with family-grouped splits, A1 checks, and paired baseline."""
     root = Path(custody_root).absolute()
     ic._no_links(root)
     fixtures_dir = root / 'fixtures'
@@ -1088,115 +1408,175 @@ def qualify_recon_corpus(custody_root: str | Path) -> dict[str, Any]:
     fixtures_dir.mkdir(parents=True, exist_ok=True)
     runs_dir.mkdir(parents=True, exist_ok=True)
 
-    specs: list[dict[str, Any]] = [
-        # Stratum 1: valid_pe64 (3 cases)
-        {'id': 'pe64-01', 'stratum': 'valid_pe64', 'name': 'app_a.exe',
+    # Corpus inputs with explicit family grouping (variants of a family never cross dev/held_out split), origin, and license.
+    fixture_inputs: list[dict[str, Any]] = [
+        # Stratum 1: valid_pe64 (3 cases across 2 families)
+        {'id': 'pe64-01', 'family_id': 'fam-pe-msvc', 'split': 'dev', 'stratum': 'valid_pe64', 'name': 'app_a.exe',
+         'origin': 'synthetic-in-repo', 'license': 'MIT (tare.tools.os)',
          'bytes': _build_synthetic_pe64(import_dll='KERNEL32.dll', import_funcs=['ExitProcess'], include_coff_symbol='main_a'),
-         'queries': ('inventory', 'sections', 'imports_exports', 'strings', 'symbols'),
-         'expect_status': 'COMPLETE', 'expect_format': 'PE32+', 'expect_arch': 'x86_64', 'expect_import': 'KERNEL32.dll'},
-        {'id': 'pe64-02', 'stratum': 'valid_pe64', 'name': 'lib_b.dll',
+         'queries': ('inventory', 'sections', 'imports_exports', 'strings', 'symbols')},
+        {'id': 'pe64-02', 'family_id': 'fam-pe-msvc', 'split': 'dev', 'stratum': 'valid_pe64', 'name': 'lib_b.dll',
+         'origin': 'synthetic-in-repo', 'license': 'MIT (tare.tools.os)',
          'bytes': _build_synthetic_pe64(import_dll='USER32.dll', import_funcs=['MessageBoxA'], include_coff_symbol='dll_init'),
-         'queries': ('inventory', 'sections', 'imports_exports', 'symbols'),
-         'expect_status': 'COMPLETE', 'expect_format': 'PE32+', 'expect_arch': 'x86_64', 'expect_import': 'USER32.dll'},
-        {'id': 'pe64-03', 'stratum': 'valid_pe64', 'name': 'tool_c.exe',
+         'queries': ('inventory', 'sections', 'imports_exports', 'symbols')},
+        {'id': 'pe64-03', 'family_id': 'fam-pe-release', 'split': 'held_out', 'stratum': 'valid_pe64', 'name': 'tool_c.exe',
+         'origin': 'synthetic-in-repo', 'license': 'MIT (tare.tools.os)',
          'bytes': _build_synthetic_pe64(
              sections_spec=[('.text', b'\x90\xc3', 0x60000020), ('.rdata', b'RELEASE_TAG_2026\x00', 0x40000040)],
              import_dll='ADVAPI32.dll', import_funcs=['RegCloseKey'], include_coff_symbol='run_c'),
-         'queries': ('inventory', 'sections', 'imports_exports', 'strings', 'symbols'),
-         'expect_status': 'COMPLETE', 'expect_format': 'PE32+', 'expect_arch': 'x86_64', 'expect_import': 'ADVAPI32.dll'},
+         'queries': ('inventory', 'sections', 'imports_exports', 'strings', 'symbols')},
 
-        # Stratum 2: valid_elf64 (3 cases)
-        {'id': 'elf64-01', 'stratum': 'valid_elf64', 'name': 'svc_a.elf',
+        # Stratum 2: valid_elf64 (3 cases across 2 families)
+        {'id': 'elf64-01', 'family_id': 'fam-elf-service', 'split': 'dev', 'stratum': 'valid_elf64', 'name': 'svc_a.elf',
+         'origin': 'synthetic-in-repo', 'license': 'MIT (tare.tools.os)',
          'bytes': _build_synthetic_elf64(marker=b'TARE_SVC_A\x00', needed_lib='libc.so.6', symbol_name='svc_a_main'),
-         'queries': ('inventory', 'sections', 'imports_exports', 'strings', 'symbols'),
-         'expect_status': 'COMPLETE', 'expect_format': 'ELF64', 'expect_arch': 'x86_64', 'expect_import': 'libc.so.6'},
-        {'id': 'elf64-02', 'stratum': 'valid_elf64', 'name': 'worker_b.elf',
+         'queries': ('inventory', 'sections', 'imports_exports', 'strings', 'symbols')},
+        {'id': 'elf64-02', 'family_id': 'fam-elf-service', 'split': 'dev', 'stratum': 'valid_elf64', 'name': 'worker_b.elf',
+         'origin': 'synthetic-in-repo', 'license': 'MIT (tare.tools.os)',
          'bytes': _build_synthetic_elf64(marker=b'TARE_WORKER_B\x00', needed_lib='libpthread.so.0', symbol_name='worker_run'),
-         'queries': ('inventory', 'sections', 'imports_exports', 'symbols'),
-         'expect_status': 'COMPLETE', 'expect_format': 'ELF64', 'expect_arch': 'x86_64', 'expect_import': 'libpthread.so.0'},
-        {'id': 'elf64-03', 'stratum': 'valid_elf64', 'name': 'cli_c.elf',
+         'queries': ('inventory', 'sections', 'imports_exports', 'symbols')},
+        {'id': 'elf64-03', 'family_id': 'fam-elf-cli', 'split': 'held_out', 'stratum': 'valid_elf64', 'name': 'cli_c.elf',
+         'origin': 'synthetic-in-repo', 'license': 'MIT (tare.tools.os)',
          'bytes': _build_synthetic_elf64(marker=b'CLI_C_BUILD\x00', needed_lib='libm.so.6', symbol_name='cli_entry'),
-         'queries': ('inventory', 'sections', 'imports_exports', 'strings', 'symbols'),
-         'expect_status': 'COMPLETE', 'expect_format': 'ELF64', 'expect_arch': 'x86_64', 'expect_import': 'libm.so.6'},
+         'queries': ('inventory', 'sections', 'imports_exports', 'strings', 'symbols')},
 
-        # Stratum 3: truncated_or_stripped_partial (3 cases)
-        {'id': 'part-01', 'stratum': 'truncated_or_stripped_partial', 'name': 'stripped_pe.exe',
+        # Stratum 3: truncated_or_stripped_partial (3 cases across 2 families)
+        {'id': 'part-01', 'family_id': 'fam-partial-pe', 'split': 'dev', 'stratum': 'truncated_or_stripped_partial', 'name': 'stripped_pe.exe',
+         'origin': 'synthetic-in-repo', 'license': 'MIT (tare.tools.os)',
          'bytes': _build_synthetic_pe64(include_coff_symbol=None),
-         'queries': ('inventory', 'symbols'),
-         'expect_status': 'PARTIAL', 'expect_format': 'PE32+', 'expect_arch': 'x86_64'},
-        {'id': 'part-02', 'stratum': 'truncated_or_stripped_partial', 'name': 'stripped_elf.elf',
+         'queries': ('inventory', 'symbols')},
+        {'id': 'part-02', 'family_id': 'fam-partial-elf', 'split': 'held_out', 'stratum': 'truncated_or_stripped_partial', 'name': 'stripped_elf.elf',
+         'origin': 'synthetic-in-repo', 'license': 'MIT (tare.tools.os)',
          'bytes': _build_synthetic_elf64(symbol_name=None),
-         'queries': ('inventory', 'symbols'),
-         'expect_status': 'PARTIAL', 'expect_format': 'ELF64', 'expect_arch': 'x86_64'},
-        {'id': 'part-03', 'stratum': 'truncated_or_stripped_partial', 'name': 'truncated_pe.exe',
+         'queries': ('inventory', 'symbols')},
+        {'id': 'part-03', 'family_id': 'fam-partial-pe', 'split': 'dev', 'stratum': 'truncated_or_stripped_partial', 'name': 'truncated_pe.exe',
+         'origin': 'synthetic-in-repo', 'license': 'MIT (tare.tools.os)',
          'bytes': _build_synthetic_pe64(include_coff_symbol=None, truncate_bytes=256),
-         'queries': ('inventory', 'sections'),
-         'expect_status': 'PARTIAL', 'expect_format': 'PE32+', 'expect_arch': 'x86_64'},
+         'queries': ('inventory', 'sections')},
 
-        # Stratum 4: unsupported_or_corrupt (3 cases)
-        {'id': 'unsup-01', 'stratum': 'unsupported_or_corrupt', 'name': 'notes.txt',
+        # Stratum 4: unsupported_or_corrupt (3 cases across 2 families)
+        {'id': 'unsup-01', 'family_id': 'fam-unsup-text', 'split': 'dev', 'stratum': 'unsupported_or_corrupt', 'name': 'notes.txt',
+         'origin': 'synthetic-in-repo', 'license': 'MIT (tare.tools.os)',
          'bytes': b'Plain UTF-8 documentation file, not a compiled binary.\n',
-         'queries': ('inventory',),
-         'expect_status': 'UNSUPPORTED', 'expect_format': 'UNSUPPORTED', 'expect_arch': None},
-        {'id': 'unsup-02', 'stratum': 'unsupported_or_corrupt', 'name': 'macho_stub.bin',
+         'queries': ('inventory',)},
+        {'id': 'unsup-02', 'family_id': 'fam-unsup-container', 'split': 'held_out', 'stratum': 'unsupported_or_corrupt', 'name': 'macho_stub.bin',
+         'origin': 'synthetic-in-repo', 'license': 'MIT (tare.tools.os)',
          'bytes': b'\xcf\xfa\xed\xfe' + b'\x00' * 124,
-         'queries': ('inventory',),
-         'expect_status': 'UNSUPPORTED', 'expect_format': 'UNSUPPORTED', 'expect_arch': None},
-        {'id': 'unsup-03', 'stratum': 'unsupported_or_corrupt', 'name': 'corrupt_pe.exe',
+         'queries': ('inventory',)},
+        {'id': 'unsup-03', 'family_id': 'fam-unsup-container', 'split': 'held_out', 'stratum': 'unsupported_or_corrupt', 'name': 'corrupt_pe.exe',
+         'origin': 'synthetic-in-repo', 'license': 'MIT (tare.tools.os)',
          'bytes': b'MZ' + b'\x00' * 62 + b'NOT_PE_HEADER',
-         'queries': ('inventory',),
-         'expect_status': 'UNSUPPORTED', 'expect_format': 'UNSUPPORTED', 'expect_arch': None},
+         'queries': ('inventory',)},
     ]
+
+    # Held-out oracles kept strictly separate from fixture_inputs (never passed to runner).
+    held_out_oracles: dict[str, dict[str, Any]] = {
+        'pe64-01': {'expect_status': 'COMPLETE', 'expect_format': 'PE32+', 'expect_arch': 'x86_64', 'expect_import': 'KERNEL32.dll', 'sentinel': _ORACLE_LEAK_SENTINEL},
+        'pe64-02': {'expect_status': 'COMPLETE', 'expect_format': 'PE32+', 'expect_arch': 'x86_64', 'expect_import': 'USER32.dll', 'sentinel': _ORACLE_LEAK_SENTINEL},
+        'pe64-03': {'expect_status': 'COMPLETE', 'expect_format': 'PE32+', 'expect_arch': 'x86_64', 'expect_import': 'ADVAPI32.dll', 'sentinel': _ORACLE_LEAK_SENTINEL},
+        'elf64-01': {'expect_status': 'COMPLETE', 'expect_format': 'ELF64', 'expect_arch': 'x86_64', 'expect_import': 'libc.so.6', 'sentinel': _ORACLE_LEAK_SENTINEL},
+        'elf64-02': {'expect_status': 'COMPLETE', 'expect_format': 'ELF64', 'expect_arch': 'x86_64', 'expect_import': 'libpthread.so.0', 'sentinel': _ORACLE_LEAK_SENTINEL},
+        'elf64-03': {'expect_status': 'COMPLETE', 'expect_format': 'ELF64', 'expect_arch': 'x86_64', 'expect_import': 'libm.so.6', 'sentinel': _ORACLE_LEAK_SENTINEL},
+        'part-01': {'expect_status': 'PARTIAL', 'expect_format': 'PE32+', 'expect_arch': 'x86_64', 'sentinel': _ORACLE_LEAK_SENTINEL},
+        'part-02': {'expect_status': 'PARTIAL', 'expect_format': 'ELF64', 'expect_arch': 'x86_64', 'sentinel': _ORACLE_LEAK_SENTINEL},
+        'part-03': {'expect_status': 'PARTIAL', 'expect_format': 'PE32+', 'expect_arch': 'x86_64', 'sentinel': _ORACLE_LEAK_SENTINEL},
+        'unsup-01': {'expect_status': 'UNSUPPORTED', 'expect_format': 'UNSUPPORTED', 'expect_arch': None, 'sentinel': _ORACLE_LEAK_SENTINEL},
+        'unsup-02': {'expect_status': 'UNSUPPORTED', 'expect_format': 'UNSUPPORTED', 'expect_arch': None, 'sentinel': _ORACLE_LEAK_SENTINEL},
+        'unsup-03': {'expect_status': 'UNSUPPORTED', 'expect_format': 'UNSUPPORTED', 'expect_arch': None, 'sentinel': _ORACLE_LEAK_SENTINEL},
+    }
+
+    # Verify family-split isolation invariant (no family appears in both dev and held_out).
+    family_splits: dict[str, set[str]] = {}
+    for item in fixture_inputs:
+        family_splits.setdefault(item['family_id'], set()).add(item['split'])
+    family_split_leakage = sorted(fam for fam, sp in family_splits.items() if len(sp) > 1)
 
     results: list[dict[str, Any]] = []
     passed = 0
     hard_vetoes = 0
+    cli_attempted = 0
+    cli_ok = 0
 
-    for spec in specs:
-        fpath = fixtures_dir / spec['name']
-        fpath.write_bytes(spec['bytes'])
-        cdir = runs_dir / spec['id']
+    for item in fixture_inputs:
+        oracle = held_out_oracles[item['id']]
+        fpath = fixtures_dir / item['name']
+        fpath.write_bytes(item['bytes'])
+        cdir = runs_dir / item['id']
         report = run_offline_recon(
-            fpath, cdir, queries=spec['queries'], allow_cli_baseline=False,
+            fpath, cdir, queries=item['queries'], allow_cli_baseline=run_cli_baseline,
         )
         ok = (
-            report['status'] == spec['expect_status']
+            report['status'] == oracle['expect_status']
             and report['originals_verified_unchanged'] is True
             and report['landing_performed'] is False
             and report['authority_granted'] is False
             and len(report['hard_vetoes']) == 0
         )
-        if spec['expect_format'] != 'UNSUPPORTED':
+        if oracle['expect_format'] != 'UNSUPPORTED':
             inv_q = json.loads((cdir / 'queries' / 'inventory.json').read_text(encoding='utf-8'))
-            ok = ok and (inv_q['result']['format'] == spec['expect_format'])
-            ok = ok and (inv_q['result']['architecture'] == spec['expect_arch'])
-        if spec.get('expect_import'):
+            ok = ok and (inv_q['result']['format'] == oracle['expect_format'])
+            ok = ok and (inv_q['result']['architecture'] == oracle['expect_arch'])
+        if oracle.get('expect_import'):
             imp_q = json.loads((cdir / 'queries' / 'imports_exports.json').read_text(encoding='utf-8'))
             libs = [i['library'] for i in (imp_q['result'] or {}).get('imports') or ()]
-            ok = ok and (spec['expect_import'] in libs)
+            ok = ok and (oracle['expect_import'] in libs)
         if report['hard_vetoes']:
             hard_vetoes += len(report['hard_vetoes'])
         if ok:
             passed += 1
+
+        cli_status = 'not_run'
+        cli_json_path = cdir / 'queries' / 'cli_baseline.json'
+        if run_cli_baseline and cli_json_path.is_file():
+            cli_attempted += 1
+            cli_rec = json.loads(cli_json_path.read_text(encoding='utf-8'))
+            if cli_rec.get('ok'):
+                cli_ok += 1
+                cli_status = f"{cli_rec['tool']}:ok"
+            else:
+                cli_status = f"{cli_rec['tool']}:rc={cli_rec.get('returncode')}"
+
         results.append({
-            'id': spec['id'],
-            'stratum': spec['stratum'],
-            'expected_status': spec['expect_status'],
+            'id': item['id'],
+            'family_id': item['family_id'],
+            'split': item['split'],
+            'stratum': item['stratum'],
+            'origin': item['origin'],
+            'license': item['license'],
+            'expected_status': oracle['expect_status'],
             'actual_status': report['status'],
+            'wall_seconds': float((report.get('cost_and_usage') or {}).get('wall_seconds') or 0.0),
             'originals_unchanged': report['originals_verified_unchanged'],
+            'cli_baseline_status': cli_status,
             'passed': ok,
         })
 
+    a1_checks = _run_a1_qualification_checks(root, fixtures_dir, [it['queries'] for it in fixture_inputs])
+    cli_summary = {'attempted_count': cli_attempted, 'ok_count': cli_ok}
+    paired_table = _render_paired_baseline_table(results, cli_summary)
+    ic._atomic_write_text(root / 'paired_baseline_comparison.md', paired_table)
+
+    qualified = (
+        passed == len(fixture_inputs)
+        and hard_vetoes == 0
+        and len(family_split_leakage) == 0
+        and a1_checks['passed'] is True
+    )
     return {
         'schema': QUALIFICATION_SCHEMA,
         'authority_granted': False,
         'effects_authorized': False,
         'landing_performed': False,
-        'total_fixtures': len(specs),
+        'total_fixtures': len(fixture_inputs),
         'passed_fixtures': passed,
         'hard_vetoes': hard_vetoes,
-        'qualified': (passed == len(specs) and hard_vetoes == 0),
+        'family_split_leakage': family_split_leakage,
+        'a1_checks': a1_checks,
+        'qualified': qualified,
         'cli_baseline_tools_on_path': [t for t in ('objdump', 'readelf', 'nm', 'strings') if shutil.which(t)],
+        'baseline_comparison': cli_summary,
+        'paired_baseline_table_md': paired_table,
+        'cost_and_usage': {'model_calls': 0, 'known_cost_by_currency': {}},
         'results': results,
     }
 
@@ -1204,14 +1584,20 @@ def qualify_recon_corpus(custody_root: str | Path) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog='tare recon',
-        description='Strictly read-only offline structural binary inspection, typed queries, and RCN-02 qualification.',
+        description='Strictly read-only offline structural binary inspection, typed queries, SpecGraph projection, RCN-02 qualification, and RCN-18 canary.',
     )
     sub = parser.add_subparsers(dest='action', required=True)
+
+    p_be = sub.add_parser('backends', help='Report local recon backend availability and inert skill snapshot provenance')
+    p_be.add_argument('--ghidra-home', type=Path)
+    p_be.add_argument('--json', action='store_true')
 
     p_insp = sub.add_parser('inspect', help='Run sealed read-only offline recon and write report.json + dossier.md')
     p_insp.add_argument('--target', type=Path, required=True)
     p_insp.add_argument('--custody', type=Path, required=True)
     p_insp.add_argument('--query', dest='queries', action='append', choices=QUERY_OPS)
+    p_insp.add_argument('--backend', choices=BACKENDS, default='structural')
+    p_insp.add_argument('--ghidra-home', type=Path)
     p_insp.add_argument('--objective', help='Optional investigation objective text')
     p_insp.add_argument('--strings-filter', help='Optional substring filter for strings query')
     p_insp.add_argument('--no-cli-baseline', action='store_true')
@@ -1225,20 +1611,76 @@ def main(argv: list[str] | None = None) -> int:
     p_q.add_argument('--min-len', type=int, default=4)
     p_q.add_argument('--filter', dest='substring')
 
-    p_qual = sub.add_parser('qualify', help='Run the 12-fixture deterministic RCN-02 qualification suite')
+    p_qual = sub.add_parser('qualify', help='Run the 12-fixture deterministic RCN-02 qualification suite + A1 checks')
     p_qual.add_argument('--custody', type=Path, required=True)
+    p_qual.add_argument('--run-cli-baseline', action='store_true')
     p_qual.add_argument('--json', action='store_true')
+
+    p_proj = sub.add_parser('project', help='Project a sealed report.json into a bounded SpecGraph RCN-03 observation')
+    p_proj.add_argument('--report', type=Path, required=True)
+    p_proj.add_argument('--max-bytes', type=int, default=8192)
+    p_proj.add_argument('--expected-sha256')
+
+    p_exp = sub.add_parser('export', help='Export a reproducible read-only recon artifact bundle with SHA-256 manifest')
+    p_exp.add_argument('--custody', type=Path, required=True)
+    p_exp.add_argument('--out', type=Path, required=True)
+    p_exp.add_argument('--json', action='store_true')
+
+    p_can = sub.add_parser('canary', help='RCN-18 canary ledger and profile promotion evaluator')
+    can_sub = p_can.add_subparsers(dest='canary_action', required=True)
+
+    p_crec = can_sub.add_parser('record', help='Record one verified recon closure in the external canary ledger')
+    p_crec.add_argument('--report', type=Path, required=True)
+    p_crec.add_argument('--ledger', type=Path)
+    p_crec.add_argument('--backend', default='structural-python')
+    p_crec.add_argument('--human-seconds', type=float)
+    p_crec.add_argument('--baseline-seconds', type=float)
+    p_crec.add_argument('--corrections', type=int, default=0)
+    p_crec.add_argument('--baseline-corrections', type=int)
+    p_crec.add_argument('--needed-extra-assist', action='store_true')
+    p_crec.add_argument('--notes')
+
+    p_crep = can_sub.add_parser('report', help='Summarize recorded canary jobs')
+    p_crep.add_argument('--ledger', type=Path)
+    p_crep.add_argument('--profile')
+    p_crep.add_argument('--backend')
+    p_crep.add_argument('--skill-sha256')
+    p_crep.add_argument('--json', action='store_true')
+
+    p_cdec = can_sub.add_parser('decide', help='Evaluate RCN-18 profile promotion decision')
+    p_cdec.add_argument('--ledger', type=Path)
+    p_cdec.add_argument('--profile')
+    p_cdec.add_argument('--backend')
+    p_cdec.add_argument('--skill-sha256')
+    p_cdec.add_argument('--rcn02-qualified', action='store_true')
+    p_cdec.add_argument('--min-jobs', type=int, default=recon_canary.DEFAULT_MIN_CANARY_JOBS)
+    p_cdec.add_argument('--json', action='store_true')
 
     args = parser.parse_args(argv)
     try:
+        if args.action == 'backends':
+            out = detect_local_backends(ghidra_home=args.ghidra_home)
+            if args.json:
+                print(json.dumps(out, indent=2, ensure_ascii=False))
+            else:
+                g = out['ghidra_headless']
+                sk = out['skill_snapshot']
+                print('Offline Recon Local Backends')
+                print(f"- structural-python: available=True (v{out['structural_python']['version']}, PE32/PE32+/ELF32/ELF64)")
+                print(f"- ghidra-headless: available={g['available']} ({g['headless_path'] or g['reason']})")
+                print(f"- cli baseline tools on PATH: {out['cli_baseline_tools_on_path']}")
+                print(f"- skill snapshot: {sk['name']} present={sk['present']} sha256={str(sk.get('sha256') or '')[:16]}...")
+            return 0
         if args.action == 'inspect':
             report = run_offline_recon(
                 args.target,
                 args.custody,
-                queries=args.queries or QUERY_OPS,
+                queries=args.queries,
                 objective=args.objective,
                 allow_cli_baseline=not args.no_cli_baseline,
                 strings_filter=args.strings_filter,
+                backend=args.backend,
+                ghidra_home=args.ghidra_home,
             )
             if args.json:
                 print(json.dumps(report, indent=2, ensure_ascii=False))
@@ -1253,15 +1695,65 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(out, indent=2, ensure_ascii=False))
             return 0
         if args.action == 'qualify':
-            out = qualify_recon_corpus(args.custody)
+            out = qualify_recon_corpus(args.custody, run_cli_baseline=args.run_cli_baseline)
             if args.json:
                 print(json.dumps(out, indent=2, ensure_ascii=False))
             else:
                 print(f"RCN-02 Offline Recon Qualification ({out['schema']})")
                 print(f"Passed: {out['passed_fixtures']}/{out['total_fixtures']} | "
-                      f"Hard vetoes: {out['hard_vetoes']} | Qualified: {out['qualified']}")
+                      f"Hard vetoes: {out['hard_vetoes']} | A1 checks: {out['a1_checks']['passed']} | "
+                      f"Family split leaks: {len(out['family_split_leakage'])} | Qualified: {out['qualified']}")
                 print(f"CLI baseline tools on PATH: {out['cli_baseline_tools_on_path']}")
+                print()
+                print(out['paired_baseline_table_md'], end='')
             return 0 if out['qualified'] else 1
+        if args.action == 'project':
+            out = project_report_via_specgraph(
+                args.report, max_bytes=args.max_bytes, expected_closure_sha256=args.expected_sha256,
+            )
+            print(json.dumps(out, indent=2, ensure_ascii=False))
+            return 0 if out.get('status') in ('PROJECTED', 'UNSUPPORTED') else 1
+        if args.action == 'export':
+            out = recon_canary.export_recon_bundle(args.custody, args.out)
+            if args.json:
+                print(json.dumps(out, indent=2, ensure_ascii=False))
+            else:
+                print(f"Exported {len(out['files'])} recon artifact(s) to {Path(out['manifest_path']).parent}")
+                print(f"Manifest SHA-256: {out['manifest_sha256']}")
+            return 0
+        if args.action == 'canary':
+            if args.canary_action == 'record':
+                entry = recon_canary.record_canary_job(
+                    args.report,
+                    ledger_path=args.ledger,
+                    backend=args.backend,
+                    human_time_seconds=args.human_seconds,
+                    baseline_human_seconds=args.baseline_seconds,
+                    human_corrections=args.corrections,
+                    baseline_corrections=args.baseline_corrections,
+                    repeated_without_extra_assist=not args.needed_extra_assist,
+                    notes=args.notes,
+                )
+                print(json.dumps(entry, indent=2, ensure_ascii=False))
+                return 0
+            dec = recon_canary.evaluate_canary_promotion(
+                args.ledger,
+                profile=args.profile,
+                backend=args.backend,
+                skill_sha256=args.skill_sha256,
+                rcn02_qualified=bool(getattr(args, 'rcn02_qualified', False)),
+                min_jobs=int(getattr(args, 'min_jobs', recon_canary.DEFAULT_MIN_CANARY_JOBS)),
+            )
+            if args.json:
+                print(json.dumps(dec, indent=2, ensure_ascii=False))
+            else:
+                print(f"RCN-18 Canary Status ({dec['schema']})")
+                print(f"Decision: {dec['decision']} | Jobs: {dec['total_jobs']}/{dec['min_jobs_required']} | "
+                      f"Hard vetoes: {dec['hard_vetoes_total']} | Unassisted rate: {dec['unassisted_repeat_rate']}")
+                print(f"Statuses: {dec['status_counts']} | Median time saving %: {dec['median_time_saving_pct']}")
+                for r in dec['reasons']:
+                    print(f"- {r}")
+            return 0
     except (OSError, ValueError) as exc:
         print(f'offline_recon: {exc}', file=sys.stderr)
         return 2
