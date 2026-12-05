@@ -2181,8 +2181,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns console model choices and local profiles; the Kernel still owns CLI preflight and inference.",
-      "size_bytes": 29640,
-      "sha256": "d5b33b3713f6db9e0e58957ead34d8ec91d86a6b8e1b352df5b2c4af0754d896"
+      "size_bytes": 29891,
+      "sha256": "dde3fcb6a321fd1e132b36f3f06097cd7f06934f92f38c5edd7b3608b52bfaf8"
     },
     {
       "name": "cli_qualification.py",
@@ -2221,8 +2221,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 92558,
-      "sha256": "50be3b82d3f7592df4547e4acc20142fc962f98e69690f4b7cf486bd39e0f2f1"
+      "size_bytes": 93799,
+      "sha256": "24568da7136bc49d6398d4bf02269098b5e17f2f2e969365609a3fc14f603f1b"
     },
     {
       "name": "confined_actions.py",
@@ -3341,8 +3341,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 12355,
-      "sha256": "77d62ad0eb6cc964913b5099e86c4f85c70d7466b8ca56c2f313b220c18daa0b"
+      "size_bytes": 12629,
+      "sha256": "71ce04b100a29c26a780c1116c662b3d71a772eb9dbbfd5698b173853181408f"
     },
     {
       "name": "native_display.py",
@@ -3371,8 +3371,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 24493,
-      "sha256": "3171cf5d0a3c0aebe85c7dcb39cd811ffaccf8718e8b81a8bcbc53d96eff7350"
+      "size_bytes": 24726,
+      "sha256": "e88cd20049c671b06886d46aaa00a61823a026720684743bd1559bde01afe8b0"
     },
     {
       "name": "native_installation.py",
@@ -3787,8 +3787,8 @@
     {
       "name": "project_permissions.py",
       "path": "tare.tools.os/relay/project_permissions.py",
-      "size_bytes": 31845,
-      "sha256": "2fd1f925734a82c0522ad7cef9a09b60eebe4c32e316b716561ba812ffe28e91",
+      "size_bytes": 33843,
+      "sha256": "bf00e1b120d7848acbcaa335c4d1023573fb3eded928a96e33471637ab505a54",
       "summary": "Validate scoped project defaults and observe saved session permissions.",
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
@@ -4431,8 +4431,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns the product turn coordination shared by its frontends; the agent loop stays in the runtime.",
-      "size_bytes": 142934,
-      "sha256": "65f5b4eb6ab0f210880805aaaa6e18ba10aad9e40e77d632510ac5bbd49ed816"
+      "size_bytes": 143135,
+      "sha256": "cfb345e75ccc96b5776743d22165d2acec5bd009cb8c73dce10cb08b9760f7c8"
     },
     {
       "name": "user_refutation.py",

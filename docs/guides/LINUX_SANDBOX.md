@@ -94,3 +94,9 @@ bwrap --unshare-user --unshare-net --ro-bind / / true && echo "bubblewrap works"
 Then restart tare: it asks once per process. `/permissions` then says **Checks: in the Linux sandbox**. From a
 source checkout, `python scripts/ops/sandbox_probe.py` runs every sandbox case and exits 0 when they pass
 ([CI feedback](CI_FEEDBACK.md)).
+
+The same bubblewrap support also confines official vendor inference CLIs (`cli://claude`, `cli://codex`,
+`cli://agy`) with strict mount allowlists, mode-000 credential and cross-vendor masks, namespaces, seccomp BPF,
+and `prlimit` while keeping host egress (`host-egress`) so the CLI can reach its HTTPS API. Control the mode
+with `TARE_VENDOR_CLI_SANDBOX=auto|required|off` (`/permissions` and `tare doctor --native` report the active
+state).

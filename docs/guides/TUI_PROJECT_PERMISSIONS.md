@@ -265,6 +265,42 @@ what is missing ([the Linux sandbox](LINUX_SANDBOX.md)). In a
 **Read only** project tare asks before running a check there. A local model is not
 used as implementer on such a system: it runs only where its checks are isolated.
 
+## Vendor inference CLIs
+
+Official vendor inference CLIs (`cli://claude`, `cli://codex`, `cli://agy`) run
+with two transport defenses on top of each CLI's own toolless/read-only switches
+and boundary hooks:
+
+- **Strict environment scrubbing**: every vendor CLI call (including version,
+  capability, guidance, vision, and quota probes) receives only an explicit
+  safe baseline environment, stripping ambient cloud, VCS, package-registry,
+  database, provider-override, and cross-vendor variables on every platform.
+- **OS transport sandbox (`TARE_VENDOR_CLI_SANDBOX=auto|required|off`)**:
+  - On **Windows (`windows-mxc`, `public-egress`)**, the CLI can read OS/runtime
+    roots and write only to its ephemeral request directory and its own vendor
+    state folder; user credential folders (`.ssh`, `.aws`, `.gnupg`, `.kube`,
+    `.docker`, `.npmrc`, `.pypirc`, `.netrc`, `_netrc`, `.git-credentials`) and
+    the other vendors' state folders are explicitly denied, and kernel WFP rules
+    block loopback, RFC 1918 LAN, link-local/IMDS, and Tailscale/CGNAT
+    (`100.64.0.0/10`) egress while allowing public vendor HTTPS endpoints.
+    Non-interactive Windows sessions where Win32 DLL initialization inside MXC
+    fails (`0xC0000142`) are detected automatically.
+  - On **Linux (`linux-bwrap`, `host-egress`)**, bubblewrap isolates the CLI in
+    user/PID/IPC namespaces with `--cap-drop ALL`, `--disable-userns`,
+    `--remount-ro /`, seccomp BPF (`AF_VSOCK`/`io_uring`/foreign-arch blocked),
+    `prlimit`, strict mount allowlists, and mode-000 credential/cross-vendor
+    masks while retaining host network egress for HTTPS API inference.
+
+In `auto` mode (default), tare uses the OS sandbox whenever the real host probe
+succeeds and records honest status in `/permissions`, `tare doctor --native`,
+and each call's `cli_confinement` receipt. Set `TARE_VENDOR_CLI_SANDBOX=required`
+to fail closed (`CLI_SANDBOX_UNAVAILABLE`) if the OS sandbox is unavailable, or
+`off` to disable the OS wrapper (environment scrubbing still applies). OS
+process confinement wraps `VendorCliClient` inference calls; auxiliary CLI
+helpers (model discovery, login/quota checks, and vision `see()`) use strict
+environment scrubbing, and vision CLI helpers refuse unsandboxed execution when
+`TARE_VENDOR_CLI_SANDBOX=required`.
+
 ## Project instructions
 
 The panel shows the absolute project and root `AGENTS.md` path, SHA-256 (or
