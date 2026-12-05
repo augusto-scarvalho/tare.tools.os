@@ -61,6 +61,8 @@ documents are the reference.
   bounded single-step next-observation / continue-vs-stop selector with causal custody mining, MEM-08 hard-case protection, and A vs B vs C evaluation.
 - [Selective context compaction (DEC-08) & complementary evidence-set selection (MEM-03 / DEC-06)](guides/DEC08_MEM03_COMPACTION_EVIDENCE.md):
   7-invariant compaction recovery contract, opt-in `TARE_SELECTIVE_COMPACTION` pre-reduction and checkpoint, and deterministic complementary evidence-set packing with recoverable shortlist expansion.
+- [Offline binary recon: Wave W0 owner reconciliation & investigative closure (`RCN-00`)](guides/RECON_W0_OWNER_RECONCILIATION.md):
+  `CURRENT × PROPOSED` live repository pins, non-landing `investigative-closure/1` contract (`relay/investigative_closure.py`), read-only PE/ELF typed queries (`tare recon`), and 12-fixture qualification.
 - [See who performed the work](guides/EXECUTION_TEAM.md): the **Team** view (`/team`) of a conversation's saved
   executions.
 - [Why a route cannot start](guides/SCHEDULING_DIAGNOSTICS.md): rejected routes under **tare auto**, with code,

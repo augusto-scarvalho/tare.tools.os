@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 474,
+  "total_modules": 476,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -3105,6 +3105,16 @@
       "sha256": "a052b9df4a39882522382cb3293da75dba507a89244617349cb836587936aa6b"
     },
     {
+      "name": "investigative_closure.py",
+      "path": "tare.tools.os/relay/investigative_closure.py",
+      "summary": "RCN-00 canonical OS non-landing investigative closure contract (report + artifact_refs) enforcing originals SHA-256 immutability, custody confinement, epistemic fact/hypothesis separation, and fail-closed hard vetoes.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns workflow closure contracts and provenance-backed reporting for read-only investigations without artificial code landing.",
+      "size_bytes": 20846,
+      "sha256": "2d2ba1240fd6e7f0714b2bb1d54d2ac6a81ee6e6e89c1cf89f0526d147a6f672"
+    },
+    {
       "name": "landing_evidence.py",
       "path": "tare.tools.os/relay/landing_evidence.py",
       "size_bytes": 7846,
@@ -3603,6 +3613,16 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "Single-step bounded observation/retrieval stop-vs-continue policy with explicit abstention, MEM-08 hard-case protection, branch-before-action receipts, and instant rollback."
+    },
+    {
+      "name": "offline_recon.py",
+      "path": "tare.tools.os/relay/offline_recon.py",
+      "summary": "RCN-02/RCN-03 strictly read-only offline structural PE/ELF binary inspection, 5 bounded typed JSON queries, optional binutils CLI baseline, and 12-fixture deterministic qualification suite.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "Provides defensive structural binary inspection and bounded typed queries over immutable artifacts inside tare.tools.os.",
+      "size_bytes": 57755,
+      "sha256": "045eb7c7ac56ecc95e2e7db650c51e4167d16eb2c7ab43a0b5bc22a0599cfef3"
     },
     {
       "name": "opencode.py",

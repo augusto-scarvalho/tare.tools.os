@@ -241,7 +241,7 @@ def main(argv=None):
               "profiles": "relay.native_profiles", "mcp": "relay.native_mcp", "serve": "relay.native_serve", "ci": "relay.ci_watch", "ship": "relay.ship_state", "gpu": "relay.gpu", "quota": "relay.provider_quota", "fleet": "relay.fleet", "storage": "relay.storage", "skills": "relay.skill_bundles",
               "agent": "relay.agent", "audit": "relay.audit_cases", "audit-evidence": "relay.native_audit_access", "hook": "compute_plane.hook_cli",
               "backlog": "graph_backlog.cli", "specgraph": "specgraph.cli",
-              "test-selection": "relay.test_selection_pilot", "workflow": "relay.workflow_compiler", "memory": "relay.advisory_memory_cli", "graph-patch": "relay.graph_patch", "residual-routing": "relay.residual_routing", "harbor-eval": "relay.harbor_eval", "next-obs": "relay.next_observation_planner", "compaction": "relay.selective_compaction", "evidence-set": "relay.evidence_set"}
+              "test-selection": "relay.test_selection_pilot", "workflow": "relay.workflow_compiler", "memory": "relay.advisory_memory_cli", "graph-patch": "relay.graph_patch", "residual-routing": "relay.residual_routing", "harbor-eval": "relay.harbor_eval", "next-obs": "relay.next_observation_planner", "compaction": "relay.selective_compaction", "evidence-set": "relay.evidence_set", "recon": "relay.offline_recon"}
     if argv and argv[0] in owners:
         try:
             return importlib.import_module(owners[argv[0]]).main(argv[1:])
