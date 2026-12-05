@@ -21,6 +21,8 @@ Architecture boundaries:
 
 from __future__ import annotations
 
+import base64
+import binascii
 from copy import deepcopy
 import datetime
 import hashlib
@@ -57,6 +59,8 @@ JSON_PATH_RE = re.compile(r'^[A-Za-z0-9_.-]{1,128}$')
 NUMERIC_ARG_RE = re.compile(r'^-?(?:\d+\.?\d*|\.\d+)$')
 _WIN_DRIVE_RE = re.compile(r'^[A-Za-z]:')
 
+ALLOWED_MODES = frozenset({'edit_target', 'read_only_investigation'})
+DEFAULT_MODE = 'edit_target'
 ALLOWED_RUNTIMES = frozenset({'node', 'python', 'python_module', 'executable'})
 ALLOWED_PAYLOAD_FORMATS = frozenset({'json_file', 'cli_flags'})
 ALLOWED_PAYLOAD_TYPES = frozenset({'list', 'object'})
@@ -149,6 +153,62 @@ _NODE_CATALOG: tuple[dict, ...] = (
         'depends_on': ('verify',),
     },
 )
+
+# Fixed 4-stage read-only investigation topology mapped onto workflow_ir/workflow_reducer.
+_READ_ONLY_NODE_CATALOG: tuple[dict, ...] = (
+    {
+        'id': 'observe',
+        'phase': 'PREPARE',
+        'title': 'Observe target read-only and pin immutable SHA-256',
+        'owner': 'host',
+        'kind': 'deterministic_cli',
+        'mutating': False,
+        'requires': ('skill_cli', 'workspace_read'),
+        'effects': ('cli_read_only',),
+        'depends_on': (),
+    },
+    {
+        'id': 'plan',
+        'phase': 'PLAN',
+        'title': 'Plan bounded read-only query/recipe, finish, or escalate',
+        'owner': 'model',
+        'kind': 'creative_model',
+        'mutating': False,
+        'requires': ('model_reasoning',),
+        'effects': ('model_inference',),
+        'depends_on': ('observe',),
+    },
+    {
+        'id': 'execute',
+        'phase': 'EXECUTE',
+        'title': 'Run bounded read-only CLI query/recipe and verify target unchanged',
+        'owner': 'host',
+        'kind': 'deterministic_cli',
+        'mutating': False,
+        'requires': ('skill_cli', 'workspace_read'),
+        'effects': ('cli_read_only',),
+        'depends_on': ('plan',),
+    },
+    {
+        'id': 'review',
+        'phase': 'AUDIT',
+        'title': 'Review grounded findings and decide accept, refine, or escalate',
+        'owner': 'model',
+        'kind': 'creative_model',
+        'mutating': False,
+        'requires': ('model_reasoning',),
+        'effects': ('model_inference',),
+        'depends_on': ('execute',),
+    },
+)
+
+
+def _node_catalog_for_mode(mode: str) -> tuple[dict, ...]:
+    if mode == 'read_only_investigation':
+        return _READ_ONLY_NODE_CATALOG
+    if mode == 'edit_target':
+        return _NODE_CATALOG
+    raise ValueError(f'PROCEDURE_MODE_INVALID: {mode!r}')
 
 
 def _now_iso() -> str:
@@ -374,6 +434,10 @@ def validate_procedure_spec(raw: dict) -> dict:
         raise ValueError(f'PROCEDURE_SPEC_INVALID: spec exceeds {MAX_SPEC_BYTES} bytes')
     if raw.get('schema') != SPEC_SCHEMA:
         raise ValueError(f'PROCEDURE_SPEC_INVALID: schema must be {SPEC_SCHEMA!r}')
+    mode = raw.get('mode', DEFAULT_MODE)
+    if not isinstance(mode, str) or mode not in ALLOWED_MODES:
+        raise ValueError(f'PROCEDURE_SPEC_INVALID: mode must be one of {sorted(ALLOWED_MODES)}')
+    is_read_only = mode == 'read_only_investigation'
     pid = raw.get('procedure_id')
     if not isinstance(pid, str) or not PROCEDURE_ID_RE.fullmatch(pid):
         raise ValueError('PROCEDURE_SPEC_INVALID: procedure_id must match <name>/v<N>')
@@ -516,8 +580,12 @@ def validate_procedure_spec(raw: dict) -> dict:
     obs = steps.get('observe')
     if not isinstance(obs, dict):
         raise ValueError('PROCEDURE_SPEC_INVALID: steps.observe required')
+    obs_out_fn = obs.get('out_filename')
+    if obs_out_fn is not None:
+        obs_out_fn = _validate_filename_template(obs_out_fn, label='steps.observe.out_filename')
+    obs_allowed_ph = frozenset({'target_file', 'work_dir', *({'out_file'} if obs_out_fn else ())})
     obs_argv = _validate_argv_template(
-        obs.get('argv'), declared_params=declared_params, allowed_placeholders=frozenset({'target_file', 'work_dir'}),
+        obs.get('argv'), declared_params=declared_params, allowed_placeholders=obs_allowed_ph,
         label='steps.observe.argv',
     )
     opt_args = []
@@ -528,7 +596,7 @@ def validate_procedure_spec(raw: dict) -> dict:
             'when_param': entry['when_param'],
             'argv': _validate_argv_template(
                 entry.get('argv'), declared_params=declared_params,
-                allowed_placeholders=frozenset({'target_file', 'work_dir'}),
+                allowed_placeholders=obs_allowed_ph,
                 label=f'steps.observe.optional_args[{idx}].argv',
             ),
         })
@@ -580,6 +648,7 @@ def validate_procedure_spec(raw: dict) -> dict:
         'argv': obs_argv,
         'optional_args': opt_args,
         'capture_artifact': cap_art,
+        **({'out_filename': obs_out_fn} if obs_out_fn else {}),
         **({'extract_json': obs_extract} if obs_extract else {}),
         **({'followup_commands': norm_followups} if norm_followups else {}),
     }
@@ -625,107 +694,147 @@ def validate_procedure_spec(raw: dict) -> dict:
         **({'allowed_flags': allowed_flags} if allowed_flags is not None else {}),
     }
 
-    # dry_run
-    dry = steps.get('dry_run')
-    if not isinstance(dry, dict):
-        raise ValueError('PROCEDURE_SPEC_INVALID: steps.dry_run required')
-    verify_diff = bool(dry.get('verify_single_file_diff', bool(norm_target['single_file_diff_header'])))
-    if verify_diff and not norm_target['single_file_diff_header']:
-        raise ValueError('PROCEDURE_SPEC_INVALID: verify_single_file_diff requires target.single_file_diff_header')
-    dry_argv = _validate_argv_template(
-        dry.get('argv'), declared_params=declared_params,
-        allowed_placeholders=frozenset({'target_file', 'payload_file', 'work_dir'}),
-        declared_observed=obs_vars,
-        allow_payload_flags=(payload_format == 'cli_flags'),
-        label='steps.dry_run.argv',
-    )
-    if payload_format == 'cli_flags' and '{payload_flags}' not in dry_argv:
-        raise ValueError('PROCEDURE_SPEC_INVALID: steps.dry_run.argv must include "{payload_flags}" for cli_flags payload_format')
-    norm_dry = {
-        'argv': dry_argv,
-        'allow_flag': _validate_flag_token(dry.get('allow_flag'), label='steps.dry_run.allow_flag'),
-        'require_unchanged_target': bool(dry.get('require_unchanged_target', True)),
-        'verify_single_file_diff': verify_diff,
-    }
-
-    # apply
-    app = steps.get('apply')
-    if not isinstance(app, dict):
-        raise ValueError('PROCEDURE_SPEC_INVALID: steps.apply required')
-    app_argv = _validate_argv_template(
-        app.get('argv'), declared_params=declared_params,
-        allowed_placeholders=frozenset({'target_file', 'payload_file', 'work_dir'}),
-        declared_observed=obs_vars,
-        allow_payload_flags=(payload_format == 'cli_flags'),
-        label='steps.apply.argv',
-    )
-    if payload_format == 'cli_flags' and '{payload_flags}' not in app_argv:
-        raise ValueError('PROCEDURE_SPEC_INVALID: steps.apply.argv must include "{payload_flags}" for cli_flags payload_format')
-    app_extract = _validate_extract_json(app.get('extract_json'), label='steps.apply.extract_json')
-    norm_apply = {
-        'argv': app_argv,
-        'allow_flag': _validate_flag_token(app.get('allow_flag'), label='steps.apply.allow_flag'),
-        **({'extract_json': app_extract} if app_extract else {}),
-    }
-
-    verify_vars = obs_vars | frozenset(app_extract)
-
-    # verify
-    ver = steps.get('verify')
-    if not isinstance(ver, dict):
-        raise ValueError('PROCEDURE_SPEC_INVALID: steps.verify required')
-    ver_render = None
-    if ver.get('render') is not None:
-        vr = ver['render']
-        if not isinstance(vr, dict):
-            raise ValueError('PROCEDURE_SPEC_INVALID: steps.verify.render must be an object')
-        ver_render = {
-            'filename': _validate_filename_template(
-                vr.get('filename', 'rev_{rev}_after.png'), allow_rev=True, label='verify.render.filename',
-            ),
-            'argv': _validate_argv_template(
-                vr.get('argv'), declared_params=declared_params,
-                allowed_placeholders=frozenset({'target_file', 'artifact_path', 'work_dir'}),
-                declared_observed=verify_vars,
-                label='steps.verify.render.argv',
-            ),
-            'magic_hex': _validate_magic_hex(vr.get('magic_hex'), label='verify.render.magic_hex'),
-            'multimodal': bool(vr.get('multimodal', True)),
+    if is_read_only:
+        for forbidden_step in ('dry_run', 'apply', 'verify'):
+            if steps.get(forbidden_step) is not None:
+                raise ValueError(
+                    f'PROCEDURE_SPEC_INVALID: steps.{forbidden_step} is not allowed in read_only_investigation mode'
+                )
+        exe = steps.get('execute')
+        if not isinstance(exe, dict):
+            raise ValueError('PROCEDURE_SPEC_INVALID: steps.execute required in read_only_investigation mode')
+        exe_out_fn = exe.get('out_filename')
+        if exe_out_fn is not None:
+            exe_out_fn = _validate_filename_template(exe_out_fn, allow_rev=True, label='steps.execute.out_filename')
+        exe_allowed_ph = frozenset({
+            'target_file', 'payload_file', 'work_dir', *({'out_file'} if exe_out_fn else ()),
+        })
+        exe_argv = _validate_argv_template(
+            exe.get('argv'), declared_params=declared_params,
+            allowed_placeholders=exe_allowed_ph,
+            declared_observed=obs_vars,
+            allow_payload_flags=(payload_format == 'cli_flags'),
+            label='steps.execute.argv',
+        )
+        if payload_format == 'cli_flags' and '{payload_flags}' not in exe_argv:
+            raise ValueError('PROCEDURE_SPEC_INVALID: steps.execute.argv must include "{payload_flags}" for cli_flags payload_format')
+        exe_extract = _validate_extract_json(exe.get('extract_json'), label='steps.execute.extract_json')
+        norm_execute = {
+            'argv': exe_argv,
+            'require_unchanged_target': True,
+            **({'out_filename': exe_out_fn} if exe_out_fn else {}),
+            **({'extract_json': exe_extract} if exe_extract else {}),
         }
-    ver_crop = None
-    if ver.get('crop') is not None:
-        vc = ver['crop']
-        if not isinstance(vc, dict):
-            raise ValueError('PROCEDURE_SPEC_INVALID: steps.verify.crop must be an object')
-        ver_crop = {
-            'filename': _validate_filename_template(
-                vc.get('filename', 'rev_{rev}_crop_{crop_index}.png'), allow_rev=True, allow_crop=True,
-                label='verify.crop.filename',
-            ),
-            'argv': _validate_argv_template(
-                vc.get('argv'), declared_params=declared_params,
-                allowed_placeholders=frozenset({'target_file', 'artifact_path', 'crop_rect', 'work_dir'}),
-                declared_observed=verify_vars,
-                label='steps.verify.crop.argv',
-            ),
+        norm_dry = None
+        norm_apply = None
+        norm_verify = None
+        ver_render = None
+        ver_crop = None
+    else:
+        if steps.get('execute') is not None:
+            raise ValueError('PROCEDURE_SPEC_INVALID: steps.execute is only valid in read_only_investigation mode')
+        norm_execute = None
+        # dry_run
+        dry = steps.get('dry_run')
+        if not isinstance(dry, dict):
+            raise ValueError('PROCEDURE_SPEC_INVALID: steps.dry_run required')
+        verify_diff = bool(dry.get('verify_single_file_diff', bool(norm_target['single_file_diff_header'])))
+        if verify_diff and not norm_target['single_file_diff_header']:
+            raise ValueError('PROCEDURE_SPEC_INVALID: verify_single_file_diff requires target.single_file_diff_header')
+        dry_argv = _validate_argv_template(
+            dry.get('argv'), declared_params=declared_params,
+            allowed_placeholders=frozenset({'target_file', 'payload_file', 'work_dir'}),
+            declared_observed=obs_vars,
+            allow_payload_flags=(payload_format == 'cli_flags'),
+            label='steps.dry_run.argv',
+        )
+        if payload_format == 'cli_flags' and '{payload_flags}' not in dry_argv:
+            raise ValueError('PROCEDURE_SPEC_INVALID: steps.dry_run.argv must include "{payload_flags}" for cli_flags payload_format')
+        norm_dry = {
+            'argv': dry_argv,
+            'allow_flag': _validate_flag_token(dry.get('allow_flag'), label='steps.dry_run.allow_flag'),
+            'require_unchanged_target': bool(dry.get('require_unchanged_target', True)),
+            'verify_single_file_diff': verify_diff,
         }
-    ver_check = None
-    if ver.get('check') is not None:
-        vk = ver['check']
-        if not isinstance(vk, dict):
-            raise ValueError('PROCEDURE_SPEC_INVALID: steps.verify.check must be an object')
-        ver_check = {
-            'argv': _validate_argv_template(
-                vk.get('argv'), declared_params=declared_params,
-                allowed_placeholders=frozenset({'target_file', 'work_dir'}),
-                declared_observed=verify_vars,
-                label='steps.verify.check.argv',
-            ),
-            'require_zero_for_accept': bool(vk.get('require_zero_for_accept', True)),
+
+        # apply
+        app = steps.get('apply')
+        if not isinstance(app, dict):
+            raise ValueError('PROCEDURE_SPEC_INVALID: steps.apply required')
+        app_argv = _validate_argv_template(
+            app.get('argv'), declared_params=declared_params,
+            allowed_placeholders=frozenset({'target_file', 'payload_file', 'work_dir'}),
+            declared_observed=obs_vars,
+            allow_payload_flags=(payload_format == 'cli_flags'),
+            label='steps.apply.argv',
+        )
+        if payload_format == 'cli_flags' and '{payload_flags}' not in app_argv:
+            raise ValueError('PROCEDURE_SPEC_INVALID: steps.apply.argv must include "{payload_flags}" for cli_flags payload_format')
+        app_extract = _validate_extract_json(app.get('extract_json'), label='steps.apply.extract_json')
+        norm_apply = {
+            'argv': app_argv,
+            'allow_flag': _validate_flag_token(app.get('allow_flag'), label='steps.apply.allow_flag'),
+            **({'extract_json': app_extract} if app_extract else {}),
         }
-    if ver_render is None and ver_check is None:
-        raise ValueError('PROCEDURE_SPEC_INVALID: steps.verify requires at least render or check')
-    norm_verify = {'render': ver_render, 'crop': ver_crop, 'check': ver_check}
+
+        verify_vars = obs_vars | frozenset(app_extract)
+
+        # verify
+        ver = steps.get('verify')
+        if not isinstance(ver, dict):
+            raise ValueError('PROCEDURE_SPEC_INVALID: steps.verify required')
+        ver_render = None
+        if ver.get('render') is not None:
+            vr = ver['render']
+            if not isinstance(vr, dict):
+                raise ValueError('PROCEDURE_SPEC_INVALID: steps.verify.render must be an object')
+            ver_render = {
+                'filename': _validate_filename_template(
+                    vr.get('filename', 'rev_{rev}_after.png'), allow_rev=True, label='verify.render.filename',
+                ),
+                'argv': _validate_argv_template(
+                    vr.get('argv'), declared_params=declared_params,
+                    allowed_placeholders=frozenset({'target_file', 'artifact_path', 'work_dir'}),
+                    declared_observed=verify_vars,
+                    label='steps.verify.render.argv',
+                ),
+                'magic_hex': _validate_magic_hex(vr.get('magic_hex'), label='verify.render.magic_hex'),
+                'multimodal': bool(vr.get('multimodal', True)),
+            }
+        ver_crop = None
+        if ver.get('crop') is not None:
+            vc = ver['crop']
+            if not isinstance(vc, dict):
+                raise ValueError('PROCEDURE_SPEC_INVALID: steps.verify.crop must be an object')
+            ver_crop = {
+                'filename': _validate_filename_template(
+                    vc.get('filename', 'rev_{rev}_crop_{crop_index}.png'), allow_rev=True, allow_crop=True,
+                    label='verify.crop.filename',
+                ),
+                'argv': _validate_argv_template(
+                    vc.get('argv'), declared_params=declared_params,
+                    allowed_placeholders=frozenset({'target_file', 'artifact_path', 'crop_rect', 'work_dir'}),
+                    declared_observed=verify_vars,
+                    label='steps.verify.crop.argv',
+                ),
+            }
+        ver_check = None
+        if ver.get('check') is not None:
+            vk = ver['check']
+            if not isinstance(vk, dict):
+                raise ValueError('PROCEDURE_SPEC_INVALID: steps.verify.check must be an object')
+            ver_check = {
+                'argv': _validate_argv_template(
+                    vk.get('argv'), declared_params=declared_params,
+                    allowed_placeholders=frozenset({'target_file', 'work_dir'}),
+                    declared_observed=verify_vars,
+                    label='steps.verify.check.argv',
+                ),
+                'require_zero_for_accept': bool(vk.get('require_zero_for_accept', True)),
+            }
+        if ver_render is None and ver_check is None:
+            raise ValueError('PROCEDURE_SPEC_INVALID: steps.verify requires at least render or check')
+        norm_verify = {'render': ver_render, 'crop': ver_crop, 'check': ver_check}
 
     # review
     rev_spec = steps.get('review')
@@ -781,8 +890,21 @@ def validate_procedure_spec(raw: dict) -> dict:
         raise ValueError('PROCEDURE_SPEC_INVALID: contract_probe object required')
     fix_name = _validate_filename_template(probe.get('fixture_filename'), label='contract_probe.fixture_filename')
     fix_content = probe.get('fixture_content')
-    if not isinstance(fix_content, str) or not fix_content or len(fix_content.encode('utf-8')) > MAX_SPEC_TEXT_BYTES:
-        raise ValueError('PROCEDURE_SPEC_INVALID: contract_probe.fixture_content required (<= 64 KiB)')
+    fix_b64 = probe.get('fixture_content_base64')
+    if fix_content is not None and fix_b64 is not None:
+        raise ValueError('PROCEDURE_SPEC_INVALID: specify only one of fixture_content or fixture_content_base64')
+    if fix_b64 is not None:
+        if not isinstance(fix_b64, str) or not fix_b64.strip():
+            raise ValueError('PROCEDURE_SPEC_INVALID: contract_probe.fixture_content_base64 must be non-empty string')
+        try:
+            decoded_fix = base64.b64decode(fix_b64.strip(), validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise ValueError(f'PROCEDURE_SPEC_INVALID: invalid contract_probe.fixture_content_base64: {exc}') from exc
+        if not decoded_fix or len(decoded_fix) > MAX_SPEC_TEXT_BYTES:
+            raise ValueError('PROCEDURE_SPEC_INVALID: contract_probe.fixture_content_base64 decoded size out of bounds')
+        fix_b64 = fix_b64.strip()
+    elif not isinstance(fix_content, str) or not fix_content or len(fix_content.encode('utf-8')) > MAX_SPEC_TEXT_BYTES:
+        raise ValueError('PROCEDURE_SPEC_INVALID: contract_probe.fixture_content (or fixture_content_base64) required (<= 64 KiB)')
     pay_name = _validate_filename_template(probe.get('payload_filename'), label='contract_probe.payload_filename')
     pay_content = probe.get('payload_content')
     if not isinstance(pay_content, str) or not pay_content or len(pay_content.encode('utf-8')) > MAX_SPEC_TEXT_BYTES:
@@ -834,8 +956,12 @@ def validate_procedure_spec(raw: dict) -> dict:
         p_verify_diff = bool(ps.get('verify_single_file_diff', False))
         if p_verify_diff and not norm_target['single_file_diff_header']:
             raise ValueError(f'PROCEDURE_SPEC_INVALID: verify_single_file_diff in probe step {sname!r} requires target.single_file_diff_header')
-        exp_unchanged = bool(ps.get('expect_unchanged_fixture', False))
+        exp_unchanged = bool(ps.get('expect_unchanged_fixture', True if is_read_only else False))
         exp_changed = bool(ps.get('expect_changed_fixture', False))
+        if is_read_only and exp_changed:
+            raise ValueError(
+                f'PROCEDURE_SPEC_INVALID: probe step {sname!r} cannot set expect_changed_fixture in read_only_investigation mode'
+            )
         if exp_unchanged and exp_changed:
             raise ValueError(
                 f'PROCEDURE_SPEC_INVALID: probe step {sname!r} cannot require both unchanged and changed fixture'
@@ -854,28 +980,40 @@ def validate_procedure_spec(raw: dict) -> dict:
         })
     norm_probe = {
         'fixture_filename': fix_name,
-        'fixture_content': fix_content,
+        **({'fixture_content_base64': fix_b64} if fix_b64 is not None else {'fixture_content': fix_content}),
         'payload_filename': pay_name,
         'payload_content': pay_content,
         'steps': norm_psteps,
     }
 
-    return {
-        'schema': SPEC_SCHEMA,
-        'procedure_id': pid,
-        'title': title.strip(),
-        'description': description.strip(),
-        'runner': norm_runner,
-        'target': norm_target,
-        'parameters': norm_params,
-        'steps': {
+    norm_steps = (
+        {
+            'observe': norm_observe,
+            'plan': norm_plan,
+            'execute': norm_execute,
+            'review': norm_review,
+        }
+        if is_read_only
+        else {
             'observe': norm_observe,
             'plan': norm_plan,
             'dry_run': norm_dry,
             'apply': norm_apply,
             'verify': norm_verify,
             'review': norm_review,
-        },
+        }
+    )
+
+    return {
+        'schema': SPEC_SCHEMA,
+        **({'mode': mode} if mode != DEFAULT_MODE else {}),
+        'procedure_id': pid,
+        'title': title.strip(),
+        'description': description.strip(),
+        'runner': norm_runner,
+        'target': norm_target,
+        'parameters': norm_params,
+        'steps': norm_steps,
         'budgets': norm_budgets,
         'contract_probe': norm_probe,
     }
@@ -991,17 +1129,23 @@ def list_procedure_specs(skill_id: str | None = None, *, storage_root=None) -> l
 # ---------------------------------------------------------------------------
 
 
-def procedure_capabilities() -> tuple[str, ...]:
+def procedure_capabilities(mode: str = DEFAULT_MODE) -> tuple[str, ...]:
+    if mode == 'read_only_investigation':
+        return ('skill_cli', 'workspace_read', 'model_reasoning')
     return ('skill_cli', 'workspace_read', 'workspace_write', 'model_reasoning')
 
 
-def procedure_effects() -> tuple[str, ...]:
+def procedure_effects(mode: str = DEFAULT_MODE) -> tuple[str, ...]:
+    if mode == 'read_only_investigation':
+        return ('cli_read_only', 'model_inference')
     return ('cli_read_only', 'workspace_write', 'model_inference')
 
 
 def procedure_recipe(spec: dict, *, revision: int = 1, max_revisions: int | None = None) -> dict:
     """Return fresh pure JSON recipe data derived from a validated skill procedure spec."""
     validated = validate_procedure_spec(spec)
+    mode = validated.get('mode', DEFAULT_MODE)
+    catalog = _node_catalog_for_mode(mode)
     if type(revision) is not int or revision < 1:
         raise ValueError('PROCEDURE_REVISION_INVALID')
     hard = validated['budgets']['hard_max_revisions']
@@ -1010,6 +1154,7 @@ def procedure_recipe(spec: dict, *, revision: int = 1, max_revisions: int | None
         raise ValueError(f'PROCEDURE_MAX_REVISIONS_INVALID: must be 1..{hard}')
     return {
         'schema': RECIPE_SCHEMA,
+        **({'mode': mode} if mode != DEFAULT_MODE else {}),
         'procedure_id': validated['procedure_id'],
         'spec_sha256': spec_sha256(validated),
         'title': validated['title'],
@@ -1035,7 +1180,7 @@ def procedure_recipe(spec: dict, *, revision: int = 1, max_revisions: int | None
                 'effects': list(n['effects']),
                 'depends_on': list(n['depends_on']),
             }
-            for n in _NODE_CATALOG
+            for n in catalog
         ],
     }
 
@@ -1058,6 +1203,8 @@ def compile_procedure(
     else:
         raise ValueError('PROCEDURE_RECIPE_SCHEMA_INVALID')
 
+    mode = recipe.get('mode', DEFAULT_MODE)
+    catalog = _node_catalog_for_mode(mode)
     pid = recipe.get('procedure_id')
     if not isinstance(pid, str) or not PROCEDURE_ID_RE.fullmatch(pid):
         raise ValueError(f'PROCEDURE_UNSUPPORTED: {pid!r}')
@@ -1077,13 +1224,13 @@ def compile_procedure(
     raw_nodes = recipe.get('nodes')
     if not isinstance(raw_nodes, list) or not raw_nodes:
         raise ValueError('PROCEDURE_NODES_INVALID')
-    expected_ids = [n['id'] for n in _NODE_CATALOG]
+    expected_ids = [n['id'] for n in catalog]
     actual_ids = [n.get('id') for n in raw_nodes if isinstance(n, dict)]
     if actual_ids != expected_ids:
         raise ValueError('PROCEDURE_NODE_TOPOLOGY_INVALID')
 
-    caps = procedure_capabilities() if capabilities is None else capabilities
-    effs = procedure_effects() if allowed_effects is None else allowed_effects
+    caps = procedure_capabilities(mode) if capabilities is None else capabilities
+    effs = procedure_effects(mode) if allowed_effects is None else allowed_effects
     if isinstance(caps, (str, bytes)) or not hasattr(caps, '__iter__'):
         raise ValueError('PROCEDURE_CAPABILITIES_INVALID')
     if isinstance(effs, (str, bytes)) or not hasattr(effs, '__iter__'):
@@ -1093,7 +1240,7 @@ def compile_procedure(
 
     compiled_nodes: list[dict] = []
     wf_nodes: list[dict] = []
-    for raw_node, spec_node in zip(raw_nodes, _NODE_CATALOG):
+    for raw_node, spec_node in zip(raw_nodes, catalog):
         if raw_node.get('owner') != spec_node['owner'] or raw_node.get('mutating') != spec_node['mutating']:
             raise ValueError(f"PROCEDURE_NODE_CONTRACT_MISMATCH: {spec_node['id']}")
         if tuple(raw_node.get('depends_on') or ()) != spec_node['depends_on']:
@@ -1126,6 +1273,7 @@ def compile_procedure(
     wf_plan = compile_workflow(wf_nodes, revision=rev)
     return {
         'schema': COMPILED_SCHEMA,
+        'mode': mode,
         'authority': 'NONE',
         'effects_authorized': False,
         'procedure_id': pid,
@@ -1145,8 +1293,9 @@ def compile_procedure(
 def render_compiled_procedure(compiled: dict) -> str:
     """Render a compiled procedure as plain text."""
     b = compiled['budgets']
+    mode = compiled.get('mode', DEFAULT_MODE)
     lines = [
-        f"Procedure: {compiled['procedure_id']} (revision {compiled['revision']})",
+        f"Procedure: {compiled['procedure_id']} (revision {compiled['revision']}, mode={mode})",
         f"Title: {compiled.get('title') or compiled['procedure_id']}",
         f"Spec SHA-256: {(compiled.get('spec_sha256') or 'none')[:16]}",
         f"Authority: {compiled['authority']} (effects_authorized={compiled['effects_authorized']})",
@@ -1652,6 +1801,8 @@ def probe_procedure_contract(
 ) -> dict:
     """Run the spec's deterministic CLI contract probe in an isolated temp directory (0 LLM tokens, 0 project writes)."""
     validated = validate_procedure_spec(spec)
+    mode = validated.get('mode', DEFAULT_MODE)
+    is_read_only = mode == 'read_only_investigation'
     pid = validated['procedure_id']
     s_sha = spec_sha256(validated)
     probe_spec = validated['contract_probe']
@@ -1692,13 +1843,29 @@ def probe_procedure_contract(
             max_items=plan_spec['max_payload_items'],
         )
 
+    is_read_only = validated.get('mode', DEFAULT_MODE) == 'read_only_investigation'
     with tempfile.TemporaryDirectory(prefix='tare-skill-probe-') as tmp_str:
         tmp = Path(tmp_str)
         work_dir = tmp / 'work'
         work_dir.mkdir(parents=True, exist_ok=True)
-        fixture = tmp / probe_spec['fixture_filename']
-        payload_file = tmp / probe_spec['payload_filename']
-        fixture.write_text(probe_spec['fixture_content'], encoding='utf-8')
+        if is_read_only:
+            # Stage read-only fixture in a dedicated input subdir so work_dir / payload / out_file stay strictly outside fixture.parent.
+            input_dir = tmp / 'input'
+            payload_dir = tmp / 'payload'
+            out_dir = tmp / 'out'
+            input_dir.mkdir(parents=True, exist_ok=True)
+            payload_dir.mkdir(parents=True, exist_ok=True)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            fixture = input_dir / probe_spec['fixture_filename']
+            payload_file = payload_dir / probe_spec['payload_filename']
+        else:
+            out_dir = tmp
+            fixture = tmp / probe_spec['fixture_filename']
+            payload_file = tmp / probe_spec['payload_filename']
+        if 'fixture_content_base64' in probe_spec:
+            fixture.write_bytes(base64.b64decode(probe_spec['fixture_content_base64']))
+        else:
+            fixture.write_text(probe_spec['fixture_content'], encoding='utf-8')
         payload_file.write_text(probe_spec['payload_content'], encoding='utf-8')
         probe_observed: dict[str, str] = {}
 
@@ -1707,7 +1874,7 @@ def probe_procedure_contract(
                 break
             sname = pstep['name']
             before_sha = _sha256_file(fixture)
-            out_path = (tmp / pstep['out_filename']) if pstep.get('out_filename') else None
+            out_path = (out_dir / pstep['out_filename']) if pstep.get('out_filename') else None
             mapping = {'fixture_file': str(fixture), 'payload_file': str(payload_file), 'work_dir': str(work_dir)}
             if out_path is not None:
                 mapping['out_file'] = str(out_path)
@@ -1725,14 +1892,17 @@ def probe_procedure_contract(
                 failure_detail = str(exc)[:400]
                 break
             try:
-                res = _run_cli(prefix, argv, cwd=tmp, timeout_s=timeout_s, env=runner_env)
+                res = _run_cli(prefix, argv, cwd=(work_dir if is_read_only else tmp), timeout_s=timeout_s, env=runner_env)
             except (OSError, subprocess.SubprocessError) as exc:
                 steps.append({'name': sname, 'ok': False, 'returncode': None, 'duration_ms': 0, 'detail': str(exc)[:400]})
                 failed_step = sname
                 failure_detail = str(exc)[:400]
                 break
 
-            after_sha = _sha256_file(fixture)
+            try:
+                after_sha = _sha256_file(fixture)
+            except OSError:
+                after_sha = None
             ok = True
             detail = 'ok'
             if res['returncode'] != pstep['expect_rc']:
@@ -1741,9 +1911,9 @@ def probe_procedure_contract(
             if ok and pstep['expect_stdout_contains'] and pstep['expect_stdout_contains'] not in res['stdout']:
                 ok = False
                 detail = f"stdout missing expected substring {pstep['expect_stdout_contains']!r}"
-            if ok and pstep['expect_unchanged_fixture'] and after_sha != before_sha:
+            if ok and (pstep['expect_unchanged_fixture'] or is_read_only) and after_sha != before_sha:
                 ok = False
-                detail = 'dry-run step mutated fixture bytes'
+                detail = 'read-only probe step mutated or deleted fixture' if is_read_only else 'dry-run step mutated or deleted fixture'
             if ok and pstep['expect_changed_fixture'] and after_sha == before_sha:
                 ok = False
                 detail = 'apply step exited 0 without modifying fixture'
@@ -1762,9 +1932,17 @@ def probe_procedure_contract(
                         ok = False
                         detail = f'output file {out_path.name} magic header mismatch'
             if ok and pstep.get('extract_json'):
+                extract_src = res['stdout']
+                if out_path is not None and out_path.is_file():
+                    try:
+                        out_txt = out_path.read_text(encoding='utf-8', errors='replace')
+                        if out_txt.strip():
+                            extract_src = out_txt
+                    except OSError:
+                        pass
                 try:
                     extracted = _extract_json_vars(
-                        res['stdout'], pstep['extract_json'], cwd=tmp, confine_roots=(tmp,),
+                        extract_src, pstep['extract_json'], cwd=(work_dir if is_read_only else tmp), confine_roots=(tmp,),
                     )
                     probe_observed.update(extracted)
                 except ValueError as exc:
@@ -1806,7 +1984,7 @@ def probe_procedure_contract(
 # ---------------------------------------------------------------------------
 
 
-def _validate_proposal(proposal: dict, *, plan_spec: dict) -> dict:
+def _validate_proposal(proposal: dict, *, plan_spec: dict, mode: str = DEFAULT_MODE) -> dict:
     if not isinstance(proposal, dict):
         raise ValueError('PROCEDURE_PROPOSAL_INVALID')
     action = proposal.get('action')
@@ -1815,8 +1993,19 @@ def _validate_proposal(proposal: dict, *, plan_spec: dict) -> dict:
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError('PROCEDURE_ESCALATE_REASON_REQUIRED')
         return {'action': 'escalate', 'reason': reason.strip()[:500]}
-    if action != 'edit':
-        raise ValueError('PROCEDURE_PROPOSAL_ACTION_INVALID')
+    if mode == 'read_only_investigation':
+        if action == 'finish':
+            summary = proposal.get('summary')
+            if not isinstance(summary, str) or not summary.strip():
+                raise ValueError('PROCEDURE_FINISH_SUMMARY_REQUIRED')
+            return {'action': 'finish', 'summary': summary.strip()[:2000]}
+        if action not in ('query', 'execute'):
+            raise ValueError('PROCEDURE_PROPOSAL_ACTION_INVALID')
+        norm_action = 'query'
+    else:
+        if action != 'edit':
+            raise ValueError('PROCEDURE_PROPOSAL_ACTION_INVALID')
+        norm_action = 'edit'
 
     pfield = plan_spec['payload_field']
     ptype = plan_spec['payload_type']
@@ -1874,7 +2063,7 @@ def _validate_proposal(proposal: dict, *, plan_spec: dict) -> dict:
     if not isinstance(rationale, str):
         raise ValueError('PROCEDURE_RATIONALE_INVALID')
     return {
-        'action': 'edit',
+        'action': norm_action,
         'payload': deepcopy(payload),
         'crops': crops,
         'allow': allow_ids,
@@ -1893,7 +2082,7 @@ def _validate_review_verdict(verdict: dict, *, check_rc: int | None, require_zer
         summary = verdict.get('summary', '')
         if not isinstance(summary, str):
             raise ValueError('PROCEDURE_SUMMARY_INVALID')
-        return {'action': 'accept', 'summary': summary.strip()[:1000], 'accept_with_warnings': allow_warn}
+        return {'action': 'accept', 'summary': summary.strip()[:2000], 'accept_with_warnings': allow_warn}
     if action == 'refine':
         feedback = verdict.get('feedback')
         if not isinstance(feedback, str) or not feedback.strip():
@@ -2045,6 +2234,8 @@ def run_procedure(
 ) -> dict:
     """Execute or resume a declarative skill procedure driven exclusively by workflow_reducer."""
     validated = validate_procedure_spec(spec)
+    mode = validated.get('mode', DEFAULT_MODE)
+    is_read_only = mode == 'read_only_investigation'
     pid = validated['procedure_id']
     s_sha = spec_sha256(validated)
     if contract_status == 'INCOMPATIBLE':
@@ -2090,7 +2281,7 @@ def run_procedure(
         ):
             raise ValueError('PROCEDURE_RESUME_SKILL_MISMATCH')
         compiled = state['compiled_recipe']
-        if state['observations']['apply']['state'] == 'PENDING':
+        if not is_read_only and state['observations'].get('apply', {}).get('state') == 'PENDING':
             state['observations']['apply']['ready'] = bool(allow_write)
             if not allow_write:
                 state['observations']['apply']['reason'] = 'workspace-edit-approved required'
@@ -2100,11 +2291,12 @@ def run_procedure(
         raw_recipe = procedure_recipe(validated, revision=1, max_revisions=max_revisions)
         compiled = compile_procedure(
             raw_recipe,
-            capabilities=procedure_capabilities(),
-            allowed_effects=procedure_effects(),
+            capabilities=procedure_capabilities(mode),
+            allowed_effects=procedure_effects(mode),
         )
         state = {
             'schema': RUN_SCHEMA,
+            'mode': mode,
             'procedure_id': pid,
             'spec_sha256': s_sha,
             'compiled_recipe': compiled,
@@ -2117,7 +2309,7 @@ def run_procedure(
             'skill_snapshot_id': skill_snapshot_id,
             'runtime_tree_sha256': live_rt_sha,
             'observe_extract_keys': sorted((validated['steps']['observe'].get('extract_json') or {}).keys()),
-            'apply_extract_keys': sorted((validated['steps']['apply'].get('extract_json') or {}).keys()),
+            'apply_extract_keys': sorted(((validated['steps'].get('apply') or {}).get('extract_json') or {}).keys()),
             'contract_status': contract_status or 'UNVERIFIED',
             'route_name': route_name,
             'model_name': model_name,
@@ -2133,6 +2325,7 @@ def run_procedure(
                 'observe_output': '',
                 'baseline_artifact': None,
                 'prior_feedback': None,
+                'prior_findings': [],
             },
             'current_round': {},
             'history': [],
@@ -2192,7 +2385,21 @@ def run_procedure(
         )
         return flat
 
+    def _target_intact() -> bool:
+        if not is_read_only or not state.get('baseline_snapshot'):
+            return True
+        try:
+            return target_path.is_file() and _sha256_file(target_path) == state['baseline_snapshot']['sha256']
+        except OSError:
+            return False
+
     def _finish(status: str, *, summary: str = '', escalate_reason: str | None = None, blocked_reason: str | None = None) -> dict:
+        target_unchanged: bool | None = None
+        if is_read_only and state.get('baseline_snapshot'):
+            target_unchanged = _target_intact()
+            if status == 'ACCEPTED' and not target_unchanged:
+                status = 'FAILED'
+                blocked_reason = 'PROCEDURE_READ_ONLY_TARGET_MUTATED: target modified or deleted before completion'
         state['status'] = status
         state['finished_at'] = _now_iso()
         if summary:
@@ -2203,11 +2410,13 @@ def run_procedure(
         _save_state(rd, state)
         receipt = {
             'schema': RECEIPT_SCHEMA,
+            'mode': mode,
             'procedure_id': pid,
             'spec_sha256': s_sha,
             'status': state['status'],
             'workspace_root': state['workspace_root'],
             'target_file': state['target_file'],
+            **({'target_verified_unchanged': target_unchanged} if is_read_only else {}),
             'params': dict(state.get('params') or {}),
             'route_name': state.get('route_name') or route_name,
             'model_name': state.get('model_name') or model_name,
@@ -2229,10 +2438,13 @@ def run_procedure(
                 'after_artifact': state['current_round'].get('after_artifact'),
                 'crop_artifacts': list(state['current_round'].get('crop_artifacts') or ()),
                 'payload_path': state['current_round'].get('payload_path'),
+                **({'execute_artifact': state['current_round'].get('execute_artifact')} if is_read_only else {}),
             },
             'dry_output': state['current_round'].get('dry_output', ''),
+            **({'execute_output': state['current_round'].get('execute_output', '')} if is_read_only else {}),
             'awaiting_write_approval': (
-                state['status'] == 'BLOCKED'
+                not is_read_only
+                and state['status'] == 'BLOCKED'
                 and state['observations'].get('dry_run', {}).get('state') == 'SUCCEEDED'
                 and state['observations'].get('apply', {}).get('state') == 'PENDING'
             ),
@@ -2310,20 +2522,32 @@ def run_procedure(
             t0 = time.monotonic()
             obs_spec = steps_spec['observe']
             if state['baseline_snapshot'] is None:
-                snaps_dir = rd / 'snapshots'
-                snaps_dir.mkdir(parents=True, exist_ok=True)
-                raw_bytes = target_path.read_bytes()
-                base_snap_path = snaps_dir / f'baseline{target_path.suffix}'
-                _atomic_write_bytes(base_snap_path, raw_bytes)
-                state['baseline_snapshot'] = {
-                    'path': str(base_snap_path),
-                    'sha256': _sha256_bytes(raw_bytes),
-                    'captured_at': _now_iso(),
-                }
+                if is_read_only:
+                    state['baseline_snapshot'] = {
+                        'path': None,
+                        'sha256': _sha256_file(target_path),
+                        'size_bytes': target_path.stat().st_size,
+                        'captured_at': _now_iso(),
+                    }
+                else:
+                    snaps_dir = rd / 'snapshots'
+                    snaps_dir.mkdir(parents=True, exist_ok=True)
+                    raw_bytes = target_path.read_bytes()
+                    base_snap_path = snaps_dir / f'baseline{target_path.suffix}'
+                    _atomic_write_bytes(base_snap_path, raw_bytes)
+                    state['baseline_snapshot'] = {
+                        'path': str(base_snap_path),
+                        'sha256': _sha256_bytes(raw_bytes),
+                        'captured_at': _now_iso(),
+                    }
 
+            obs_out_path = (rd / obs_spec['out_filename']) if obs_spec.get('out_filename') else None
+            obs_mapping = {'target_file': str(target_path), 'work_dir': str(work_dir)}
+            if obs_out_path is not None:
+                obs_mapping['out_file'] = str(obs_out_path)
             obs_args = _expand_argv(
                 obs_spec['argv'],
-                mapping={'target_file': str(target_path), 'work_dir': str(work_dir)},
+                mapping=obs_mapping,
                 params=clean_params,
             )
             for opt in obs_spec['optional_args']:
@@ -2331,11 +2555,16 @@ def run_procedure(
                     obs_args.extend(
                         _expand_argv(
                             opt['argv'],
-                            mapping={'target_file': str(target_path), 'work_dir': str(work_dir)},
+                            mapping=obs_mapping,
                             params=clean_params,
                         )
                     )
-            obs_res = _run_cli(prefix, obs_args, cwd=target_path.parent, timeout_s=eff_timeout, env=runner_env)
+            obs_cwd = work_dir if is_read_only else target_path.parent
+            obs_res = _run_cli(prefix, obs_args, cwd=obs_cwd, timeout_s=eff_timeout, env=runner_env)
+            if is_read_only and not _target_intact():
+                state['metrics']['deterministic_steps_run'] += 1
+                _record_timing('observe', int((time.monotonic() - t0) * 1000))
+                return _finish('FAILED', blocked_reason='PROCEDURE_READ_ONLY_TARGET_MUTATED: observe modified or deleted target')
             if obs_res['returncode'] != 0:
                 state['metrics']['deterministic_steps_run'] += 1
                 _record_timing('observe', int((time.monotonic() - t0) * 1000))
@@ -2347,13 +2576,22 @@ def run_procedure(
                 _save_state(rd, state)
                 continue
 
+            obs_primary_text = obs_res['stdout']
+            if obs_out_path is not None and obs_out_path.is_file():
+                try:
+                    file_text = obs_out_path.read_text(encoding='utf-8', errors='replace')
+                    if file_text.strip():
+                        obs_primary_text = file_text
+                except OSError:
+                    pass
+
             observed_vars: dict[str, str] = {}
             if obs_spec.get('extract_json'):
                 try:
                     observed_vars = _extract_json_vars(
-                        obs_res['stdout'],
+                        obs_primary_text,
                         obs_spec['extract_json'],
-                        cwd=target_path.parent,
+                        cwd=obs_cwd,
                         confine_roots=(rd, ws_resolved),
                     )
                 except ValueError as exc:
@@ -2369,7 +2607,7 @@ def run_procedure(
                 state['context']['observed_vars'] = dict(observed_vars)
                 state['current_round']['observed_vars'] = dict(observed_vars)
 
-            obs_text_parts = [obs_res['stdout']]
+            obs_text_parts = [obs_primary_text]
             followup_failed = False
             for fcmd in obs_spec.get('followup_commands') or ():
                 f_args = _expand_argv(
@@ -2378,7 +2616,11 @@ def run_procedure(
                     params=clean_params,
                     observed=observed_vars,
                 )
-                f_res = _run_cli(prefix, f_args, cwd=target_path.parent, timeout_s=eff_timeout, env=runner_env)
+                f_res = _run_cli(prefix, f_args, cwd=obs_cwd, timeout_s=eff_timeout, env=runner_env)
+                if is_read_only and not _target_intact():
+                    state['metrics']['deterministic_steps_run'] += 1
+                    _record_timing('observe', int((time.monotonic() - t0) * 1000))
+                    return _finish('FAILED', blocked_reason='PROCEDURE_READ_ONLY_TARGET_MUTATED: observe followup modified or deleted target')
                 if f_res['returncode'] != 0:
                     state['metrics']['deterministic_steps_run'] += 1
                     _record_timing('observe', int((time.monotonic() - t0) * 1000))
@@ -2408,7 +2650,11 @@ def run_procedure(
                     params=clean_params,
                     observed=observed_vars,
                 )
-                cap_res = _run_cli(prefix, cap_args, cwd=target_path.parent, timeout_s=eff_timeout, env=runner_env)
+                cap_res = _run_cli(prefix, cap_args, cwd=obs_cwd, timeout_s=eff_timeout, env=runner_env)
+                if is_read_only and not _target_intact():
+                    state['metrics']['deterministic_steps_run'] += 1
+                    _record_timing('observe', int((time.monotonic() - t0) * 1000))
+                    return _finish('FAILED', blocked_reason='PROCEDURE_READ_ONLY_TARGET_MUTATED: capture_artifact modified or deleted target')
                 art_ok = cap_res['returncode'] == 0 and art_path.is_file()
                 if art_ok and cap_spec['magic_hex']:
                     art_ok = art_path.read_bytes().startswith(bytes.fromhex(cap_spec['magic_hex']))
@@ -2440,6 +2686,7 @@ def run_procedure(
                 return _finish('BUDGET_EXHAUSTED', blocked_reason='max_model_calls exhausted before plan')
             t0 = time.monotonic()
             plan_req = {
+                'mode': mode,
                 'procedure_id': pid,
                 'revision': rev,
                 'max_revisions': state['max_revisions'],
@@ -2450,11 +2697,12 @@ def run_procedure(
                 'baseline_artifact': state['context'].get('baseline_artifact'),
                 'before_artifact': state['current_round'].get('before_artifact'),
                 'prior_feedback': state['context'].get('prior_feedback'),
+                'prior_findings': list(state['context'].get('prior_findings') or ()),
                 'plan_spec': deepcopy(steps_spec['plan']),
             }
             try:
                 raw_prop = plan_fn(plan_req)
-                prop = _validate_proposal(raw_prop, plan_spec=steps_spec['plan'])
+                prop = _validate_proposal(raw_prop, plan_spec=steps_spec['plan'], mode=mode)
             except ValueError as exc:
                 state['model_calls_used'] += 1
                 state['metrics']['model_calls_plan'] += 1
@@ -2470,6 +2718,10 @@ def run_procedure(
                 state['history'].append({'revision': rev, 'stage': 'plan', 'action': 'escalate', 'reason': prop['reason']})
                 return _finish('ESCALATED_TO_FREE_AGENT', escalate_reason=prop['reason'])
 
+            if prop['action'] == 'finish':
+                state['history'].append({'revision': rev, 'stage': 'plan', 'action': 'finish', 'detail': prop['summary']})
+                return _finish('ACCEPTED', summary=prop['summary'])
+
             payload_path = rd / f'rev_{rev}_payload.json'
             payload_bytes = (json.dumps(prop['payload'], indent=2, ensure_ascii=False) + '\n').encode('utf-8')
             _atomic_write_bytes(payload_path, payload_bytes)
@@ -2482,6 +2734,105 @@ def run_procedure(
                 'rationale': prop['rationale'],
             })
             state['observations']['plan'] = {'state': 'SUCCEEDED', 'ready': False}
+            _save_state(rd, state)
+            continue
+
+        # 3 (read_only_investigation). execute (host read-only query/recipe + SHA-256 original immutability check)
+        if node_id == 'execute':
+            if _runtime_drifted():
+                state['observations']['execute'] = {
+                    'state': 'FAILED',
+                    'ready': False,
+                    'reason': 'PROCEDURE_RUNTIME_DRIFTED_MID_RUN',
+                }
+                _save_state(rd, state)
+                continue
+            t0 = time.monotonic()
+            rnd = state['current_round']
+            exe_spec = steps_spec['execute']
+            exe_out_path = (
+                rd / exe_spec['out_filename'].replace('{rev}', str(rev))
+                if exe_spec.get('out_filename') else None
+            )
+            exe_mapping = {
+                'target_file': str(target_path),
+                'payload_file': rnd['payload_path'],
+                'work_dir': str(work_dir),
+            }
+            if exe_out_path is not None:
+                exe_mapping['out_file'] = str(exe_out_path)
+            try:
+                pflags = _payload_flags_for_round(rnd)
+                exe_args = _expand_argv(
+                    exe_spec['argv'],
+                    mapping=exe_mapping,
+                    params=clean_params,
+                    observed=_current_observed_vars(),
+                    payload_flags=pflags,
+                )
+            except (OSError, ValueError) as exc:
+                state['observations']['execute'] = {'state': 'FAILED', 'ready': False, 'reason': str(exc)[:300]}
+                _save_state(rd, state)
+                continue
+
+            if not _target_intact():
+                return _finish('FAILED', blocked_reason='PROCEDURE_READ_ONLY_TARGET_MUTATED: target drifted or deleted before execute')
+
+            try:
+                exe_res = _run_cli(prefix, exe_args, cwd=work_dir, timeout_s=eff_timeout, env=runner_env)
+            except (OSError, subprocess.SubprocessError) as exc:
+                state['metrics']['deterministic_steps_run'] += 1
+                _record_timing('execute', int((time.monotonic() - t0) * 1000))
+                state['observations']['execute'] = {'state': 'FAILED', 'ready': False, 'reason': f'execute failed: {exc}'[:300]}
+                _save_state(rd, state)
+                continue
+
+            state['metrics']['deterministic_steps_run'] += 1
+            state['metrics']['revisions_used'] += 1
+            _record_timing('execute', int((time.monotonic() - t0) * 1000))
+            if not _target_intact():
+                return _finish('FAILED', blocked_reason='PROCEDURE_READ_ONLY_TARGET_MUTATED: execute modified or deleted target')
+
+            out_text = ''
+            if exe_out_path is not None and exe_out_path.is_file():
+                try:
+                    out_text = exe_out_path.read_text(encoding='utf-8', errors='replace').strip()
+                except OSError:
+                    out_text = ''
+                rnd['execute_artifact'] = str(exe_out_path)
+            combined = out_text or (exe_res['stdout'] + ('\n' + exe_res['stderr'] if exe_res['stderr'] else '')).strip()
+            rnd['execute_rc'] = exe_res['returncode']
+            rnd['execute_output'] = _bound_text(combined, MAX_CONTEXT_TEXT_CHARS)
+
+            if exe_res['returncode'] != 0:
+                err_msg = (exe_res['stderr'] or combined or f"execute exited {exe_res['returncode']}")[:800]
+                state['metrics']['dry_run_refusals'] += 1
+                state['history'].append({
+                    'revision': rev,
+                    'stage': 'execute',
+                    'action': 'error',
+                    'returncode': exe_res['returncode'],
+                    'detail': err_msg[:500],
+                })
+                if rev < state['max_revisions'] and state['model_calls_used'] < state['max_model_calls']:
+                    _reset_for_next_revision(f"read-only execute failed (rc={exe_res['returncode']}): {err_msg}", keep_observe=True)
+                    continue
+                return _finish('BUDGET_EXHAUSTED', blocked_reason=f"execute failed on revision {rev}: {err_msg[:300]}")
+
+            if exe_spec.get('extract_json'):
+                try:
+                    exe_vars = _extract_json_vars(
+                        combined, exe_spec['extract_json'], cwd=work_dir, confine_roots=(rd, ws_resolved),
+                    )
+                    merged = _current_observed_vars()
+                    merged.update(exe_vars)
+                    rnd['observed_vars'] = merged
+                except ValueError as exc:
+                    state['observations']['execute'] = {'state': 'FAILED', 'ready': False, 'reason': str(exc)[:300]}
+                    _save_state(rd, state)
+                    continue
+
+            state['observations']['execute'] = {'state': 'SUCCEEDED', 'ready': False}
             _save_state(rd, state)
             continue
 
@@ -2894,33 +3245,39 @@ def run_procedure(
             _save_state(rd, state)
             continue
 
-        # 6. review (model critique & creative intervention gate)
+        # 6 (or 4 in read_only_investigation). review (model critique & intervention gate)
         if node_id == 'review':
             if state['model_calls_used'] >= state['max_model_calls']:
                 return _finish('BUDGET_EXHAUSTED', blocked_reason='max_model_calls exhausted before review')
             t0 = time.monotonic()
             rnd = state['current_round']
-            check_spec = steps_spec['verify'].get('check')
+            ver_step = steps_spec.get('verify') or {}
+            check_spec = ver_step.get('check')
             req_zero = bool(check_spec['require_zero_for_accept']) if check_spec else False
             rev_req = {
+                'mode': mode,
                 'procedure_id': pid,
                 'revision': rev,
                 'max_revisions': state['max_revisions'],
                 'target_file': state['target_file'],
                 'params': dict(clean_params),
                 'prompt': state['prompt'],
+                'observe_output': state['context'].get('observe_output', ''),
                 'baseline_artifact': state['context'].get('baseline_artifact'),
                 'before_artifact': rnd.get('before_artifact'),
                 'after_artifact': rnd.get('after_artifact'),
                 'crop_artifacts': list(rnd.get('crop_artifacts') or ()),
                 'dry_output': rnd.get('dry_output', ''),
                 'apply_output': rnd.get('apply_output', ''),
+                'execute_output': rnd.get('execute_output', ''),
+                'execute_artifact': rnd.get('execute_artifact'),
+                'prior_findings': list(state['context'].get('prior_findings') or ()),
                 'check_rc': rnd.get('check_rc'),
                 'check_output': rnd.get('check_output', ''),
                 'review_spec': deepcopy(steps_spec['review']),
                 'multimodal': bool(
                     (steps_spec['observe'].get('capture_artifact') or {}).get('multimodal')
-                    or (steps_spec['verify'].get('render') or {}).get('multimodal')
+                    or (ver_step.get('render') or {}).get('multimodal')
                 ),
             }
             try:
@@ -2955,7 +3312,7 @@ def run_procedure(
                 continue
 
             if verdict['action'] == 'escalate':
-                if not verdict['keep_edits'] and state['baseline_snapshot']:
+                if not is_read_only and not verdict['keep_edits'] and state['baseline_snapshot']:
                     if not allow_write:
                         return _finish(
                             'BLOCKED',
@@ -2967,7 +3324,7 @@ def run_procedure(
                         state['metrics']['rolled_back'] += 1
                 return _finish('ESCALATED_TO_FREE_AGENT', escalate_reason=verdict['reason'])
 
-            if verdict['rollback_before_refine'] and state['snapshots']:
+            if not is_read_only and verdict['rollback_before_refine'] and state['snapshots']:
                 if not allow_write:
                     return _finish(
                         'BLOCKED',
@@ -2978,8 +3335,12 @@ def run_procedure(
                 if sp.is_file():
                     _atomic_write_bytes(target_path, sp.read_bytes())
                     state['metrics']['rolled_back'] += 1
+            if is_read_only and rnd.get('execute_output'):
+                findings = list(state['context'].get('prior_findings') or ())
+                findings.append(f"[Round {rev}] {_bound_text(rnd['execute_output'], 4000)}")
+                state['context']['prior_findings'] = findings[-3:]
             if rev < state['max_revisions'] and state['model_calls_used'] < state['max_model_calls']:
-                _reset_for_next_revision(verdict['feedback'], keep_observe=False)
+                _reset_for_next_revision(verdict['feedback'], keep_observe=is_read_only)
                 continue
             return _finish(
                 'BUDGET_EXHAUSTED',
@@ -2994,7 +3355,14 @@ def run_procedure(
 # ---------------------------------------------------------------------------
 
 
-def _procedure_system_prompt(procedure_id: str) -> str:
+def _procedure_system_prompt(procedure_id: str, *, mode: str = DEFAULT_MODE) -> str:
+    if mode == 'read_only_investigation':
+        return (
+            f'You are the planning/review reasoning step inside tare read-only investigative procedure {procedure_id}. '
+            'The host executes all deterministic read-only CLI commands (observe, execute) and enforces target immutability; '
+            'you never run shell commands or modify target files here. '
+            'Return ONLY a single valid JSON object matching the requested schema (no prose outside JSON).'
+        )
     return (
         f'You are the planning/review reasoning step inside tare host-controlled procedure {procedure_id}. '
         'The host executes all deterministic CLI commands (observe, dry_run, apply, verify); '
@@ -3103,19 +3471,22 @@ def resolve_procedure_deployment(
 
 def _build_plan_prompt(req: dict) -> str:
     pspec = req['plan_spec']
+    mode = req.get('mode', DEFAULT_MODE)
     pfield = pspec['payload_field']
     param_line = ', '.join(f'{k}={v}' for k, v in sorted((req.get('params') or {}).items()))
     parts = [
-        f"Procedure: {req['procedure_id']} | Target: {req['target_file']}"
+        f"Procedure: {req['procedure_id']} (mode={mode}) | Target: {req['target_file']}"
         + (f' ({param_line})' if param_line else '')
         + f" (revision {req['revision']} of {req['max_revisions']}).",
         f"User request:\n{req['prompt']}",
         f"Host observe output:\n{_bound_text(req.get('observe_output', ''), 12000)}",
     ]
+    if req.get('prior_findings'):
+        parts.append('Prior investigation round output:\n' + '\n\n'.join(req['prior_findings']))
     if req.get('prior_feedback'):
         parts.append(f"Feedback from previous attempt:\n{_bound_text(req['prior_feedback'], 4000)}")
     if req.get('before_artifact') or req.get('baseline_artifact'):
-        parts.append('Attached image(s) show the current observed state before this edit round.')
+        parts.append('Attached image(s) show the current observed state before this round.')
     extra_keys = []
     if pspec.get('supports_crops'):
         extra_keys.append('"crops":[[x,y,w,h]]')
@@ -3128,23 +3499,56 @@ def _build_plan_prompt(req: dict) -> str:
             for flag, info in sorted((pspec.get('allowed_flags') or {}).items())
         )
         sample_val = '[{"flag":"--flag","args":["..."]}]'
-        guidance_prefix = f"Allowed CLI edit flags:\n{flag_lines}\n\n"
+        guidance_prefix = f"Allowed CLI flags:\n{flag_lines}\n\n"
     else:
         sample_val = '[...]' if pspec.get('payload_type') == 'list' else '{...}'
         guidance_prefix = ''
-    parts.append(
-        f"{guidance_prefix}Skill-specific planning guidance:\n{pspec['instructions']}\n\n"
-        'Respond with ONLY one JSON object:\n'
-        f'Option A (structured edit): {{"action":"edit","{pfield}":{sample_val}{extra_suffix},"rationale":"short reason"}}\n'
-        'Option B (if the request falls outside this procedure and requires free editing): '
-        '{"action":"escalate","reason":"why free editing is needed"}'
-    )
+    if mode == 'read_only_investigation':
+        parts.append(
+            f"{guidance_prefix}Skill-specific planning guidance:\n{pspec['instructions']}\n\n"
+            'Respond with ONLY one JSON object:\n'
+            f'Option A (run bounded read-only query/recipe): {{"action":"query","{pfield}":{sample_val},"rationale":"short reason"}}\n'
+            'Option B (if the host observe output already completely answers the user request with grounded facts): '
+            '{"action":"finish","summary":"grounded final answer citing observed facts and limits"}\n'
+            'Option C (if the request falls outside this read-only procedure): '
+            '{"action":"escalate","reason":"why free-agent investigation is needed"}'
+        )
+    else:
+        parts.append(
+            f"{guidance_prefix}Skill-specific planning guidance:\n{pspec['instructions']}\n\n"
+            'Respond with ONLY one JSON object:\n'
+            f'Option A (structured edit): {{"action":"edit","{pfield}":{sample_val}{extra_suffix},"rationale":"short reason"}}\n'
+            'Option B (if the request falls outside this procedure and requires free editing): '
+            '{"action":"escalate","reason":"why free editing is needed"}'
+        )
     return '\n\n'.join(parts)
 
 
 def _build_review_prompt(req: dict) -> str:
     rspec = req['review_spec']
+    mode = req.get('mode', DEFAULT_MODE)
     param_line = ', '.join(f'{k}={v}' for k, v in sorted((req.get('params') or {}).items()))
+    if mode == 'read_only_investigation':
+        parts = [
+            f"Review read-only investigation round {req['revision']} of {req['max_revisions']} for {req['procedure_id']} on {req['target_file']}"
+            + (f' ({param_line})' if param_line else '') + '.',
+            f"Original user request:\n{req['prompt']}",
+            f"Host execute output:\n{_bound_text(req.get('execute_output') or '', 16000)}",
+        ]
+        if req.get('prior_findings'):
+            parts.append('Prior investigation round output:\n' + '\n\n'.join(req['prior_findings']))
+        parts.append(
+            f"Skill-specific review guidance:\n{rspec['instructions']}\n\n"
+            'Respond with ONLY one JSON object:\n'
+            '- Accept (when the grounded evidence answers the request or honestly documents concrete limits/unknowns): '
+            '{"action":"accept","summary":"grounded findings citing observed facts, limits, and unknowns"}\n'
+            '- Refine via one more bounded query round: '
+            '{"action":"refine","feedback":"exact follow-up query or target needed"}\n'
+            '- Escalate to free-agent investigation: '
+            '{"action":"escalate","reason":"why free-agent tooling is needed"}'
+        )
+        return '\n\n'.join(parts)
+
     parts = [
         f"Review revision {req['revision']} of {req['max_revisions']} for {req['procedure_id']} on {req['target_file']}"
         + (f' ({param_line})' if param_line else '') + '.',
@@ -3186,7 +3590,6 @@ def make_model_hooks(
     if see_fn is None:
         from . import turn_engine
         see_fn = turn_engine.see
-    sys_prompt = _procedure_system_prompt(procedure_id)
 
     def _collect_existing(*candidates) -> list[Path]:
         out: list[Path] = []
@@ -3198,20 +3601,22 @@ def make_model_hooks(
         return out
 
     def plan_fn(req: dict) -> dict:
+        sys_p = _procedure_system_prompt(procedure_id, mode=req.get('mode', DEFAULT_MODE))
         imgs = _collect_existing(req.get('before_artifact') or req.get('baseline_artifact'))
         try:
-            raw = see_fn(deployment, _build_plan_prompt(req), imgs, timeout=timeout_s, system=sys_prompt, role=role)
+            raw = see_fn(deployment, _build_plan_prompt(req), imgs, timeout=timeout_s, system=sys_p, role=role)
         except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
             raise ValueError(f'PROCEDURE_MODEL_CALL_FAILED: {exc}') from exc
         return _extract_json_object(raw)
 
     def review_fn(req: dict) -> dict:
+        sys_p = _procedure_system_prompt(procedure_id, mode=req.get('mode', DEFAULT_MODE))
         imgs = (
             _collect_existing(req.get('baseline_artifact'), req.get('after_artifact'), *(req.get('crop_artifacts') or ()))
             if req.get('multimodal') else []
         )
         try:
-            raw = see_fn(deployment, _build_review_prompt(req), imgs, timeout=timeout_s, system=sys_prompt, role=role)
+            raw = see_fn(deployment, _build_review_prompt(req), imgs, timeout=timeout_s, system=sys_p, role=role)
         except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
             raise ValueError(f'PROCEDURE_MODEL_CALL_FAILED: {exc}') from exc
         return _extract_json_object(raw)
@@ -3327,12 +3732,14 @@ def render_procedure_receipt(receipt: dict) -> str:
         f"(plan={receipt['model_calls_plan']}, review={receipt['model_calls_review']}), "
         f"deterministic_steps={receipt['deterministic_steps_run']}, wall={receipt['wall_ms']} ms"
     )
+    if receipt.get('mode') == 'read_only_investigation':
+        lines.append(f"Mode: read_only_investigation (target_verified_unchanged={receipt.get('target_verified_unchanged')})")
     if receipt.get('check_rc') is not None:
         lines.append(f"Check: rc={receipt['check_rc']}")
     if receipt.get('final_summary'):
         lines.append(f"Summary: {receipt['final_summary']}")
     if receipt.get('escalate_reason'):
-        lines.append(f"Escalated to free editing: {receipt['escalate_reason']}")
+        lines.append(f"Escalated to free agent: {receipt['escalate_reason']}")
     if receipt.get('blocked_reason'):
         lines.append(f"Blocked: {receipt['blocked_reason']}")
     if receipt.get('awaiting_write_approval'):
@@ -3345,7 +3752,7 @@ def render_procedure_receipt(receipt: dict) -> str:
             'or `--resolution accept_disk` before resuming.'
         )
     arts = receipt.get('artifacts') or {}
-    for k in ('baseline_artifact', 'after_artifact', 'state_path'):
+    for k in ('baseline_artifact', 'after_artifact', 'execute_artifact', 'state_path'):
         if arts.get(k):
             lines.append(f'Artifact {k}: {arts[k]}')
     return '\n'.join(lines)

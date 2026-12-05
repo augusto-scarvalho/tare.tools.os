@@ -53,6 +53,12 @@ Every skill procedure compiles onto Tare's frozen `tare.tools/workflow-ir/1` and
 | 5 | `verify` | Host CLI | No | Render post-edit artifact/crops and run deterministic check command |
 | 6 | `review` | Model | No | Inspect baseline vs. after artifacts + check output; choose `accept`, `refine`, or `escalate` |
 
+For strictly non-mutating inspection/query CLIs (such as offline binary auditors, archive/asset inspectors, or static analyzers), `tare.tools/skill-procedure-spec/1` also supports **`mode: "read_only_investigation"`**, which compiles onto a 4-stage zero-mutation DAG (`observe -> plan -> execute -> review`):
+- Requires **zero** write capabilities (`mutating_nodes == []`) and never asks for `--approve-write`.
+- Verifies target file SHA-256 immutability before and after `observe` and `execute` (failing closed with `PROCEDURE_READ_ONLY_TARGET_MUTATED` if any byte changes).
+- Allows `plan` to either emit a structured read-only query/recipe payload (`{"action":"query", ...}`), return immediately (`{"action":"finish","summary":"..."}`) when `observe` already answered the request, or `escalate`.
+- In `contract_probe`, stages `{fixture_file}` (UTF-8 `fixture_content` or binary `fixture_content_base64`) inside a dedicated `input/` directory strictly outside `{work_dir}`, `{payload_file}`, and `{out_file}`, and enforces `expect_unchanged_fixture: true` on every step.
+
 ### Step 4 — Preview read-only first, then approve writes
 By default, `run-procedure` **fails closed before `apply`** — it runs `observe -> plan -> dry_run`, prints the dry-run preview, leaves your workspace byte-for-byte untouched, and stops with `awaiting_write_approval=true`:
 
