@@ -3861,8 +3861,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS binds optional read-only offline recon backends through deterministic closed-catalog plans without adding a parallel runtime.",
-      "size_bytes": 12773,
-      "sha256": "2f15511ee13ac03158b61c7dfebeb288f6addc031746d3da96a63efd3afd5218"
+      "size_bytes": 18510,
+      "sha256": "395329f6b528fb8b84c6d48c2391c7ae947e4b43dbe3808f29d76247a3ef0702"
     },
     {
       "name": "relay_benchmark.py",

@@ -86,6 +86,7 @@
         "relay/task_types.json",
         "relay/consumer_models.json",
         "relay/subscription_plans.json",
+        "relay/recon_assets/TareReconExport.java",
         "relay/recon_assets/tare_recon_export.py",
         "relay/recon_assets/SKILL.md"
       ],
