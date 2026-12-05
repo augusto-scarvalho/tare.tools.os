@@ -51,10 +51,11 @@ _TEXT_CODE_EXTS = frozenset({'.js', '.mjs', '.cjs', '.ts', '.py', '.json', '.tom
 DERIVER_SYSTEM = (
     'You are the read-only skill analyzer for tare (`tare.tools/skill-procedure-spec/1`). '
     'You inspect a skill\'s documentation and CLI source excerpts and decide whether it has a real, '
-    'deterministic local CLI edit/verify loop worth mechanizing into a pure-data procedure spec. '
+    'deterministic local CLI workflow worth mechanizing into a pure-data procedure spec: either '
+    '(1) `mode: "edit_target"` for a safe edit/dry-run/apply/verify loop, or '
+    '(2) `mode: "read_only_investigation"` for a strictly read-only inspect/query/recipe loop that never mutates target files. '
     'Never invent scripts, flags, or binaries that are not present in the provided inventory/files. '
-    'Separate deterministic host CLI steps (observe, dry_run, apply, verify) from creative/open model '
-    'reasoning (plan, review, and first-class escalate exits back to free agent editing). '
+    'Separate deterministic host CLI steps from open model reasoning (plan, review, and first-class escalate exits). '
     'Respond with ONLY a single valid JSON object (no prose outside JSON).'
 )
 
@@ -347,6 +348,9 @@ def _verify_snapshot_runtime_integrity(spec: dict, packet: dict, *, storage_root
 
 _SCHEMA_GUIDE = """Target schema (`tare.tools/skill-procedure-spec/1`) rules:
 - schema: exact string "tare.tools/skill-procedure-spec/1"
+- mode: optional, one of:
+  - "edit_target" (default when omitted): 6-stage file-editing loop (observe -> plan -> dry_run -> apply -> verify -> review)
+  - "read_only_investigation": 4-stage strictly non-mutating inspection/query loop (observe -> plan -> execute -> review) where target files are NEVER modified and verified byte-for-byte unchanged via SHA-256
 - procedure_id: "<tool>.<task>/v1" matching ^[a-z0-9][a-z0-9._-]{0,47}/v[1-9][0-9]*$
 - title (<= 160 chars), description (<= 1000 chars)
 - runner:
@@ -357,56 +361,63 @@ _SCHEMA_GUIDE = """Target schema (`tare.tools/skill-procedure-spec/1`) rules:
   - runtime_source_dirs: non-empty list of safe relative dirs containing executable code (e.g. ["bin", "src"] or ["src"])
   - runtime_source_exts: non-empty list of lowercase extensions (e.g. [".js", ".mjs"] or [".py"])
 - target:
-  - allowed_extensions: list of lowercase file suffixes the procedure edits (e.g. [".json"] or [".px.js"]), or [] if any
+  - allowed_extensions: list of lowercase file suffixes the procedure targets (e.g. [".json"] or [".px.js"]), or [] if any
   - single_file_diff_header: optional exact stdout line header emitted by dry_run before touched file lines (omit/null if none)
   - single_file_diff_line_pattern: optional regex with >=1 capture group for filename under header (omit/null if header is null)
 - parameters: object mapping param_name (^[a-z][a-z0-9_]{0,31}$) -> {"required": bool, "flag_safe": true, "description": "..."}
 - steps (ALL argv lists run with shell=False using ONLY declared template variables):
-  - observe:
-    - argv: allowed variables: {target_file}, {work_dir}, {param:<name>} ({work_dir} is a confined writable scratch dir outside workspace)
+  - observe (required in BOTH modes):
+    - out_filename (optional): plain filename (e.g. "observe.json") exposing {out_file} outside workspace
+    - argv: allowed variables: {target_file}, {work_dir}, {param:<name>}, and {out_file} if out_filename is set ({work_dir} is a confined writable scratch dir strictly outside workspace/target directory)
     - optional_args: list of {"when_param": "<name>", "argv": [...]}
-    - extract_json (optional): object mapping var_name -> dotted.json.path to extract from JSON stdout (exposes {observed:<var_name>} to followup/dry_run/apply/verify)
+    - extract_json (optional): object mapping var_name -> dotted.json.path to extract from JSON stdout/out_file (exposes {observed:<var_name>} to later steps)
     - followup_commands (optional, <= 2): list of {"name": "step_name", "argv": [... using {target_file}, {work_dir}, {observed:<var>}, {param:<name>}]} whose stdout is appended to observe output
     - capture_artifact (optional, omit/null for non-visual CLIs):
       {"filename": "baseline.png", "rev_filename": "rev_{rev}_before.png", "argv": [... using {target_file}, {artifact_path}, {work_dir}, {observed:<var>}, {param:<name>}], "magic_hex": "89504e470d0a1a0a", "multimodal": true, "optional": true}
       CRITICAL: rev_filename, verify.render.filename, and verify.crop.filename MUST NEVER collide with baseline filename!
-  - plan:
-    - instructions: concise skill-specific instructions for producing the structured edit payload AND when to return {"action":"escalate","reason":"..."}
-    - payload_format: "json_file" (default) OR "cli_flags" (for CLIs that take repeated edit flags like --set <k> <v> instead of a JSON file)
-    - payload_field: JSON key name (e.g. "ops", "patch", or "edits")
+  - plan (required in BOTH modes):
+    - instructions: self-contained skill-specific instructions (CRITICAL: the runtime plan model sees ONLY these instructions, NOT SKILL.md — so ALWAYS include exact required JSON field names, allowed op/field values, parameter bounds, and a compact concrete payload example) AND when to return {"action":"escalate","reason":"..."} (or {"action":"finish","summary":"..."} in read_only_investigation)
+    - payload_format: "json_file" (default) OR "cli_flags" (for CLIs that take repeated flags like --set <k> <v> instead of a JSON file)
+    - payload_field: JSON key name (e.g. "ops", "patch", "edits", or "recipe")
     - payload_type: "list" or "object" (MUST be "list" when payload_format == "cli_flags")
     - allowed_flags (REQUIRED when payload_format == "cli_flags", omitted for "json_file"):
       {"--flag": {"arity": 2, "description": "..."}} — model emits [{"flag":"--flag","args":["a","b"]}, ...]
     - max_payload_bytes: int (256..65536), max_payload_items: int (1..64)
     - supports_crops: bool, supports_allow: bool
-  - dry_run:
-    - argv: allowed variables: {target_file}, {payload_file}, {work_dir}, {observed:<var>}, {param:<name>}, plus standalone token "{payload_flags}" when payload_format == "cli_flags" (MUST NOT mutate {target_file}!)
-    - allow_flag: optional single CLI flag like "--allow" (or null)
-    - require_unchanged_target: true
-    - verify_single_file_diff: bool (true ONLY when target.single_file_diff_header is set)
-  - apply:
-    - argv: same variables as dry_run (MUST include standalone "{payload_flags}" when payload_format == "cli_flags")
-    - allow_flag: optional single CLI flag like "--allow" (or null)
-    - extract_json (optional): extract updated vars (e.g. new bundle path) from apply JSON stdout for verify
-  - verify (requires at least render OR check):
-    - render (optional): {"filename": "rev_{rev}_after.png", "argv": [... using {target_file}, {artifact_path}, {work_dir}, {observed:<var>}, {param:<name>}], "magic_hex": "89504e470d0a1a0a", "multimodal": true}
-    - crop (optional): {"filename": "rev_{rev}_crop_{crop_index}.png", "argv": [... using {target_file}, {artifact_path}, {crop_rect}, {work_dir}, {observed:<var>}, {param:<name>}]}
-    - check (optional): {"argv": [... using {target_file}, {work_dir}, {observed:<var>}, {param:<name>}], "require_zero_for_accept": true}
-  - review:
+  - When mode == "read_only_investigation" (DO NOT include dry_run, apply, or verify):
+    - execute (REQUIRED):
+      - out_filename (optional): plain filename template (e.g. "rev_{rev}_result.json") exposing {out_file} outside workspace
+      - argv: allowed variables: {target_file}, {payload_file}, {work_dir}, {observed:<var>}, {param:<name>}, {out_file} (if out_filename is set), plus standalone "{payload_flags}" when payload_format == "cli_flags" (MUST NOT mutate {target_file}!)
+      - extract_json (optional): extract vars from JSON output
+  - When mode == "edit_target" (default; DO NOT include execute):
+    - dry_run (REQUIRED):
+      - argv: allowed variables: {target_file}, {payload_file}, {work_dir}, {observed:<var>}, {param:<name>}, plus standalone token "{payload_flags}" when payload_format == "cli_flags" (MUST NOT mutate {target_file}!)
+      - allow_flag: optional single CLI flag like "--allow" (or null)
+      - require_unchanged_target: true
+      - verify_single_file_diff: bool (true ONLY when target.single_file_diff_header is set)
+    - apply (REQUIRED):
+      - argv: same variables as dry_run (MUST include standalone "{payload_flags}" when payload_format == "cli_flags")
+      - allow_flag: optional single CLI flag like "--allow" (or null)
+      - extract_json (optional): extract updated vars (e.g. new bundle path) from apply JSON stdout for verify
+    - verify (REQUIRED; requires at least render OR check):
+      - render (optional): {"filename": "rev_{rev}_after.png", "argv": [... using {target_file}, {artifact_path}, {work_dir}, {observed:<var>}, {param:<name>}], "magic_hex": "89504e470d0a1a0a", "multimodal": true}
+      - crop (optional): {"filename": "rev_{rev}_crop_{crop_index}.png", "argv": [... using {target_file}, {artifact_path}, {crop_rect}, {work_dir}, {observed:<var>}, {param:<name>}]}
+      - check (optional): {"argv": [... using {target_file}, {work_dir}, {observed:<var>}, {param:<name>}], "require_zero_for_accept": true}
+  - review (required in BOTH modes):
     - instructions: concise review criteria (what to verify in artifacts/output, when to accept, refine, or escalate)
-- budgets: {"default_max_revisions": 3, "hard_max_revisions": 5, "cmd_timeout_s": 45.0}
+- budgets: {"default_max_revisions": 3, "hard_max_revisions": 5, "cmd_timeout_s": 45.0} (up to 180.0 for heavier local tools)
 - contract_probe (runs in an isolated temp dir against the real CLI with ZERO project writes):
   - fixture_filename: plain filename (e.g. "probe.ext")
-  - fixture_content: tiny valid self-contained input file that the real CLI parses cleanly
+  - fixture_content OR fixture_content_base64 (provide exactly ONE): tiny valid self-contained input file (UTF-8 text or base64 binary <= 64 KiB) that the real CLI parses cleanly
   - payload_filename: plain filename distinct from fixture_filename (e.g. "probe_payload.json")
-  - payload_content: tiny valid JSON payload accepted by dry_run and apply that actually modifies fixture_content (for cli_flags: JSON list of [{"flag":"...","args":[...]}])
+  - payload_content: tiny valid JSON payload accepted by the CLI (for edit_target: modifies fixture_content; for read_only_investigation: runs a real read-only query/recipe without modifying fixture_content; for cli_flags: JSON list of [{"flag":"...","args":[...]}])
   - steps: 1..12 ordered steps testing the real CLI flags, each with:
-    {"name": "step_id", "argv": [... using ONLY {fixture_file}, {payload_file}, {work_dir}, {observed:<var>}, "{payload_flags}" (if cli_flags), and {out_file} if out_filename is set — NEVER literal paths],
+    {"name": "step_id", "argv": [... using ONLY {fixture_file}, {payload_file}, {work_dir}, {observed:<var>}, "{payload_flags}" (if cli_flags), and {out_file} if out_filename is set — NEVER literal paths or "/" separators],
      "extract_json": optional dict to feed {observed:<var>} into later probe steps,
      "expect_rc": 0, "expect_stdout_contains": optional string, "expect_unchanged_fixture": bool,
-     "expect_changed_fixture": bool, "verify_single_file_diff": bool, "out_filename": optional filename,
+     "expect_changed_fixture": bool (FORBIDDEN in read_only_investigation mode), "verify_single_file_diff": bool, "out_filename": optional filename,
      "expect_out_magic_hex": optional hex string (only when out_filename is set)}
-    NOTE: A single probe step CANNOT set both expect_unchanged_fixture=true and expect_changed_fixture=true."""
+    NOTE: In read_only_investigation mode, {fixture_file} is staged in a separate input/ folder strictly outside {work_dir}, {payload_file}, and {out_file}, and EVERY probe step enforces expect_unchanged_fixture=true."""
 
 
 def _build_derivation_prompt(packet: dict, *, prior_error: str | None = None, prior_spec: dict | None = None) -> str:
@@ -442,7 +453,8 @@ def _build_derivation_prompt(packet: dict, *, prior_error: str | None = None, pr
 
     parts.append(
         'Respond with ONLY ONE valid JSON object:\n'
-        'Option A — Skill HAS a concrete deterministic local CLI edit/dry-run/apply/verify loop:\n'
+        'Option A — Skill HAS a concrete deterministic local CLI loop (either `mode: "edit_target"` with dry-run/apply/verify, '
+        'OR `mode: "read_only_investigation"` with strictly read-only observe/execute query or recipe commands):\n'
         '{\n'
         '  "action": "spec",\n'
         '  "analysis": {\n'
@@ -452,7 +464,7 @@ def _build_derivation_prompt(packet: dict, *, prior_error: str | None = None, pr
         '  },\n'
         '  "spec": { ... valid tare.tools/skill-procedure-spec/1 object ... }\n'
         '}\n'
-        'Option B — Skill is pure prose/methodology or lacks a safe deterministic dry-run/apply CLI loop:\n'
+        'Option B — Skill is pure prose/methodology or lacks a safe deterministic local CLI loop:\n'
         '{\n'
         '  "action": "decline",\n'
         '  "reason": "concrete explanation of why this skill should remain a free-agent skill"\n'
