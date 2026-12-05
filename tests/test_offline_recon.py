@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import struct
 import sys
@@ -382,8 +383,9 @@ def test_rcn01_skill_snapshot_and_functions_structural_partial(tmp_path: Path) -
     assert snap['inert_only'] is True
     assert len(snap['sha256']) == 64
 
-    # Wheel-packaged assets mirror the skill snapshot and include the Ghidra postScript.
+    # Wheel-packaged assets mirror the skill snapshot and include both Java and Python Ghidra postScripts.
     repo_root = Path(__file__).resolve().parents[1]
+    assert (repo_root / 'relay' / 'recon_assets' / 'TareReconExport.java').is_file()
     assert (repo_root / 'relay' / 'recon_assets' / 'tare_recon_export.py').is_file()
     assert (repo_root / 'relay' / 'recon_assets' / 'SKILL.md').read_bytes() == (
         repo_root / 'skills' / 'offline-binary-recon' / 'SKILL.md'
@@ -426,13 +428,18 @@ def test_rcn01_ghidra_binding_unavailable_success_stale_reject_and_timeout(
     fake_headless.write_text('@echo off\n', encoding='utf-8')
     monkeypatch.setattr(recon_ghidra, 'detect_ghidra_backend', lambda ghidra_home=None: {
         'backend': 'ghidra-headless', 'available': True, 'headless_path': str(fake_headless),
-        'java_path': 'java', 'postscript_path': str(recon_ghidra._bundled_postscript_dir() / 'tare_recon_export.py'),
+        'java_path': 'java', 'postscript_path': str(recon_ghidra._bundled_postscript_dir() / 'TareReconExport.java'),
         'reason': None,
     })
 
     def _fake_subprocess_ok(argv, **kwargs):
         assert kwargs.get('shell') is False
+        assert kwargs.get('stdin') is recon_ghidra.subprocess.DEVNULL
         assert '-readOnly' in argv
+        assert '-librarySearchPaths' in argv
+        assert '-analysisTimeoutPerFile' in argv
+        assert argv[argv.index('-postScript') + 1] == 'TareReconExport.java'
+        assert not any(part.startswith('.') for part in Path(argv[1]).parts)
         plan_path = Path(argv[argv.index('-postScript') + 2])
         out_path = Path(argv[argv.index('-postScript') + 3])
         assert not out_path.exists()  # stale output must be cleared before launch
@@ -440,7 +447,7 @@ def test_rcn01_ghidra_binding_unavailable_success_stale_reject_and_timeout(
         out_path.write_text(json.dumps({
             'schema': 'tare.tools/ghidra-recon-export/1',
             'backend': 'ghidra-headless',
-            'ghidra_version': '11.2',
+            'ghidra_version': '12.2',
             'target_sha256': plan['target_sha256'],
             'plan_nonce': plan['plan_nonce'],
             'read_only': True,
@@ -459,7 +466,8 @@ def test_rcn01_ghidra_binding_unavailable_success_stale_reject_and_timeout(
         return _Proc()
 
     monkeypatch.setattr(recon_ghidra.subprocess, 'run', _fake_subprocess_ok)
-    cust_ok = tmp_path / 'cust_ghidra_ok'
+    # Use a dot-prefixed custody path (.tare) to verify dot-free Ghidra project staging works.
+    cust_ok = tmp_path / '.tare' / 'cust_ghidra_ok'
     rep_ok = recon.run_offline_recon(
         target, cust_ok, backend='ghidra', queries=('inventory', 'functions'),
     )
@@ -474,7 +482,7 @@ def test_rcn01_ghidra_binding_unavailable_success_stale_reject_and_timeout(
     def _fake_subprocess_stale_noop(argv, **kwargs):
         class _Proc:
             returncode = 0
-            stdout = ''
+            stdout = 'ERROR SCRIPT FAILED'
             stderr = ''
         return _Proc()
 
@@ -491,6 +499,92 @@ def test_rcn01_ghidra_binding_unavailable_success_stale_reject_and_timeout(
     assert rep_to['status'] == 'INCONCLUSIVE'
     assert rep_to['timeout'] is True
     assert ic.validate_closure_report(rep_to) == []
+
+    # 5. Ghidra -analysisTimeoutPerFile expiration reported by HeadlessScript MUST close INCONCLUSIVE (never COMPLETE).
+    def _fake_subprocess_analysis_timeout(argv, **kwargs):
+        ps_idx = argv.index('-postScript')
+        plan = json.loads(Path(argv[ps_idx + 2]).read_text(encoding='utf-8'))
+        Path(argv[ps_idx + 3]).write_text(json.dumps({
+            'schema': 'tare.tools/ghidra-recon-export/1',
+            'backend': 'ghidra-headless',
+            'ghidra_version': '12.2',
+            'analysis_timed_out': True,
+            'target_sha256': plan['target_sha256'],
+            'plan_nonce': plan['plan_nonce'],
+            'read_only': True,
+            'results': {
+                'inventory': {'format': 'PE', 'architecture': 'x86', 'endianness': 'little', 'section_count': 2, 'function_count': 1},
+            },
+            'unknowns': [],
+        }), encoding='utf-8')
+        class _Proc:
+            returncode = 0
+            stdout = 'INFO Analysis timed out'
+            stderr = ''
+        return _Proc()
+
+    monkeypatch.setattr(recon_ghidra.subprocess, 'run', _fake_subprocess_analysis_timeout)
+    rep_ato = recon.run_offline_recon(target, tmp_path / 'cust_ghidra_ato', backend='ghidra', queries=('inventory',))
+    assert rep_ato['status'] == 'INCONCLUSIVE'
+    assert rep_ato['timeout'] is True
+    assert any('timed out' in u.lower() for u in rep_ato['unknowns'])
+    assert ic.validate_closure_report(rep_ato) == []
+
+    # 6. Dot-prefixed custody with input located directly inside tempfile.gettempdir() stages outside target.parent.
+    staged_projects: list[Path] = []
+    def _fake_subprocess_temp_input(argv, **kwargs):
+        proj = Path(argv[1]).resolve()
+        staged_projects.append(proj)
+        assert not any(part.startswith('.') for part in proj.parts)
+        assert proj != target.parent.resolve() and not proj.is_relative_to(target.parent.resolve())
+        ps_idx = argv.index('-postScript')
+        plan = json.loads(Path(argv[ps_idx + 2]).read_text(encoding='utf-8'))
+        Path(argv[ps_idx + 3]).write_text(json.dumps({
+            'schema': 'tare.tools/ghidra-recon-export/1',
+            'backend': 'ghidra-headless',
+            'ghidra_version': '12.2',
+            'analysis_timed_out': False,
+            'target_sha256': plan['target_sha256'],
+            'plan_nonce': plan['plan_nonce'],
+            'read_only': True,
+            'results': {
+                'inventory': {'format': 'PE', 'architecture': 'x86', 'endianness': 'little', 'section_count': 2, 'function_count': 1},
+            },
+            'unknowns': [],
+        }), encoding='utf-8')
+        class _Proc:
+            returncode = 0
+            stdout = 'INFO ok'
+            stderr = ''
+        return _Proc()
+
+    monkeypatch.setattr(recon_ghidra.tempfile, 'gettempdir', lambda: str(target.parent))
+    monkeypatch.setattr(recon_ghidra.subprocess, 'run', _fake_subprocess_temp_input)
+    rep_temp = recon.run_offline_recon(target, tmp_path / '.tare' / 'cust_temp_input', backend='ghidra', queries=('inventory',))
+    assert rep_temp['status'] == 'COMPLETE'
+    assert staged_projects and not staged_projects[0].exists()
+    assert ic.validate_closure_report(rep_temp) == []
+
+
+def test_rcn01_ghidra_detects_java_from_launch_properties_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_jdk = tmp_path / 'jdk-25'
+    java_bin = fake_jdk / 'bin' / ('java.exe' if os.name == 'nt' else 'java')
+    java_bin.parent.mkdir(parents=True)
+    java_bin.write_bytes(b'java')
+    fake_ghidra = tmp_path / 'ghidra_12'
+    sup = fake_ghidra / 'support'
+    sup.mkdir(parents=True)
+    (sup / ('analyzeHeadless.bat' if os.name == 'nt' else 'analyzeHeadless')).write_text('echo ok\n', encoding='utf-8')
+    (sup / 'launch.properties').write_text(f'JAVA_HOME_OVERRIDE={fake_jdk}\n', encoding='utf-8')
+
+    monkeypatch.delenv('JAVA_HOME', raising=False)
+    monkeypatch.setattr(recon_ghidra.shutil, 'which', lambda name: None)
+    probe = recon_ghidra.detect_ghidra_backend(ghidra_home=fake_ghidra)
+    assert probe['available'] is True
+    assert Path(probe['java_path']).resolve() == java_bin.resolve()
+    assert Path(probe['postscript_path']).name == 'TareReconExport.java'
 
 
 def test_rcn18_export_bundle_integrity_and_canary_promotion_rules(tmp_path: Path) -> None:
