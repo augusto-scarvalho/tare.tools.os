@@ -146,6 +146,31 @@ def no_file_sandbox_why():
     return f'Implementer file confinement is unavailable: {no_file_sandbox_error.rstrip(".")}.'
 
 
+def _probe_vendor_cli_sandbox_cached():
+    from compute_plane.vendor_cli_sandbox import probe_vendor_cli_sandbox
+    return probe_vendor_cli_sandbox()
+
+
+def vendor_cli_sandbox_status():
+    """Return honest OS transport-sandbox status for official vendor CLIs (Claude Code, Codex, AGY)."""
+    from compute_plane.vendor_cli_sandbox import resolve_sandbox_mode
+    try:
+        mode = resolve_sandbox_mode()
+    except ValueError as error:
+        return {'mode': 'invalid', 'available': False, 'backend': None, 'network': None,
+                'env_scrubbed': True, 'reason': str(error)[:200]}
+    if mode == 'off':
+        return {'mode': 'off', 'available': False, 'backend': None, 'network': None,
+                'env_scrubbed': True, 'reason': 'disabled_by_config'}
+    try:
+        probe = _probe_vendor_cli_sandbox_cached()
+    except Exception as error:
+        return {'mode': mode, 'available': False, 'backend': None, 'network': None,
+                'env_scrubbed': True, 'reason': (str(error) or type(error).__name__)[:200]}
+    return {'mode': mode, 'available': bool(probe.get('available')), 'backend': probe.get('backend'),
+            'network': probe.get('network'), 'env_scrubbed': True, 'reason': probe.get('reason')}
+
+
 def _path_names_secret(target: Path, roots: dict[str, Path]) -> bool:
     resolved = Path(target).resolve(strict=False)
     for root in roots.values():

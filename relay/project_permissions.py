@@ -256,6 +256,37 @@ LOCAL_WORK_ASKED = ("This does not apply to checks of a local model's work (loca
                     'implementer): those are asked about each turn, and never run outside without the TUI.')
 
 
+def vendor_cli_isolation():
+    """Honest transport-sandbox status line for official vendor inference CLIs (Claude Code, Codex, AGY)."""
+    from .command_protection import vendor_cli_sandbox_status
+    status = vendor_cli_sandbox_status()
+    mode = status.get('mode', 'auto')
+    reason = status.get('reason')
+    if mode == 'off':
+        return ['Vendor CLIs (Claude Code, Codex, AGY): OS sandbox off (TARE_VENDOR_CLI_SANDBOX=off); '
+                'environment scrubbed (ambient secrets stripped).']
+    if status.get('available'):
+        backend = status.get('backend')
+        req_note = ' Mode: required (fails closed if unavailable).' if mode == 'required' else ''
+        if backend == 'windows-mxc':
+            return ['Vendor CLIs (Claude Code, Codex, AGY): in the Windows sandbox (windows-mxc, public-egress; '
+                    'loopback, LAN and Tailscale blocked, credentials and cross-vendor folders denied, '
+                    'environment scrubbed).' + req_note]
+        if backend == 'linux-bwrap':
+            return ['Vendor CLIs (Claude Code, Codex, AGY): in the Linux sandbox (linux-bwrap, host-egress; '
+                    'mount allowlist, credential and cross-vendor masks, seccomp/namespaces, '
+                    'environment scrubbed).' + req_note]
+        return [f'Vendor CLIs (Claude Code, Codex, AGY): in the OS sandbox ({backend}, {status.get("network")}; '
+                'environment scrubbed).' + req_note]
+    if mode == 'required':
+        detail = f': {reason}' if reason else '.'
+        return ['Vendor CLIs (Claude Code, Codex, AGY): OS sandbox required (TARE_VENDOR_CLI_SANDBOX=required) '
+                'but unavailable on this host — vendor CLI calls fail closed (CLI_SANDBOX_UNAVAILABLE)' + detail]
+    detail = f' — {reason}' if reason else '.'
+    return ['Vendor CLIs (Claude Code, Codex, AGY): not OS-sandboxed on this host '
+            '(environment scrubbed; ephemeral cwd)' + detail]
+
+
 def permissions_view(directory, project, control_root, *, session=None, pending=None, judges_off=False,
                      local_only=False, local_model=False):
     """local_model: the selected model of the next session is local (a saved session's own model decides there)."""
@@ -393,6 +424,7 @@ def permissions_view(directory, project, control_root, *, session=None, pending=
                          'in reach. A local model never gets it. An Action review runs commands in the sandbox.')
     effective += check_isolation(defaults, protection, saved=bool(session),
                                  read_only=role != 'implementer' if pending is not None and not session else None)
+    effective += vendor_cli_isolation()
     if not session:
         effective.append('The new-session verifier field is separate; saved conversations keep their original checks.')
     instruction_policy = (config.get('project_admission') if session else

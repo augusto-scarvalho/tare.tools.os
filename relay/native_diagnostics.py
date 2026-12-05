@@ -185,6 +185,11 @@ def doctor(*, deployment=None, deployment_name=None, receipt_path=None, root=Non
         result['aider_package_present'] = util.find_spec('aider') is not None
     except (ImportError, ValueError):
         result['aider_package_present'] = None
+    try:
+        from .command_protection import vendor_cli_sandbox_status
+        result['vendor_cli_sandbox'] = vendor_cli_sandbox_status()
+    except Exception as error:
+        result['vendor_cli_sandbox'] = {'status': 'UNAVAILABLE', 'error_type': type(error).__name__}
     for name, configured, inspect in (
         ('profile', deployment is not None or deployment_name is not None,
          lambda: profile(import_module('relay.native_catalog').select(deployment_name, deployment))),

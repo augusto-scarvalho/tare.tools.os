@@ -131,8 +131,10 @@ class _AgyListing(list):
 
 def agy_listing(executable):
     """The model ids `agy models` prints for the signed-in account (no model call): one 'id<TAB>Display' per line."""
+    from compute_plane.vendor_cli_sandbox import strict_cli_env
     done = subprocess.run([executable, 'models'], capture_output=True, text=True, timeout=60,
-                          stdin=subprocess.DEVNULL, cwd=str(Path(executable).absolute().parent))
+                          stdin=subprocess.DEVNULL, cwd=str(Path(executable).absolute().parent),
+                          env=strict_cli_env('cli://agy'))
     if done.returncode:
         raise OSError(f'agy models exited {done.returncode}')
     ids, saw_rows = [], False
@@ -494,8 +496,10 @@ def logged_in(endpoint, executable):
     if endpoint not in LOGIN:
         return None
     try:
+        from compute_plane.vendor_cli_sandbox import strict_cli_env
         done = subprocess.run([executable, *LOGIN[endpoint][0]], capture_output=True, text=True, timeout=20,
-                              stdin=subprocess.DEVNULL, cwd=str(Path(executable).absolute().parent))
+                              stdin=subprocess.DEVNULL, cwd=str(Path(executable).absolute().parent),
+                              env=strict_cli_env(endpoint))
     except (OSError, subprocess.SubprocessError):
         return None
     if endpoint == 'cli://claude':

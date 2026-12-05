@@ -1919,13 +1919,10 @@ def describe_files(paths, emit, *, question=None, on_vision=None, cancelled=None
     return f'\n\nAttached image(s), described by {name} because you cannot see them:\n{text}'
 
 
-def cli_env():
-    """The official CLIs own their login: no API key or provider redirect may reroute a vision call."""
-    env = dict(os.environ)
-    for key in ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK',
-                'CLAUDE_CODE_USE_VERTEX', 'GOOGLE_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'OPENAI_BASE_URL'):
-        env.pop(key, None)
-    return env
+def cli_env(endpoint=None):
+    """The official CLIs own their login: strict allowlist strips ambient secrets and provider redirects."""
+    from compute_plane.vendor_cli_sandbox import strict_cli_env
+    return strict_cli_env(endpoint)
 
 
 def _kill_subprocess_tree(proc):
@@ -2116,6 +2113,12 @@ def see(deployment, prompt, paths, timeout=240, *, system=VISION_SYSTEM, role='v
         raise InterruptedError('VISION_CANCELLED')
     cli, model = deployment['native_cli']['executable'], deployment['native_profile']['model']
     endpoint = deployment['native_profile']['endpoint']
+    if endpoint in {'cli://codex', 'cli://claude', 'cli://agy'}:
+        from compute_plane.vendor_cli_sandbox import resolve_sandbox_mode
+        if resolve_sandbox_mode() == 'required':
+            raise RuntimeError(
+                'CLI_SANDBOX_UNAVAILABLE: vision CLI helper is not OS-sandboxed while TARE_VENDOR_CLI_SANDBOX=required'
+            )
     with tempfile.TemporaryDirectory(prefix='tare-vision-') as folder:
         root = Path(folder)
         if endpoint == 'cli://codex':
@@ -2126,7 +2129,7 @@ def see(deployment, prompt, paths, timeout=240, *, system=VISION_SYSTEM, role='v
                     '-o', str(answer), '-', *(a for p in paths for a in ('-i', str(p)))]  # -i is variadic
             _run_cancellable_subprocess(
                 argv, input_bytes=full_prompt.encode('utf-8'), cwd=folder, timeout=timeout,
-                env=cli_env(), cancelled=cancelled,
+                env=cli_env(endpoint), cancelled=cancelled,
             )
             text = answer.read_text(encoding='utf-8').strip() if answer.exists() else ''
         elif endpoint == 'cli://claude':
@@ -2139,7 +2142,7 @@ def see(deployment, prompt, paths, timeout=240, *, system=VISION_SYSTEM, role='v
                     '--system-prompt', system]  # not Claude Code's prompt, with tools it cannot use
             out = _run_cancellable_subprocess(
                 argv, input_bytes=(json.dumps(message) + '\n').encode(), cwd=folder, timeout=timeout,
-                env=cli_env(), cancelled=cancelled,
+                env=cli_env(endpoint), cancelled=cancelled,
             )
             rows = [json.loads(line) for line in out.stdout.decode('utf-8', 'replace').splitlines()
                     if line.startswith('{')]
@@ -2165,7 +2168,7 @@ def see(deployment, prompt, paths, timeout=240, *, system=VISION_SYSTEM, role='v
                     '--print-timeout', f'{timeout}s', '--output-format', 'stream-json', '--input-format', 'stream-json']
             out = _run_cancellable_subprocess(
                 argv, input_bytes=(json.dumps({'event': 'user', 'message': {'content': request}}) + '\n').encode(),
-                cwd=folder, timeout=timeout + 30, env=cli_env(), cancelled=cancelled,
+                cwd=folder, timeout=timeout + 30, env=cli_env(endpoint), cancelled=cancelled,
             )
             rows = [json.loads(line) for line in out.stdout.decode('utf-8', 'replace').splitlines()
                     if line.startswith('{')]
