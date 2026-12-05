@@ -46,6 +46,16 @@ def test_supersession_guard_prevents_wrong_version_and_contradiction_pairs_count
     assert 'old' not in sel1['selected_ids']
     assert 'old' in sel1['superseded_excluded_ids']
 
+    # Explicit expansion must NEVER re-admit superseded `old` alongside active `new` even with extra budget.
+    exp_sup = es.expand_evidence_set(sel1, cands1, ['old'], extra_budget_bytes=155)
+    assert set(exp_sup['selected_ids']) == {'new', 'rev'}
+    assert 'old' not in exp_sup['selected_ids']
+    assert exp_sup['expansion_refused']['old'] == 'superseded_by:new'
+    # Even if `candidates` omits `new`, selection's active `selected`/`superseded_excluded_ids` still blocks `old`.
+    exp_trimmed = es.expand_evidence_set(sel1, [cands1[0]], ['old'], extra_budget_bytes=155)
+    assert 'old' not in exp_trimmed['selected_ids']
+    assert exp_trimmed['expansion_refused']['old'] == 'superseded_by:new'
+
     # 2. Contradiction bundling: claim + counter_evidence pair together instead of redundant claim fluff.
     q2 = 'Did the implementer claim tests passed on ci_watch.py, or did the audit contradict it?'
     cands2 = [

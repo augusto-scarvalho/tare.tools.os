@@ -532,12 +532,23 @@ def expand_evidence_set(
     *,
     extra_budget_bytes: int = 0,
 ) -> dict[str, Any]:
-    """Deterministically expand omitted refs from a recoverable shortlist (`DEC-06`) without re-running retrieval."""
+    """Deterministically expand omitted refs from a recoverable shortlist (`DEC-06`) without re-running retrieval.
+
+    Never re-admits superseded/obsolete revisions alongside newer active evidence (`wrong_version` guard).
+    """
     if type(extra_budget_bytes) is not int or extra_budget_bytes < 0:
         raise ValueError('extra_budget_bytes must be a non-negative integer')
     by_id = {str(c['id']): dict(c) for c in candidates if isinstance(c, dict) and c.get('id')}
     selected = [dict(c) for c in (selection.get('selected') or ()) if isinstance(c, dict)]
     selected_ids = {str(c['id']) for c in selected if c.get('id')}
+    # Combine already-selected evidence and candidate pool so supersession holds even on trimmed candidate lists.
+    combined_by_id = {**by_id, **{str(c['id']): c for c in selected if c.get('id')}}
+    superseded_map = _supersession_map(list(combined_by_id.values()))
+    recorded_superseded = {str(x) for x in (selection.get('superseded_excluded_ids') or ()) if x}
+    for ref in (selection.get('expandable_refs') or ()):
+        if isinstance(ref, dict) and str(ref.get('reason_omitted') or '').startswith('superseded_by:') and ref.get('id'):
+            recorded_superseded.add(str(ref['id']))
+
     budget_limit = int(selection.get('budget_bytes') or 0) + extra_budget_bytes
     bytes_used = int(selection.get('bytes_used') or 0)
     added: list[str] = []
@@ -546,6 +557,12 @@ def expand_evidence_set(
     for eid in expand_ids:
         key = str(eid)
         if key in selected_ids:
+            continue
+        if key in superseded_map or key in recorded_superseded:
+            refused[key] = (
+                f"superseded_by:{','.join(superseded_map[key])}"
+                if key in superseded_map else 'superseded_excluded'
+            )
             continue
         cand = by_id.get(key)
         if cand is None:
@@ -566,6 +583,7 @@ def expand_evidence_set(
         'bytes_used': bytes_used,
         'selected_ids': [c['id'] for c in selected],
         'selected': selected,
+        'superseded_excluded_ids': sorted(recorded_superseded | set(superseded_map)),
         'expanded_ids': [*list(selection.get('expanded_ids') or ()), *added],
         'expansion_refused': refused,
         'expandable_refs': [r for r in (selection.get('expandable_refs') or ()) if r.get('id') not in selected_ids],
