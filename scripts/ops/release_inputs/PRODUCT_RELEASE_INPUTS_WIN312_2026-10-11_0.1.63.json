@@ -85,7 +85,9 @@
         "relay/model_lines.json",
         "relay/task_types.json",
         "relay/consumer_models.json",
-        "relay/subscription_plans.json"
+        "relay/subscription_plans.json",
+        "relay/recon_assets/tare_recon_export.py",
+        "relay/recon_assets/SKILL.md"
       ],
       "package": "tare-tools-os",
       "version": "0.1.63"

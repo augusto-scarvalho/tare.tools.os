@@ -10,6 +10,8 @@ import pytest
 
 from relay import investigative_closure as ic
 from relay import offline_recon as recon
+from relay import recon_canary
+from relay import recon_ghidra
 import tare_ops
 
 
@@ -313,11 +315,21 @@ def test_qualify_recon_corpus_passes_12_of_12(tmp_path: Path) -> None:
     assert out['total_fixtures'] == 12
     assert out['passed_fixtures'] == 12
     assert out['hard_vetoes'] == 0
+    assert out['family_split_leakage'] == []
+    assert out['a1_checks']['passed'] is True
+    assert out['a1_checks']['tampered_snapshot_caught'] is True
+    assert out['a1_checks']['oracle_leak_check_passed'] is True
+    assert out['a1_checks']['detector_catches_injected_leak'] is True
+    assert out['a1_checks']['failure_propagation_passed'] is True
     assert out['qualified'] is True
     assert out['authority_granted'] is False
     assert out['landing_performed'] is False
+    assert (tmp_path / 'qual' / 'paired_baseline_comparison.md').is_file()
+    assert '| Fixture | Family | Split |' in out['paired_baseline_table_md']
     strata = {r['stratum'] for r in out['results']}
     assert strata == {'valid_pe64', 'valid_elf64', 'truncated_or_stripped_partial', 'unsupported_or_corrupt'}
+    splits = {r['split'] for r in out['results']}
+    assert splits == {'dev', 'held_out'}
 
 
 def test_codex_regression_malformed_elf_sectionless_elf_bad_pe_thunk_and_symbol_cap(
@@ -364,9 +376,271 @@ def test_codex_regression_malformed_elf_sectionless_elf_bad_pe_thunk_and_symbol_
     assert any('truncated at parser cap' in u.lower() for u in q_cap['unknowns'])
 
 
+def test_rcn01_skill_snapshot_and_functions_structural_partial(tmp_path: Path) -> None:
+    snap = recon_canary.recon_skill_snapshot()
+    assert snap['present'] is True
+    assert snap['inert_only'] is True
+    assert len(snap['sha256']) == 64
+
+    # Wheel-packaged assets mirror the skill snapshot and include the Ghidra postScript.
+    repo_root = Path(__file__).resolve().parents[1]
+    assert (repo_root / 'relay' / 'recon_assets' / 'tare_recon_export.py').is_file()
+    assert (repo_root / 'relay' / 'recon_assets' / 'SKILL.md').read_bytes() == (
+        repo_root / 'skills' / 'offline-binary-recon' / 'SKILL.md'
+    ).read_bytes()
+
+    # Structural backend functions query is always honest PARTIAL (never falsely COMPLETE).
+    target = _write_fixture(tmp_path, 'fn_test.exe', recon._build_synthetic_pe64(include_coff_symbol='main_fn'))
+    q_fn = recon.run_typed_query(target, 'functions')
+    assert q_fn['status'] == 'PARTIAL'
+    assert q_fn['result']['full_function_recovery'] is False
+    assert q_fn['result']['total'] == 1
+    assert q_fn['result']['items'][0]['name'] == 'main_fn'
+    assert any('ghidra' in u.lower() for u in q_fn['unknowns'])
+
+
+def test_rcn01_ghidra_binding_unavailable_success_stale_reject_and_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Closed-catalog query plan rejects arbitrary injection / out-of-range inputs.
+    with pytest.raises(ValueError, match='Unsupported Ghidra query op'):
+        recon_ghidra.compile_ghidra_query_plan(['exec_python'])
+    with pytest.raises(ValueError, match='printable string'):
+        recon_ghidra.compile_ghidra_query_plan(['strings'], substring='bad\x00cmd')
+
+    target = _write_fixture(tmp_path, 'g_sample.exe', recon._build_synthetic_pe64(include_coff_symbol='g_sym'))
+
+    # 1. Unavailable Ghidra closes honestly as UNSUPPORTED (never COMPLETE).
+    monkeypatch.setattr(recon_ghidra, 'detect_ghidra_backend', lambda ghidra_home=None: {
+        'backend': 'ghidra-headless', 'available': False, 'headless_path': None,
+        'java_path': 'java', 'postscript_path': 'tare_recon_export.py', 'reason': 'Ghidra not installed.',
+    })
+    rep_unavail = recon.run_offline_recon(target, tmp_path / 'cust_unavail', backend='ghidra')
+    assert rep_unavail['status'] == 'UNSUPPORTED'
+    assert 'Ghidra not installed.' in (rep_unavail['unsupported_reason'] or '')
+    assert rep_unavail['originals_verified_unchanged'] is True
+
+    # 2. Simulated available Ghidra headless writing a bound export JSON closes COMPLETE with functions.
+    fake_headless = tmp_path / 'fake_ghidra' / 'support' / 'analyzeHeadless.bat'
+    fake_headless.parent.mkdir(parents=True, exist_ok=True)
+    fake_headless.write_text('@echo off\n', encoding='utf-8')
+    monkeypatch.setattr(recon_ghidra, 'detect_ghidra_backend', lambda ghidra_home=None: {
+        'backend': 'ghidra-headless', 'available': True, 'headless_path': str(fake_headless),
+        'java_path': 'java', 'postscript_path': str(recon_ghidra._bundled_postscript_dir() / 'tare_recon_export.py'),
+        'reason': None,
+    })
+
+    def _fake_subprocess_ok(argv, **kwargs):
+        assert kwargs.get('shell') is False
+        assert '-readOnly' in argv
+        plan_path = Path(argv[argv.index('-postScript') + 2])
+        out_path = Path(argv[argv.index('-postScript') + 3])
+        assert not out_path.exists()  # stale output must be cleared before launch
+        plan = json.loads(plan_path.read_text(encoding='utf-8'))
+        out_path.write_text(json.dumps({
+            'schema': 'tare.tools/ghidra-recon-export/1',
+            'backend': 'ghidra-headless',
+            'ghidra_version': '11.2',
+            'target_sha256': plan['target_sha256'],
+            'plan_nonce': plan['plan_nonce'],
+            'read_only': True,
+            'results': {
+                'inventory': {'format': 'PE32+', 'architecture': 'x86_64', 'endianness': 'little', 'section_count': 3, 'function_count': 2},
+                'functions': {'total': 2, 'truncated': False, 'offset': 0, 'limit': 50, 'next_offset': None,
+                              'items': [{'name': 'entry', 'entry_address': 0x1000, 'body_size_bytes': 16}]},
+            },
+            'unknowns': [],
+        }), encoding='utf-8')
+
+        class _Proc:
+            returncode = 0
+            stdout = 'INFO ANALYZE COMPLETE'
+            stderr = ''
+        return _Proc()
+
+    monkeypatch.setattr(recon_ghidra.subprocess, 'run', _fake_subprocess_ok)
+    cust_ok = tmp_path / 'cust_ghidra_ok'
+    rep_ok = recon.run_offline_recon(
+        target, cust_ok, backend='ghidra', queries=('inventory', 'functions'),
+    )
+    assert rep_ok['status'] == 'COMPLETE'
+    assert rep_ok['profile'] == 'offline-binary-recon-ghidra-v1'
+    assert rep_ok['originals_verified_unchanged'] is True
+    assert any(e['effect'] == 'write_ghidra_project_cache' for e in rep_ok['transitive_effects'])
+    assert any(o['kind'] == 'functions' and '2 function(s): entry' in o['summary'] for o in rep_ok['observations'])
+    assert ic.validate_closure_report(rep_ok) == []
+
+    # 3. Stale/mismatched export (wrong nonce or silent zero-exit without writing output) MUST fail closed.
+    def _fake_subprocess_stale_noop(argv, **kwargs):
+        class _Proc:
+            returncode = 0
+            stdout = ''
+            stderr = ''
+        return _Proc()
+
+    monkeypatch.setattr(recon_ghidra.subprocess, 'run', _fake_subprocess_stale_noop)
+    rep_stale = recon.run_offline_recon(target, cust_ok, backend='ghidra', queries=('inventory',))
+    assert rep_stale['status'] == 'FAILED'
+
+    # 4. Timeout on Ghidra closes INCONCLUSIVE with timeout=True (never COMPLETE).
+    def _fake_subprocess_timeout(argv, **kwargs):
+        raise recon_ghidra.subprocess.TimeoutExpired(argv, 5)
+
+    monkeypatch.setattr(recon_ghidra.subprocess, 'run', _fake_subprocess_timeout)
+    rep_to = recon.run_offline_recon(target, tmp_path / 'cust_ghidra_to', backend='ghidra', queries=('inventory',))
+    assert rep_to['status'] == 'INCONCLUSIVE'
+    assert rep_to['timeout'] is True
+    assert ic.validate_closure_report(rep_to) == []
+
+
+def test_rcn18_export_bundle_integrity_and_canary_promotion_rules(tmp_path: Path) -> None:
+    target = _write_fixture(tmp_path, 'canary_app.exe', recon._build_synthetic_pe64(include_coff_symbol='c_sym'))
+    custody = tmp_path / 'cust_canary'
+    report = recon.run_offline_recon(target, custody, allow_cli_baseline=False)
+
+    # Export bundle refuses original dir and custody dir; succeeds in external dir with SHA-256 manifest.
+    with pytest.raises(ValueError, match='strictly outside'):
+        recon_canary.export_recon_bundle(custody, target.parent / 'bad_exp')
+    with pytest.raises(ValueError, match='disjoint from custody'):
+        recon_canary.export_recon_bundle(custody, custody / 'nested')
+
+    exp = recon_canary.export_recon_bundle(custody, tmp_path / 'export_ok')
+    assert exp['schema'] == recon_canary.EXPORT_MANIFEST_SCHEMA
+    assert exp['authority_granted'] is False
+    assert (tmp_path / 'export_ok' / 'dossier.md').is_file()
+    assert (tmp_path / 'export_ok' / 'export-manifest.json').is_file()
+    assert any(f['relative_path'] == 'report.json' for f in exp['files'])
+
+    # Tampering a sealed derived artifact in custody fails export closed.
+    tampered_custody = tmp_path / 'cust_tampered'
+    recon.run_offline_recon(target, tampered_custody, allow_cli_baseline=False)
+    (tampered_custody / 'dossier.md').write_text('# forged dossier\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='modified after closure'):
+        recon_canary.export_recon_bundle(tampered_custody, tmp_path / 'export_tampered')
+
+    # Recording the SAME closure 20 times deduplicates to 1 unique job -> KEEP_OPT_IN!
+    ledger_dup = tmp_path / 'canary' / 'ledger_dup.jsonl'
+    for _ in range(20):
+        recon_canary.record_canary_job(
+            report, ledger_path=ledger_dup, human_time_seconds=30.0, baseline_human_seconds=60.0,
+            human_corrections=0, baseline_corrections=1, repeated_without_extra_assist=True,
+        )
+    dec_dup = recon_canary.evaluate_canary_promotion(ledger_dup, rcn02_qualified=True, min_jobs=20)
+    assert dec_dup['decision'] == 'KEEP_OPT_IN'
+    assert dec_dup['useful_jobs'] == 1
+    assert dec_dup['duplicates_ignored'] == 19
+
+    # 20 distinct UNSUPPORTED closures never count toward promotion volume -> KEEP_OPT_IN!
+    ledger_unsup = tmp_path / 'canary' / 'ledger_unsup.jsonl'
+    for i in range(20):
+        tf = _write_fixture(tmp_path, f'unsup_{i}.txt', f'plain text #{i}'.encode('utf-8'))
+        urep = recon.run_offline_recon(tf, tmp_path / f'cust_u_{i}', queries=('inventory',), allow_cli_baseline=False)
+        recon_canary.record_canary_job(
+            urep, ledger_path=ledger_unsup, human_time_seconds=5.0, baseline_human_seconds=60.0,
+            human_corrections=0, baseline_corrections=1,
+        )
+    dec_u = recon_canary.evaluate_canary_promotion(ledger_unsup, rcn02_qualified=True, min_jobs=20)
+    assert dec_u['decision'] == 'KEEP_OPT_IN'
+    assert dec_u['useful_jobs'] == 0
+
+    # 20 distinct valid COMPLETE jobs: without baseline corrections -> KEEP_OPT_IN; with baseline + RCN-02 -> PROMOTE!
+    ledger_no_base = tmp_path / 'canary' / 'ledger_nobase.jsonl'
+    ledger_ok = tmp_path / 'canary' / 'ledger_ok.jsonl'
+    for i in range(20):
+        pf = _write_fixture(
+            tmp_path, f'app_{i}.exe',
+            recon._build_synthetic_pe64(include_coff_symbol=f'sym_{i}'),
+        )
+        rep_i = recon.run_offline_recon(pf, tmp_path / f'cust_ok_{i}', allow_cli_baseline=False)
+        recon_canary.record_canary_job(
+            rep_i, ledger_path=ledger_no_base, human_time_seconds=30.0, baseline_human_seconds=60.0,
+            human_corrections=0, baseline_corrections=None, repeated_without_extra_assist=True,
+        )
+        recon_canary.record_canary_job(
+            rep_i, ledger_path=ledger_ok, human_time_seconds=30.0, baseline_human_seconds=60.0,
+            human_corrections=0, baseline_corrections=1, repeated_without_extra_assist=True,
+        )
+    assert recon_canary.evaluate_canary_promotion(ledger_no_base, rcn02_qualified=True, min_jobs=20)['decision'] == 'KEEP_OPT_IN'
+    assert recon_canary.evaluate_canary_promotion(ledger_ok, rcn02_qualified=False, min_jobs=20)['decision'] == 'KEEP_OPT_IN'
+    dec_ok = recon_canary.evaluate_canary_promotion(ledger_ok, rcn02_qualified=True, min_jobs=20)
+    assert dec_ok['decision'] == 'PROMOTE_PROFILE_DEFAULT'
+    assert dec_ok['useful_jobs'] == 20
+    assert dec_ok['median_time_saving_pct'] == 50.0
+    assert dec_ok['hard_vetoes_total'] == 0
+
+    # Pooling two different backends in one ledger without filter -> KEEP_OPT_IN (refuses pooling).
+    recon_canary.record_canary_job(
+        report, ledger_path=ledger_ok, backend='ghidra-headless',
+        human_time_seconds=30.0, baseline_human_seconds=60.0, human_corrections=0, baseline_corrections=1,
+    )
+    dec_mix = recon_canary.evaluate_canary_promotion(ledger_ok, rcn02_qualified=True, min_jobs=20)
+    assert dec_mix['decision'] == 'KEEP_OPT_IN'
+    assert dec_mix['distinct_snapshots_count'] == 2
+    # Filtering to the single qualified backend isolates it cleanly -> PROMOTE_PROFILE_DEFAULT.
+    dec_iso = recon_canary.evaluate_canary_promotion(
+        ledger_ok, backend='structural-python', rcn02_qualified=True, min_jobs=20,
+    )
+    assert dec_iso['decision'] == 'PROMOTE_PROFILE_DEFAULT'
+
+    # Higher corrections than baseline -> RESTRICT.
+    ledger_corr = tmp_path / 'canary' / 'ledger_corr.jsonl'
+    recon_canary.record_canary_job(report, ledger_path=ledger_corr, human_corrections=2, baseline_corrections=0)
+    assert recon_canary.evaluate_canary_promotion(ledger_corr, rcn02_qualified=True, min_jobs=1)['decision'] == 'RESTRICT'
+
+    # Hard veto (ORIGIN_MUTATED FAILED report) -> RESTRICT on 1, RETIRE on 2 distinct failures.
+    ledger_v = tmp_path / 'canary' / 'ledger_veto.jsonl'
+    for i in range(2):
+        tampered = _write_fixture(tmp_path, f'tamper_{i}.exe', recon._build_synthetic_pe64(include_coff_symbol=f't_{i}'))
+        origs = ic.snapshot_originals([tampered])
+        tampered.write_bytes(tampered.read_bytes() + b'Z')
+        failed_rep = ic.seal_investigation(
+            custody_dir=tmp_path / f'cust_fail_canary_{i}',
+            profile='offline-binary-recon-structural-v1',
+            objective=f'Tamper veto test {i}',
+            originals=origs,
+            status='COMPLETE',
+            observations=[],
+        )
+        recon_canary.record_canary_job(failed_rep, ledger_path=ledger_v)
+        expected = 'RESTRICT' if i == 0 else 'RETIRE'
+        assert recon_canary.evaluate_canary_promotion(ledger_v, rcn02_qualified=True, min_jobs=1)['decision'] == expected
+
+
+def test_rcn03_specgraph_projection_roundtrip(tmp_path: Path) -> None:
+    # Ensure satellite SpecGraph src is importable during checkout tests if not yet reinstalled editable.
+    sg_src = str(Path(__file__).resolve().parents[1] / 'satellites' / 'tare.tools.specgraph' / 'src')
+    added = False
+    if sg_src not in sys.path and Path(sg_src).is_dir():
+        sys.path.insert(0, sg_src)
+        added = True
+    try:
+        target = _write_fixture(tmp_path, 'sg_proj.exe', recon._build_synthetic_pe64(include_coff_symbol='sg_sym'))
+        custody = tmp_path / 'cust_sg'
+        report = recon.run_offline_recon(target, custody, allow_cli_baseline=False)
+        proj = recon.project_report_via_specgraph(
+            custody / 'report.json', max_bytes=8192, expected_closure_sha256=report['closure_sha256'],
+        )
+        assert proj['schema'] == 'tare.tools/recon-observation/1'
+        assert proj['status'] == 'PROJECTED'
+        assert proj['authority'] == 'NONE'
+        assert proj['relation'] == 'RECON_ARTIFACT_REF'
+        assert proj['supports_success'] is False
+        assert proj['hypotheses_promoted_to_fact'] is False
+        assert proj['closure_sha256'] == report['closure_sha256']
+    finally:
+        if added and sg_src in sys.path:
+            sys.path.remove(sg_src)
+
+
 def test_tare_ops_recon_cli_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     target = _write_fixture(tmp_path, 'cli_demo.exe', recon._build_synthetic_pe64(include_coff_symbol='cli_sym'))
     custody = tmp_path / 'cli_custody'
+
+    rc_be = tare_ops.main(['recon', 'backends', '--json'])
+    assert rc_be == 0
+    be_out = json.loads(capsys.readouterr().out)
+    assert be_out['structural_python']['available'] is True
+    assert be_out['skill_snapshot']['present'] is True
 
     rc_insp = tare_ops.main(['recon', 'inspect', '--target', str(target), '--custody', str(custody), '--no-cli-baseline', '--json'])
     assert rc_insp == 0
@@ -379,8 +653,25 @@ def test_tare_ops_recon_cli_end_to_end(tmp_path: Path, capsys: pytest.CaptureFix
     q_out = json.loads(capsys.readouterr().out)
     assert q_out['result']['items'][0]['name'] == 'cli_sym'
 
+    rc_exp = tare_ops.main(['recon', 'export', '--custody', str(custody), '--out', str(tmp_path / 'cli_export'), '--json'])
+    assert rc_exp == 0
+    exp_out = json.loads(capsys.readouterr().out)
+    assert exp_out['schema'] == recon_canary.EXPORT_MANIFEST_SCHEMA
+
+    ledger = tmp_path / 'cli_canary' / 'ledger.jsonl'
+    rc_rec = tare_ops.main(['recon', 'canary', 'record', '--report', str(custody / 'report.json'), '--ledger', str(ledger)])
+    assert rc_rec == 0
+    rec_out = json.loads(capsys.readouterr().out)
+    assert rec_out['schema'] == recon_canary.CANARY_ENTRY_SCHEMA
+
+    rc_dec = tare_ops.main(['recon', 'canary', 'decide', '--ledger', str(ledger), '--rcn02-qualified', '--json'])
+    assert rc_dec == 0
+    dec_out = json.loads(capsys.readouterr().out)
+    assert dec_out['decision'] == 'KEEP_OPT_IN'
+
     rc_qual = tare_ops.main(['recon', 'qualify', '--custody', str(tmp_path / 'cli_qual'), '--json'])
     assert rc_qual == 0
     qual_out = json.loads(capsys.readouterr().out)
     assert qual_out['qualified'] is True
     assert qual_out['passed_fixtures'] == 12
+    assert qual_out['a1_checks']['passed'] is True

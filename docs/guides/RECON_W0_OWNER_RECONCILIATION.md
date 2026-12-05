@@ -1,6 +1,6 @@
 # Offline Binary Recon — Wave W0 Owner Reconciliation & Investigative Closure (`RCN-00`)
 
-**Status:** `RCN-00` owner reconciliation and investigative closure contract implemented in `tare.tools.os`, together with the read-only offline structural PE/ELF baseline, 5 bounded typed JSON queries, and 12-fixture qualification harness (`relay/investigative_closure.py`, `relay/offline_recon.py`).
+**Status:** `RCN-00` owner reconciliation and investigative closure contract implemented in `tare.tools.os`, together with the `RCN-01` inert skill snapshot (`skills/offline-binary-recon/SKILL.md`) and deterministic Ghidra headless backend binding (`relay/recon_ghidra.py` + `scripts/ghidra/tare_recon_export.py`), the `RCN-02` 12-fixture family-grouped qualification suite with A1 checks and paired baseline comparison (`relay/offline_recon.py`), the `RCN-03` 6 closed-catalog typed JSON queries (`functions` included) and read-only SpecGraph projection (`specgraph.recon_evidence.project_recon_observation`, `tare recon project`), and the `RCN-18` artifact exporter and canary promotion evaluator (`relay/recon_canary.py`, `tare recon export|canary`).
 **Scope note:** `RCN-*` IDs are local planning labels from `Research/recon/tare-tools-recon-backlog-2026-11-23.json` and are **not** silently imported into `work-graph.json`.
 
 ---
@@ -9,9 +9,9 @@
 
 | Repository | Live HEAD Pin (2026-12-04) | Role in Offline Recon |
 |---|---|---|
-| `tare.tools.os` | `092613ed` | Lifecycle owner, investigative closure (`report + artifact_refs`), typed recon CLI (`tare recon`), skill/workflow composition |
+| `tare.tools.os` | `09680485` | Lifecycle owner, investigative closure (`report + artifact_refs`), typed recon CLI (`tare recon`), inert skill snapshot, Ghidra headless binding, canary promotion evaluator |
 | `tare.tools.kernel` | `632776c3` | Execution custody, `custody_lock`, `NativeJournal`, guards, operational checkpoint |
-| `tare.tools.specgraph` | `ec7f75b6` | Context packs and execution-evidence projection (future `RCN-03` extension; never a universal RE graph) |
+| `tare.tools.specgraph` | `485f6f3` | Context packs and read-only `RCN-03` recon observation projection (`specgraph.recon_evidence.project_recon_observation`, `tare.tools/recon-observation/1`; never a universal RE graph) |
 | `tare.tools.agent-runtime` | `f5e9b39f` | Bounded `NativeSession` / `NativeContext` / `ContextPolicy` (never duplicated) |
 | `tare.tools.backlog-graph` | `14881780` | Canonical backlog graph validation and explicit delivery transitions |
 
@@ -70,4 +70,4 @@
 
 - **Non-goals:** no new runtime, scheduler, policy engine, state store, or universal RE graph; `tare.tools.harness` remains retired/frozen; no copied agent loops from REA/XT; no vulnerability/exploit discovery, DRM circumvention, or binary patching/repacking; no promoting upstream README/benchmarks to Tare capability.
 - **Hard vetoes:** effect outside profile/authority; silent mutation of original inputs (`ORIGIN_MUTATED`); presenting unobserved/out-of-bounds bytes as observed (`HARD_VETO_UNKNOWN_BYTES_AS_OBSERVED`); counting `UNSUPPORTED` or `TIMEOUT` as `COMPLETE` (`HARD_VETO_UNSUPPORTED_AS_COMPLETE`); promoting `HYPOTHESIS` to `OBSERVED_FACT` or `EXECUTED_COVERAGE` (`HARD_VETO_HYPOTHESIS_AS_FACT`).
-- **Remaining W1 work (tracked for follow-up slices):** external Ghidra headless/MCP backend binding (`RCN-01` Ghidra, once Ghidra is installed), minimal SpecGraph recon-ref projection (`RCN-03` SpecGraph), and 1-week real operator canary (`RCN-18`).
+- **Remaining W1 operational validation (non-code):** running live headless Ghidra against a locally installed Ghidra distribution once installed (`GHIDRA_INSTALL_DIR` / `--ghidra-home`) and accumulating `>= 20` real operator jobs over up to 1 week in `tare recon canary` before deciding `PROMOTE_PROFILE_DEFAULT` (`RCN-18`).
