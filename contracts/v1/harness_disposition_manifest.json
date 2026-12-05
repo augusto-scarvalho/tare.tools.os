@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 478,
+  "total_modules": 475,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -3615,16 +3615,6 @@
       "rationale": "Single-step bounded observation/retrieval stop-vs-continue policy with explicit abstention, MEM-08 hard-case protection, branch-before-action receipts, and instant rollback."
     },
     {
-      "name": "offline_recon.py",
-      "path": "tare.tools.os/relay/offline_recon.py",
-      "summary": "RCN-02/RCN-03 strictly read-only offline structural PE/ELF binary inspection, 5 bounded typed JSON queries, optional binutils CLI baseline, and 12-fixture deterministic qualification suite.",
-      "disposition": "RETAIN_CORE",
-      "target_repository": "tare.tools.os",
-      "rationale": "Provides defensive structural binary inspection and bounded typed queries over immutable artifacts inside tare.tools.os.",
-      "size_bytes": 83386,
-      "sha256": "b9abd0cb747c2bb6843b861ec7b1691637c207f2b933b2349cf6b109830a0061"
-    },
-    {
       "name": "opencode.py",
       "path": "tare.tools.os/relay/opencode.py",
       "summary": "OpenCode gateway facts shared by the catalog, the picker and the HTTP client: connection label, client name and named tool choice support.",
@@ -3843,26 +3833,6 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 4302,
       "sha256": "2039cb86fa0ec272cecc3e8f54532d8d862f2eaa5f8eda51a82d69f60b11b8c3"
-    },
-    {
-      "name": "recon_canary.py",
-      "path": "tare.tools.os/relay/recon_canary.py",
-      "summary": "RCN-18 atomic symlink-safe recon artifact export bundle, sealed report/artifact integrity check, and per-snapshot canary ledger and profile promotion evaluator.",
-      "disposition": "RETAIN_CORE",
-      "target_repository": "tare.tools.os",
-      "rationale": "OS owns lifecycle promotion decisions and external custody reporting for qualified recon profiles.",
-      "size_bytes": 19945,
-      "sha256": "fff913fefc46851b9c5c37fade1a20464c1fde032c3de927ef6b095b72c8e4cc"
-    },
-    {
-      "name": "recon_ghidra.py",
-      "path": "tare.tools.os/relay/recon_ghidra.py",
-      "summary": "RCN-01/RCN-03 deterministic read-only Ghidra headless backend binding with closed-catalog JSON query plans, confined project cache, nonce/target binding, and fail-closed availability/timeout handling.",
-      "disposition": "RETAIN_CORE",
-      "target_repository": "tare.tools.os",
-      "rationale": "OS binds optional read-only offline recon backends through deterministic closed-catalog plans without adding a parallel runtime.",
-      "size_bytes": 18510,
-      "sha256": "395329f6b528fb8b84c6d48c2391c7ae947e4b43dbe3808f29d76247a3ef0702"
     },
     {
       "name": "relay_benchmark.py",
