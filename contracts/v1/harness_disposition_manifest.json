@@ -2851,8 +2851,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns context policy, continuity evidence, and deterministic evidence-set composition over existing custody.",
-      "size_bytes": 72608,
-      "sha256": "b5a0b80e5caf7a9361cd434c00fb43e378b35da253ab897ca0feac96f60891f0"
+      "size_bytes": 73667,
+      "sha256": "5793dee6e36f294bcfb39a5fab9bc9523cafd4215d0f4737c68ecc081ab57d59"
     },
     {
       "name": "execution_permission_panel.py",
