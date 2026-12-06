@@ -1780,11 +1780,24 @@ def route_effort(deployment):
     return json.loads(deployment['native_profile'].get('parameters_json') or '{}').get('effort')
 
 
-def ask_cli(prompt, *, images=(), search=False, timeout=240, trace=None):
+def _token_cancelled(cancellation):
+    if cancellation is None:
+        return False
+    if callable(cancellation):
+        return bool(cancellation())
+    val = getattr(cancellation, 'is_cancelled', None)
+    if val is None:
+        val = getattr(cancellation, 'cancelled', False)
+    return bool(val() if callable(val) else val)
+
+
+def ask_cli(prompt, *, images=(), search=False, timeout=240, trace=None, cancellation=None):
     """One read-only, toolless-on-disk Codex CLI exchange on the cheapest route: (answer, route).
 
     An optional `trace` dict receives the visited routes, known skips and the dispatched deployment. It serves
     /research's web search, so the routing profile's researcher entries decide whether a route may answer."""
+    if _token_cancelled(cancellation):
+        raise RuntimeError('cancelled')
     from .execution_scope import admit
     visited, skipped, refused = [], [], None
     for name in HELPER_ROUTES:
@@ -1811,7 +1824,28 @@ def ask_cli(prompt, *, images=(), search=False, timeout=240, trace=None):
             argv += ['-i', str(image)]
         if trace is not None:
             trace.update(route=name, visited=list(visited), skipped=list(skipped), deployment=deployment, dispatched=True)
-        subprocess.run(argv, input=prompt.encode('utf-8'), cwd=folder, capture_output=True, timeout=timeout)
+        if cancellation is None:
+            subprocess.run(argv, input=prompt.encode('utf-8'), cwd=folder, capture_output=True, timeout=timeout)
+        else:
+            proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=folder)
+            try:
+                if proc.stdin:
+                    proc.stdin.write(prompt.encode('utf-8'))
+                    proc.stdin.close()
+                deadline = time.monotonic() + float(timeout)
+                while proc.poll() is None:
+                    if _token_cancelled(cancellation):
+                        proc.kill()
+                        proc.wait(timeout=5)
+                        raise RuntimeError('cancelled')
+                    if time.monotonic() >= deadline:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                        raise subprocess.TimeoutExpired(argv, timeout)
+                    time.sleep(0.2)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
         text = answer.read_text(encoding='utf-8').strip() if answer.exists() else ''
     if not text:
         raise RuntimeError(name + ' returned no answer')
@@ -2254,13 +2288,17 @@ def read_links(question, urls, emit, *, mode, max_pages, max_depth, fetch=None):
         shutil.rmtree(job, ignore_errors=True)
 
 
-def run_research(text, emit):
+def run_research(text, emit, *, cancellation=None):
     """/research: the question's links, else free search results, are read and summarized locally;
     the Codex CLI's own web search is the fallback when free search or the local summary fails."""
+    if _token_cancelled(cancellation):
+        return None, '_tare: turn cancelled._'
     urls = list(dict.fromkeys(u.rstrip('.,;:!?') for u in URL.findall(text)))
     if urls:
         return read_links(text, urls, emit, mode='links', max_pages=12, max_depth=1)
     found = search_links(text)
+    if _token_cancelled(cancellation):
+        return None, '_tare: turn cancelled._'
     if found:
         emit(f'\n> `search` {len(found)} result(s) ✓\n')
         record, answer = read_links(text, [r['href'] for r in found], emit, mode='free-search',
@@ -2268,10 +2306,12 @@ def run_research(text, emit):
         if record:
             return record, answer
         emit(f'\n_{answer}_\n')
+    if _token_cancelled(cancellation):
+        return None, '_tare: turn cancelled._'
     emit('_tare /research · web search via Codex CLI_\n\n')
     trace = {}
     try:
-        answer, name = ask_cli(SEARCH_PROMPT + text, search=True, trace=trace)
+        answer, name = ask_cli(SEARCH_PROMPT + text, search=True, trace=trace, cancellation=cancellation)
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         if trace.get('dispatched'):
             # The CLI was started: keep the attempt and its failure, never the prompt or a partial answer.
@@ -2437,8 +2477,10 @@ def turn_checks(runs, root):
     return checks
 
 
-def run_audit(request, files, root, implementer, emit, checks=None):
+def run_audit(request, files, root, implementer, emit, checks=None, *, cancellation=None):
     """One read-only, typed review of the changed code by an independent auditor: a record or None."""
+    if _token_cancelled(cancellation):
+        return None
     from . import native_agent
     from .execution_resources import limits as resource_limits
     from .blocker_rubric import BLOCKER_RUBRIC
@@ -2490,6 +2532,8 @@ def run_audit(request, files, root, implementer, emit, checks=None):
                      'CONFIGURED' if rules.get('auditor_selection') == 'configured' else 'AUTOMATIC')
     visited, skipped, attempts = [], [], []  # only candidates this loop actually reached
     for name, deployment in candidates:
+        if _token_cancelled(cancellation):
+            break
         if usage_limited(deployment):
             if attempt < 2:
                 visited.append(name)
@@ -2510,14 +2554,15 @@ def run_audit(request, files, root, implementer, emit, checks=None):
         visited.append(name)
         attempts.append(executed_attempt(deployment, {'status': 'DISPATCHING'}))
         result = native_agent.run_session(config, deployment,
-                                          session, prompt, limits=resource_limits(dict(LIMITS)))
+                                          session, prompt, limits=resource_limits(dict(LIMITS)),
+                                          cancellation=cancellation)
         attempts[-1] = executed_attempt(deployment, {'status': result.get('status'), 'reason': result.get('reason'),
                                                      'failure_code': result.get('failure_code')})
         record = {'route': name, 'session': str(session), 'status': result.get('status'),
                   'files': sorted({f.get('path') for f in files}), 'changed_lines': lines, 'recheck': recheck,
                   'executed_decision': executed_decision(decision_mode, name, visited, skipped),
                   'attempts': list(attempts), **({'independence': SAME_VENDOR_AUDIT} if same_vendor else {})}
-        if result.get('status') == 'PROPOSED':
+        if result.get('status') in ('PROPOSED', 'CANCELLED') or _token_cancelled(cancellation):
             break
         if result.get('failure_code') in USAGE_LIMIT_CODES:
             # Keep the reset and scope the session recorded; a bare note would shorten it to the default.
@@ -2778,13 +2823,13 @@ def conversation_request(messages, earlier_bytes=3000):
             'message above):\n' + earlier)
 
 
-def audit_turn(files, root, request, implementer, emit, checks=None):
+def audit_turn(files, root, request, implementer, emit, checks=None, *, cancellation=None):
     """(record, fix instruction or None) for a turn's changed `files` (turn_changes); nothing changed, no audit.
     Only findings of a first audit get a fix round, decided here, never by the implementer; residuals are shown,
     not fixed. The fix is audited against those findings and never gets a second automatic fix."""
-    if not files:
+    if not files or _token_cancelled(cancellation):
         return None, None
-    record = run_audit(request, files, root, implementer or {}, emit, checks=checks)
+    record = run_audit(request, files, root, implementer or {}, emit, checks=checks, cancellation=cancellation)
     if not record or 'verdict' not in record:
         return record, None
     patch = patch_of(files)
