@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 481,
+  "total_modules": 482,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -4813,6 +4813,16 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 25248,
       "sha256": "23fd1584872652de6ad2061811a2318e0fcd2cda6db57a6d67b040c3167656c6"
+    },
+    {
+      "name": "localized_replan.py",
+      "path": "tare.tools.os/relay/localized_replan.py",
+      "summary": "FLOW-12 Subhypothesis B localized revision+1 workflow replan preserving settled SUCCEEDED prefix with UNKNOWN veto and settled receipt verification",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 10387,
+      "sha256": "28ee06705ba5fa90368ecd0d32b4d7356940ccd648f1ab605b98b2d4ed9e9305"
     }
   ]
 }
