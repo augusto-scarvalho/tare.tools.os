@@ -116,3 +116,9 @@ def test_localized_replan_fail_closed_vetoes():
                                       node_costs={'extract_schema': 1.0, 'build_core': 1.0, 'build_docs': 1.0})
     assert partial_rec['savings_vs_full_restart']['cost_coverage'] == 'partial'
     assert partial_rec['savings_vs_full_restart']['cost_savings_pct'] is None
+    partial_md = lr.render_markdown(partial_rec)
+    assert 'FLOW-12 Localized Replan Receipt' in partial_md
+    assert 'Estimated cost preserved: `$3.0000`' in partial_md
+    assert 'partial' in partial_md and 'unavailable' in partial_md
+    cost_line = [ln for ln in partial_md.splitlines() if 'Estimated cost preserved' in ln][0]
+    assert '%' not in cost_line and '/' not in cost_line and 'None' not in cost_line

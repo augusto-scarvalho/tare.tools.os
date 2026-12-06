@@ -3511,8 +3511,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator-facing entry points; Runtime retains session execution.",
-      "size_bytes": 36682,
-      "sha256": "9745f02080977f694985d5bf9f91f6ad0bd7155240395fd65677c7d39ca2117d"
+      "size_bytes": 37512,
+      "sha256": "41e674ad6040bb557e70cad2e70e20036a989c7a2ea68b34d9b89eb9ce2d6e3e"
     },
     {
       "name": "native_sessions.py",
@@ -4821,8 +4821,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 10387,
-      "sha256": "28ee06705ba5fa90368ecd0d32b4d7356940ccd648f1ab605b98b2d4ed9e9305"
+      "size_bytes": 10729,
+      "sha256": "462bf5434c565887a1eff41c0babc86e4d94cdf8edb4b69779121558e9ebe831"
     },
     {
       "name": "incumbent_rotation.py",

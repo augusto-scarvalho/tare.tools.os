@@ -68,11 +68,15 @@ class Admission:
 
     def register_turn(self, turn_id, token):
         with self.lock:
+            if turn_id in self.active_turns:
+                return False
             self.active_turns[turn_id] = token
+            return True
 
-    def unregister_turn(self, turn_id):
+    def unregister_turn(self, turn_id, token=None):
         with self.lock:
-            self.active_turns.pop(turn_id, None)
+            if token is None or self.active_turns.get(turn_id) is token:
+                self.active_turns.pop(turn_id, None)
 
     def cancel_turns(self, turn_id=None):
         with self.lock:
@@ -478,11 +482,22 @@ def handler(models, api_key, default_root=None, admission=None):
             from .serve_agent import run_turn
             events, started, name = queue.Queue(), time.monotonic(), body['model']
             reply = {'answer': ''}
-            ident, created = 'chatcmpl-tare-' + uuid.uuid4().hex, int(time.time())
+            created = int(time.time())
+            raw_tids = self.headers.get_all('X-Tare-Turn-Id', [])
+            if len(raw_tids) > 1:
+                return self.error(400, 'duplicate X-Tare-Turn-Id header')
+            if raw_tids:
+                cand = raw_tids[0].strip()
+                if not cand or len(cand) > 128 or any(ord(ch) < 33 or ord(ch) > 126 for ch in cand):
+                    return self.error(400, 'X-Tare-Turn-Id must be 1..128 printable ASCII non-whitespace characters')
+                ident = cand
+            else:
+                ident = 'chatcmpl-tare-' + uuid.uuid4().hex
             token = CancellationToken()
 
             ticket = self._work
-            self.admission.register_turn(ident, token)
+            if not self.admission.register_turn(ident, token):
+                return self.error(409, f'turn_id {ident!r} is already active', 'turn_id_in_use')
 
             def work():
                 try:
@@ -493,14 +508,14 @@ def handler(models, api_key, default_root=None, admission=None):
                     except Exception as exc:  # the client must get an answer, not a dropped stream
                         reply['answer'] = f'tare error: {type(exc).__name__}: {str(exc)[:800]}'
                 finally:
-                    self.admission.unregister_turn(ident)
+                    self.admission.unregister_turn(ident, token)
                     events.put(None)
                     ticket.done()
             ticket.retain()
             try:
                 threading.Thread(target=work, daemon=True).start()
             except BaseException:
-                self.admission.unregister_turn(ident)
+                self.admission.unregister_turn(ident, token)
                 ticket.done()
                 raise
 
