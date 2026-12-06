@@ -7,6 +7,7 @@ import pytest
 from relay import ci_watch
 
 REAL_GH = ci_watch.gh  # before the fixture replaces it
+REAL_LOGGED_IN = ci_watch.logged_in
 
 
 @pytest.fixture(autouse=True)
@@ -1862,3 +1863,58 @@ def test_verify_origin_repo_accepts_matching_github_urls_case_insensitively(tmp_
     git('remote', 'set-url', 'origin', origin_url)
     ci_watch.verify_origin_repo(work, explicit)
     assert ci_watch.remote_repo(work).casefold() == explicit.casefold()
+
+
+def test_logged_in_accepts_fine_grained_pat_via_rate_limit_fallback(monkeypatch):
+    calls = []
+
+    def fake_gh(args, cwd):
+        calls.append(args)
+        if args[:2] == ['api', 'user']:
+            raise subprocess.CalledProcessError(1, ['gh', *args], stderr='HTTP 403: Resource not accessible by personal access token')
+        if args[:2] == ['api', 'rate_limit']:
+            return '5000\n'
+        raise AssertionError(args)
+
+    monkeypatch.setattr(ci_watch, 'gh', fake_gh)
+    assert REAL_LOGGED_IN() is True
+    assert [c[:2] for c in calls] == [['api', 'user'], ['api', 'rate_limit']]
+
+    # Expired token (401) must still fail closed (logged_in=False).
+    def bad_gh(args, cwd):
+        raise subprocess.CalledProcessError(1, ['gh', *args], stderr='HTTP 401: Bad credentials')
+    monkeypatch.setattr(ci_watch, 'gh', bad_gh)
+    assert REAL_LOGGED_IN() is False
+
+
+def test_token_audit_classifies_non_admin_pat_and_admin_token(tmp_path, monkeypatch, capsys):
+    _, work, git = feature_checkout(tmp_path, NOREPLY_EMAIL)
+    git('remote', 'set-url', 'origin', 'https://github.com/acme/repo.git')
+
+    def non_admin_gh(args, cwd):
+        ep = args[1]
+        if ep == 'repos/acme/repo':
+            return json.dumps({'full_name': 'acme/repo', 'default_branch': 'main', 'private': False,
+                               'permissions': {'admin': False, 'maintain': False, 'push': True, 'pull': True}})
+        if ep == 'repos/acme/repo/branches/main':
+            return json.dumps({'protected': True})
+        if ep in ('repos/acme/repo/branches/main/protection', 'repos/acme/repo/environments/release-signing'):
+            raise subprocess.CalledProcessError(1, ['gh', *args], stderr='HTTP 403: Resource not accessible by personal access token')
+        if ep == 'repos/acme/repo/rules/branches/main':
+            return json.dumps([])
+        if ep in ('repos/acme/repo/pulls?state=open&per_page=1', 'repos/acme/repo/actions/runs?per_page=1'):
+            return json.dumps([])
+        raise AssertionError(args)
+
+    monkeypatch.setattr(ci_watch, 'gh', non_admin_gh)
+    assert ci_watch.main(['token-audit', '--repo-dir', str(work)]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep['schema'] == 'tare.tools/ci-token-audit/1'
+    assert rep['has_admin_permission'] is False
+    assert rep['ci_pr_preflight_ready_without_admin'] is True
+    assert rep['pull_requests_write_verified'] == 'unknown_read_only_probe'
+    assert rep['probes']['branch_protection_admin_api'] == 'unavailable_or_non_admin'
+    assert rep['probes']['release_signing_environment'] == 'forbidden_non_admin'
+    assert rep['probes']['pulls_read'] == 'accessible'
+    assert rep['probes']['actions_runs_read'] == 'accessible'
+    assert rep['recommended_day_to_day_pat']['administration'] == 'none'

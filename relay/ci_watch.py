@@ -639,10 +639,21 @@ def not_found(error):
 
 def logged_in():
     """gh's login works. A private repository answers 404 to a login without access (an expired token) to hide
-    that it exists, so a not-found from a broken login must stay a visible "shepherd stuck", not read as gone."""
+    that it exists, so a not-found from a broken login must stay a visible "shepherd stuck", not read as gone.
+    Repository-scoped Fine-Grained PATs without account-level user permissions return HTTP 403 on `/user` while
+    remaining valid; fall back to `/rate_limit` (which still returns 401 for expired/invalid tokens)."""
     try:
         gh(['api', 'user', '--jq', '.login'], '.')
         return True
+    except subprocess.CalledProcessError as exc:
+        err = f"{getattr(exc, 'stderr', None) or ''} {exc}".lower()
+        if '403' in err or 'resource not accessible' in err:
+            try:
+                gh(['api', 'rate_limit', '--jq', '.resources.core.limit'], '.')
+                return True
+            except (OSError, subprocess.SubprocessError, ValueError):
+                return False
+        return False
     except (OSError, subprocess.SubprocessError, ValueError):
         return False
 
@@ -1039,10 +1050,88 @@ def preflight(repo_dir, *, repo=None):
     raw_default = settings.get('default_branch')
     default_branch = raw_default.strip() if isinstance(raw_default, str) and raw_default.strip() else 'main'
     encoded = quote(default_branch, safe='')
+    protection = read_api(f'{api_repo}/branches/{encoded}/protection', {})  # 404 or 403: none we can see
     return {'settings': settings, 'repo': resolved, 'default_branch': default_branch,
             'branch': read_api(f'{api_repo}/branches/{encoded}', {}),
-            'protection': read_api(f'{api_repo}/branches/{encoded}/protection', {}),  # 404 or 403: none we can see
+            'protection': protection,
+            'protection_accessible': bool(protection),
             'rules': read_api(f'{api_repo}/rules/branches/{encoded}', [])}
+
+
+def token_audit(repo_dir, *, repo=None):
+    """Read-only audit of the active `gh` token's repository authority for ADR-075 fine-grained PAT hardening.
+
+    Separates day-to-day PR automation (`tare ci pr`, `shepherd`, `watch`, `nightly`: needs only `contents: write`,
+    `pull_requests: write`, `actions: read`, `metadata: read`) from admin-only endpoints (`branches/*/protection`,
+    `environments/release-signing`, `scripts/ops/release_signing_key.py`). Never mutates GitHub settings.
+    """
+    data = preflight(repo_dir, repo=repo)
+    settings = data['settings']
+    perms = settings.get('permissions') if isinstance(settings.get('permissions'), dict) else {}
+    resolved = data['repo']
+    base = data['default_branch']
+    api_repo = f'repos/{resolved}' if resolved else 'repos/{owner}/{repo}'
+
+    def probe_get(endpoint):
+        try:
+            gh(['api', endpoint], repo_dir)
+            return 'accessible'
+        except subprocess.CalledProcessError as exc:
+            err = f"{getattr(exc, 'stderr', None) or ''} {exc}".lower()
+            if '403' in err or 'resource not accessible' in err:
+                return 'forbidden_non_admin'
+            if '404' in err or 'not found' in err:
+                return 'not_found'
+            return 'error'
+        except (OSError, ValueError):
+            return 'error'
+
+    env_status = probe_get(f'{api_repo}/environments/release-signing')
+    pulls_read = probe_get(f'{api_repo}/pulls?state=open&per_page=1')
+    actions_read = probe_get(f'{api_repo}/actions/runs?per_page=1')
+    has_admin = bool(perms.get('admin'))
+    can_push = perms.get('push') is True
+    branch_protected_visible = data['branch'].get('protected') is True
+    return {
+        'schema': 'tare.tools/ci-token-audit/1',
+        'repo': resolved,
+        'default_branch': base,
+        'permissions': {k: bool(perms.get(k)) for k in ('admin', 'maintain', 'push', 'pull') if k in perms},
+        'has_admin_permission': has_admin,
+        'ci_pr_preflight_ready_without_admin': (
+            can_push and branch_protected_visible and pulls_read == 'accessible' and actions_read == 'accessible'
+        ),
+        'pull_requests_write_verified': 'unknown_read_only_probe',
+        'probes': {
+            'branch_metadata': 'accessible' if data['branch'] else 'unavailable',
+            'branch_protection_admin_api': 'accessible' if data['protection_accessible'] else 'unavailable_or_non_admin',
+            'branch_rules': 'accessible' if isinstance(data['rules'], list) else 'unavailable',
+            'pulls_read': pulls_read,
+            'actions_runs_read': actions_read,
+            'release_signing_environment': env_status,
+        },
+        'admin_only_operations': [
+            f'GET/PUT {api_repo}/branches/{base}/protection',
+            f'PUT {api_repo}/environments/release-signing',
+            'scripts/ops/release_signing_key.py (creates environment & rotates RELEASE_SIGNING_KEY secret)',
+        ],
+        'recommended_day_to_day_pat': {
+            'type': 'fine-grained repository PAT (non-admin)',
+            'contents': 'write',
+            'pull_requests': 'write',
+            'actions': 'read',
+            'metadata': 'read',
+            'administration': 'none',
+            'environments': 'none',
+            'workflows': 'none',
+        },
+        'advisory': (
+            'Active token holds repository admin authority; switch laptop day-to-day gh auth to a non-admin '
+            'fine-grained PAT before open distribution (ADR-075).'
+            if has_admin
+            else 'Active token is non-admin; tare ci pr operates without admin rights via branch metadata.'
+        ),
+    }
 
 
 def merge_plan(settings, branch, protection, rules, *, preferred_method=None):
@@ -1492,6 +1581,9 @@ def main(argv=None):
     keep.add_argument('repo_dir', help='Local checkout path, or "-" when following a remote repository without a local checkout')
     keep.add_argument('number', type=int)
     keep.add_argument('-R', '--repo', help='GitHub repository as OWNER/REPO (preserves cross-repo target without a local checkout)')
+    audit = sub.add_parser('token-audit', help='read-only audit of active gh token authority vs non-admin fine-grained PAT requirements (ADR-075)')
+    audit.add_argument('--repo-dir', type=Path, default=Path.cwd())
+    audit.add_argument('-R', '--repo', help='GitHub repository as OWNER/REPO (default: read from origin/GitHub)')
     args = parser.parse_args(argv)
     if args.action in ('watch', 'nightly', 'check', 'stop-hook'):
         try:  # every turn's end, push and daily check restarts a shepherd that stopped
@@ -1503,6 +1595,14 @@ def main(argv=None):
         target_dir = '' if args.repo_dir in ('', '-') else Path(args.repo_dir).resolve()
         print(json.dumps({'state': shepherd(target_dir, args.number, session=session, repo=args.repo)}))
         return 0
+    if args.action == 'token-audit':
+        try:
+            print(json.dumps(token_audit(args.repo_dir.resolve(), repo=args.repo), indent=2))
+            return 0
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            detail = getattr(exc, 'stderr', '') or ''
+            print(f'tare ci token-audit: {exc} {detail}'.strip(), file=sys.stderr)
+            return 1
     if args.action == 'pr':
         try:
             print(json.dumps(pull_request(args.repo_dir.resolve(), args.body, repo=args.repo)))

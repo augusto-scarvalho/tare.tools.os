@@ -8,6 +8,7 @@
     "protocol": "openai-chat",
     "model": "inclusionai/ling-3.1-flash",
     "endpoint": "https://openrouter.ai/api/v1",
+    "session_parameter": "session_id",
     "context_window": 1000000,
     "output_tokens": 16384,
     "parameters_json": "{\"reasoning\":{\"enabled\":true},\"provider\":{\"only\":[\"novita\"],\"order\":[\"novita\"],\"require_parameters\":true,\"allow_fallbacks\":false,\"data_collection\":\"deny\"},\"transforms\":[]}",

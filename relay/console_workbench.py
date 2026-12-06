@@ -775,6 +775,11 @@ class ConversationWorkbench:
                         own += trajectory_scanner.usage_rows(self.assistant_session, project_root=root)
                     except Exception:
                         pass  # Read-only trajectory scan must never hide ANY other Usage row.
+                try:
+                    from . import guidance as _guidance_usage
+                    own += _guidance_usage.usage_rows()
+                except Exception:
+                    pass  # Real /guidance probe usage must never hide ANY other Usage row.
                 rows = own + flow_rows or rows
                 baseline = None
                 try:

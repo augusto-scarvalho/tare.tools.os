@@ -8,6 +8,7 @@
     "protocol": "openai-chat",
     "model": "qwen/qwen3.8-omni-flash",
     "endpoint": "https://openrouter.ai/api/v1",
+    "session_parameter": "session_id",
     "context_window": 1000000,
     "output_tokens": 16384,
     "parameters_json": "{\"reasoning\":{\"enabled\":true},\"provider\":{\"only\":[\"alibaba\"],\"order\":[\"alibaba\"],\"require_parameters\":true,\"allow_fallbacks\":false,\"data_collection\":\"deny\"},\"transforms\":[]}",
@@ -25,5 +26,8 @@
     "source": "https://openrouter.ai/qwen/qwen3.8-omni-flash/providers",
     "observed_at": "2026-11-01"
   },
-  "native_measured_as": {"model": "qwen3.8-flash-next", "relation": "variant"}
+  "native_measured_as": {
+    "model": "qwen3.8-flash-next",
+    "relation": "variant"
+  }
 }

@@ -160,8 +160,94 @@ def _merge(last, value):
             items[key] = {**{k: v for k, v in old.items() if k != 'new'}, 'absent': True,
                           'seen_at': old.get('seen_at') or last.get('read_at'),
                           'seen_version': old.get('seen_version') or last.get('cli_version')}
-    return {**{k: value[k] for k in ('cli', 'cli_version', 'model', 'note', 'usage') if k in value},
+    return {**{k: value[k] for k in ('cli', 'cli_version', 'model', 'deployment', 'note', 'usage', 'spend_recorded')
+               if k in value},
             'read_at': now, 'items': items}
+
+
+def strict_mode():
+    """Whether strict guidance enforcement (fail-closed Claude mod proof, Codex HTTP-only gate, and session
+    resume/compaction lineage drift checks) is active via TARE_STRICT_GUIDANCE."""
+    return os.environ.get('TARE_STRICT_GUIDANCE', '').strip().lower() in {'1', 'true', 'yes', 'on'}
+
+
+def session_snapshot(deployment, *, capsule=None, common=None, variables=None, context=None):
+    """Canonical deterministic digest of the active guidance state for a session (`tare.tools/guidance-snapshot/1`)."""
+    profile = (deployment or {}).get('native_profile') or {}
+    endpoint = profile.get('endpoint')
+    protocol = profile.get('protocol')
+    has_context = (any(t.get('id') == 'context' for t in (common or ()))
+                   if context is None else bool(context))
+    vendor = {}
+    cli_version = None
+    if protocol == 'vendor-cli' and isinstance(endpoint, str) and endpoint.startswith('cli://'):
+        try:
+            vendor = vendor_choices(endpoint, context=has_context)
+        except Exception:
+            vendor = {}
+        cli_version = (readings().get(endpoint) or {}).get('cli_version') or ((deployment or {}).get('native_cli') or {}).get('version')
+    cap_sha = digest(json.dumps(capsule or {}, sort_keys=True, ensure_ascii=False))
+    com_sha = digest(json.dumps(common or [], sort_keys=True, ensure_ascii=False))
+    var_sha = digest(json.dumps(variables or {}, sort_keys=True, ensure_ascii=False))
+    ven_sha = digest(json.dumps(vendor, sort_keys=True, ensure_ascii=False))
+    snap = {
+        'schema': 'tare.tools/guidance-snapshot/1',
+        'capsule_sha256': cap_sha,
+        'common_sha256': com_sha,
+        'variables_sha256': var_sha,
+        'vendor_sha256': ven_sha,
+        'cli_version': cli_version,
+    }
+    snap['snapshot_sha256'] = digest(json.dumps(snap, sort_keys=True, ensure_ascii=False))
+    return snap
+
+
+def check_lineage_drift(initial_snapshot, current_snapshot):
+    """Compare a session's initial guidance snapshot against the current active snapshot (never treating stale as new)."""
+    if not isinstance(initial_snapshot, dict) or not isinstance(current_snapshot, dict):
+        return {'drifted': False, 'drift_kinds': [], 'initial_sha256': None, 'current_sha256': None}
+    kinds = []
+    for field, label in (('capsule_sha256', 'role_capsule'), ('common_sha256', 'common_guidance'),
+                         ('variables_sha256', 'variables'), ('vendor_sha256', 'vendor_choices'),
+                         ('cli_version', 'cli_version')):
+        if initial_snapshot.get(field) != current_snapshot.get(field):
+            kinds.append(label)
+    return {
+        'drifted': bool(kinds),
+        'drift_kinds': kinds,
+        'initial_sha256': initial_snapshot.get('snapshot_sha256'),
+        'current_sha256': current_snapshot.get('snapshot_sha256'),
+    }
+
+
+def usage_rows():
+    """Surface recorded spend/token accounting of real `/guidance` CLI readings inside `/usage`."""
+    rows = []
+    for endpoint, entry in sorted(readings().items()):
+        real = entry.get('real') if isinstance(entry, dict) else None
+        if not isinstance(real, dict) or not isinstance(real.get('usage'), dict):
+            continue
+        usage = real['usage']
+        cli = real.get('cli') or entry.get('cli') or endpoint
+        ver = real.get('cli_version') or entry.get('cli_version') or '?'
+        model = real.get('model') or '?'
+        read_at = real.get('read_at') or '?'
+        in_tok = usage.get('input_tokens')
+        out_tok = usage.get('output_tokens')
+        cost_usd = usage.get('total_cost_usd')
+        parts = [f'CLI: {cli} {ver}', f'Model: {model}', f'Read at: {read_at}']
+        if in_tok is not None or out_tok is not None:
+            parts.append(f'Tokens: in={in_tok if in_tok is not None else "?"}, out={out_tok if out_tok is not None else "?"}')
+        if isinstance(cost_usd, (int, float)):
+            parts.append(f'Reported equivalent cost: ${cost_usd:.6f}')
+        if real.get('spend_recorded'):
+            parts.append('Recorded in provider-spend.jsonl: yes')
+        rows.append({
+            'id': f'guidance-real-{endpoint}',
+            'label': f'Guidance reading · {cli} {ver} ({model})',
+            'body': '\n'.join(parts),
+        })
+    return rows
 
 
 def starting_point():
@@ -184,6 +270,43 @@ def _read_real(endpoint, last):
         value = read_real(endpoint, deployment['native_cli']['executable'], model=model)
         if 'model' not in value:
             value = {**value, 'model': model}
+        value = {**value, 'deployment': deployment.get('id')}
+        if isinstance(value.get('usage'), dict):
+            from . import provider_spend
+            attempt_id = f"guidance-real:{endpoint}:{value.get('cli_version') or 'unknown'}"
+            posted = provider_spend.record_receipt(deployment, {
+                'attempt_id': attempt_id,
+                'usage': value['usage'],
+            })
+            if not posted:
+                # Preserve real-reading token/reported-cost evidence even when no cached reference tariff exists.
+                u = value['usage']
+                tokens = {k: u[src] for k, src in (('in', 'input_tokens'), ('out', 'output_tokens'),
+                                                   ('cache_read', 'cache_read_input_tokens'),
+                                                   ('cache_write', 'cache_creation_input_tokens'))
+                          if type(u.get(src)) is int and u[src] >= 0}
+                reported_usd = u.get('total_cost_usd') if isinstance(u.get('total_cost_usd'), (int, float)) and u['total_cost_usd'] >= 0 else None
+                if tokens or reported_usd is not None:
+                    try:
+                        from .turn_engine import usage_account
+                        acct = usage_account(deployment) or 'guidance-reading'
+                        provider_spend.folder().mkdir(parents=True, exist_ok=True)
+                        row = {
+                            'at': time.time(),
+                            'account': acct,
+                            'deployment': deployment.get('id'),
+                            'call': attempt_id,
+                            'kind': 'guidance_real_reading',
+                            'model': str(model).lower(),
+                            **({'tokens': tokens} if tokens else {}),
+                            **({'equivalent': float(reported_usd)} if reported_usd and reported_usd > 0 else {'unpriced': True}),
+                        }
+                        with open(provider_spend.folder()/'provider-spend.jsonl', 'a', encoding='utf-8') as ledger:
+                            ledger.write(json.dumps(row) + '\n')
+                        posted = 1
+                    except Exception:
+                        pass
+            value = {**value, 'spend_recorded': bool(posted)}
     except Exception as exc:  # the last real reading stays, with why this one failed
         return {**(last or {}), **_failure(exc)}
     known = last if (last or {}).get('items') is not None else {}

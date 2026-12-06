@@ -248,18 +248,30 @@ A block a CLI starts sending that you have never seen shows as **new**. It goes 
 choose otherwise. When a reading finds a changed or a new text, the TUI says so once in its status line and points
 to `/guidance`.
 
+- **Strict guidance profile (`strict_guidance` / `TARE_STRICT_GUIDANCE=1`):** When enabled, Claude Code mod-backed
+  choices run a zero-token loopback preflight (`CLI_GUIDANCE_UNPROVED` before dispatch if blocks survive) and require
+  per-call `guidance-proof/*.json` hook attestation (`CLI_GUIDANCE_UNVERIFIED` if hooks fail open); Codex enforces
+  HTTP-only transport (`CLI_TRANSPORT_UNVERIFIED` if any `responses_*websocket*` flag stays enabled); and saved
+  sessions record `guidance_lineage` across `resume` and compaction, failing closed with
+  `strict_guidance_lineage_drifted` if `/guidance` changed since session start unless explicitly resumed with
+  `approve_guidance_drift=True`.
+- **Real reading spend accounting:** Every real Claude Code reading records its normalized token usage into
+  `provider-spend.jsonl` (`provider_spend.record_receipt()`, logged as an API-equivalent row on subscriptions) and
+  surfaces a `Guidance reading` row inside `/usage`.
+
 ## Limits
 
-- Claude Code applies a choice through a small mod. If the mod fails, Claude Code sends its own text anyway, so a
-  removal on Claude is not proved for each request.
+- In default mode (`strict_guidance=False`), Claude Code mods record `mod_hook_proof` passively without blocking
+  replies if a hook fails open; enable `TARE_STRICT_GUIDANCE=1` (or `strict_guidance: true` in session config) for
+  fail-closed preflight and per-call verification.
 - While a Claude choice is saved, Claude Code's built-in plugins run their hooks on every Claude call (see above).
 - The Claude reading without tokens misses blocks that only a real call carries; the real call, once per version,
   finds them. Neither shows the system lines Claude Code puts before tare's text to the add-on, so those come from
   the reading without tokens.
 - AGY is read from its own record of a real call, by the tags in its text. An AGY version that changes those tags
   cannot be read until tare learns them; what AGY sends but does not keep in that record cannot be seen.
-- A real reading is made on a subscription route; it is not added to the spend ledger, which counts paid API keys.
-  The tokens it used are kept with the reading.
+- A real reading is made on a subscription route; its API-equivalent usage is recorded in `provider-spend.jsonl`
+  (without adding paid API dollars) and shown in `/usage`. The raw tokens stay kept with the reading too.
 - If `guidance.json` holds a choice this version of tare cannot apply, calls to that CLI stop with "Open
   /guidance and choose "Reset everything"". That button deletes the file.
 - Whatever a provider adds on its own servers cannot be seen.

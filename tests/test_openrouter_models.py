@@ -111,3 +111,14 @@ def test_mimo_uses_verified_identity_and_profile_reasoning_without_invented_effo
     assert evidence['price_references'][0]['per_million_tokens']['cache_read_tokens'] == '0.0036'
     with pytest.raises(ValueError):
         model_choices.materialize(choices, {**chosen, 'reasoning': 'max'}, tmp_path)
+
+
+def test_every_openrouter_deployment_declares_session_parameter():
+    from pathlib import Path
+    dep_dir = Path(__file__).parents[1] / 'relay' / 'native_deployments'
+    or_files = sorted(dep_dir.glob('openrouter-*.json'))
+    assert len(or_files) >= 10
+    for path in or_files:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        prof = data['native_profile']
+        assert prof.get('session_parameter') == 'session_id', path.name
