@@ -1266,6 +1266,10 @@ def main(argv=None):
                 print(f'tare ship {subcmd}: {msg}', file=sys.stderr)
             return 1
 
+    if argv and argv[0] == 'chain':
+        from . import ship_chain
+        return ship_chain.main(argv[1:])
+
     if argv and argv[0] in ('review', 'approve-review', 'reject-review'):
         subcmd = argv[0]
         sr = _ship_review()
