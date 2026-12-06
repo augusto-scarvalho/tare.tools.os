@@ -13,7 +13,8 @@ from .console_panels import SupportPanel
 
 # The list's groups, in this order; a CLI heading carries the version its texts were read from.
 GROUPS = {'common': 'Common · sent to every CLI', 'variables': 'Variables',
-          'role': 'tare · role guidance', 'protocol': 'tare · protocol texts (read-only)',
+          'role': 'tare · role guidance', 'os_prompt': 'tare · auxiliary prompts',
+          'protocol': 'tare · protocol texts (read-only)',
           'cli://claude': 'Claude Code', 'cli://codex': 'Codex', 'cli://agy': 'AGY'}
 CLIS = ('cli://claude', 'cli://codex', 'cli://agy')
 # As the Files pane (F8) marks a changed file: the name in a theme colour, then one bold letter. M and D as git
@@ -57,6 +58,8 @@ def describe(item):
         origin += " The common text \"Context\" gives the same facts, but AGY cannot leave this block out."
     if not item['controls']:
         how = 'Read-only.' if item['owner'] == 'tare' else 'The CLI offers no way to change it.'
+    elif item['owner'] == 'tare' and item.get('group') == 'os_prompt':
+        how = 'An edit applies from the next auxiliary call; variables such as <date> are filled per call.'
     elif item['owner'] == 'tare':
         how = 'An edit reaches new sessions; sessions already running keep the text they started with.'
     else:
@@ -91,8 +94,11 @@ def describe_own(item):
         return (f'Your variable. Its text goes {item["sent_as"]}; new sessions use a change. Write a name below and '
                 'Add to make another; Delete removes this one.')
     switch = 'On: it is added' if item['on'] else 'Off. When on, it is added'
+    from .guidance import format_condition
+    cond = format_condition(item.get('condition'))
+    cond_note = f' Condition: {cond}.' if cond else ''
     text = (f'{switch} to the end of the system text of each new session, for every CLI and API route. Use variables '
-            'such as <date> or <model name>; tare fills them on each turn.')
+            f'such as <date> or <model name>; tare fills them on each turn.{cond_note}')
     if item['id'] == 'common#context':
         return (text + ' Sessions started while it is on (conversations and the work they delegate) get it, and '
                 'their calls leave out the blocks that say the same: Claude Code\'s environment, model and date, and '
@@ -123,6 +129,15 @@ def group_lines(endpoint, value, reading):
                      'reading.')
     if real.get('error'):
         lines.append(f'The real call could not be made at {real.get("failed_at")}: {real["error"][:100]}.')
+    from .guidance import remote_caches
+    cache = remote_caches().get(endpoint)
+    if isinstance(cache, dict) and cache.get('sha256'):
+        short = str(cache['sha256'])[:12]
+        if cache.get('changed'):
+            lines.append(f'Remote prompt/flag cache ({cache.get("source")}) changed at {cache.get("changed_at")} '
+                         f'(sha256 {short}).')
+        else:
+            lines.append(f'Remote prompt/flag cache ({cache.get("source")}): sha256 {short} (unchanged).')
     return lines
 
 
@@ -194,7 +209,7 @@ class GuidancePanel(SupportPanel):
 
     def options(self, read, reading):
         """Each group's heading (not selectable), then its texts; a CLI's texts only once its reading is done."""
-        groups = {'common', 'variables', 'role', 'protocol', *(CLIS if reading else ()),
+        groups = {'common', 'variables', 'role', 'os_prompt', 'protocol', *(CLIS if reading else ()),
                   *(row['group'] for row in self.items.values())}
         entries = []
         for group in sorted(groups, key=lambda g: list(GROUPS).index(g) if g in GROUPS else len(GROUPS)):
@@ -267,7 +282,9 @@ class GuidancePanel(SupportPanel):
             return
         key = self.current
         item = self.items[key]
-        later = 'It applies from the next turn.' if item['owner'] == 'vendor' else 'New sessions use it.'
+        later = ('It applies from the next turn.' if item['owner'] == 'vendor' else
+                 'It applies from the next auxiliary call.' if item.get('group') == 'os_prompt' else
+                 'New sessions use it.')
         try:
             if event.button.id == 'guidance-add':
                 kind = {'variables': 'variable', 'common': 'common'}.get(item['group'])

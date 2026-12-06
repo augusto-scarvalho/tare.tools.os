@@ -665,8 +665,14 @@ def write(text, seen, known=()):
         started = time.monotonic()
         try:
             admit(deployment, 'heads_up')  # the routing profile's backstop: this call starts no session
+            from .guidance import common_texts as _common_texts, fill as _fill, os_prompt as _os_prompt, values as _gvals
+            writer_system = _os_prompt('heads_up', 'system', SYSTEM)
+            off_common = _common_texts(role='heads_up', off_session=True)
+            if off_common:
+                gvals = _gvals(model_id=deployment['native_profile']['model'], model_name=deployment.get('model'))
+                writer_system += ''.join(' ' + _fill(t['text'], gvals) for t in off_common)
             ok, answer, receipt = generate_text(deployment, deployment['native_profile']['model'], prompt,
-                                                WRITER_SECONDS, system=SYSTEM, credential_resolver=vault_secret,
+                                                WRITER_SECONDS, system=writer_system, credential_resolver=vault_secret,
                                                 control=_control(token))
         except Exception as exc:  # ponytail: a writer never fails the turn; the next route answers once
             ok, answer, receipt = False, '', {'failure_class': type(exc).__name__}

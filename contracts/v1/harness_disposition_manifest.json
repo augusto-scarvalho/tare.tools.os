@@ -2381,8 +2381,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 19050,
-      "sha256": "703fb173cb6004c83db42a450e7f017259315cb903b4b7b7ba849b027a466b63"
+      "size_bytes": 20071,
+      "sha256": "0534476d1f14daec56027ecd1d3b13dbe42071c72eb35ac4025cb4d2bfb52bdf"
     },
     {
       "name": "console_header.py",
@@ -3051,8 +3051,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 36896,
-      "sha256": "30b8289b286f94975d9cee1843680adae8fdad3c5baaef9daa59915d5adba9b0"
+      "size_bytes": 58887,
+      "sha256": "b897026aa0cdd9b9b3ea772a2b2860f7340236a1962cbe50403540f7f42cf989"
     },
     {
       "name": "guidance_eval.py",
@@ -3081,8 +3081,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 55530,
-      "sha256": "4b8f82f588892fa9badfbb6441ead4aea4377d0d85fdb7f792f6504bfce62173"
+      "size_bytes": 56036,
+      "sha256": "2a6c22e577e1e45af6773d36bc5ad86584af931ea93c411abf2b22cb566b991f"
     },
     {
       "name": "human_wait.py",
@@ -3241,8 +3241,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 162741,
-      "sha256": "16ee5889823499ade59de172a728da1f37c020cdfd817262cf3ac610b5bd54a8"
+      "size_bytes": 166356,
+      "sha256": "b0ca9eaa07ec01dc3a053bc33f222434b5dfa1a0236dc32f2bf4d5ce98150cf1"
     },
     {
       "name": "native_artifacts.py",
@@ -3867,8 +3867,8 @@
     {
       "name": "research.py",
       "path": "tare.tools.os/relay/research.py",
-      "size_bytes": 19876,
-      "sha256": "517cbb2832fbdbeb9949c4da18cd332e90dbc7a2ad88d307fee16b0fa086b572",
+      "size_bytes": 20247,
+      "sha256": "6e52d36bcfa984304658313a937e57da5b81b84997b7eccde9fba7eeb02936ff",
       "summary": "Mass web research: deterministic collection, local map/reduce, frontier receives one envelope.",
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
@@ -4401,8 +4401,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns the product turn coordination shared by its frontends; the agent loop stays in the runtime.",
-      "size_bytes": 145360,
-      "sha256": "ea8660ec097682378c69fd7cd945108595d2bfc23cf2a4378fc8622b9f495b37"
+      "size_bytes": 145571,
+      "sha256": "616fa630b252449436513c287e9e5b7f6e915de712ccac1f53fee01ba6f446d9"
     },
     {
       "name": "user_refutation.py",
