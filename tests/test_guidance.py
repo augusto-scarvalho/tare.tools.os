@@ -710,3 +710,95 @@ def test_strict_guidance_session_lineage_detects_drift_and_gates_resume(setup, m
     migrated = native_agent.run_session(None, None, custody, resume=True, client=empty, local_counter=empty,
                                         approve_guidance_drift=True)
     assert migrated['guidance_lineage']['migrated_on_resume'] is True
+    assert migrated['guidance_lineage']['initial']['snapshot_sha256'] == initial_sha
+
+
+def test_strict_guidance_compaction_attributes_used_A_and_available_B_after_approved_drift(setup, monkeypatch):
+    """Approved A->B drift keeps sending frozen A; compaction receipts must record A as used and B as available."""
+    config, custody, _ = setup
+    config['strict_guidance'] = True
+    config['verifiers'] = {}
+    config['context_policy'] = {'trigger': 0.5, 'target': 0.2, 'keep_recent_turns': 1, 'max_compactions': 2}
+    read_as(monkeypatch, reading())
+    dep = deployment()
+
+    role_a = 'Strict implementer instructions VERSION_A.'
+    role_b = 'Strict implementer instructions VERSION_B.'
+    guidance.save(IMPLEMENTER, role_a)
+
+    first_client = Client(steps=[
+        ('read', {'repository': 'repo', 'path': 'a.py'}),
+        ('read', {'repository': 'repo', 'path': 'a.py'}),
+        ('tare_deliver', {'summary': 'Initial pass under VERSION_A.'}),
+    ])
+    res1 = native_agent.run_session(
+        config, dep, custody, 'Inspect a.py first.',
+        accept_messages=True, client=first_client, local_counter=first_client,
+    )
+    assert res1['status'] == 'PROPOSED'
+    sha_a = res1['guidance_lineage']['initial']['snapshot_sha256']
+
+    # Mutate role guidance A -> B on disk and compute B's expected snapshot digest.
+    guidance.save(IMPLEMENTER, role_b)
+    cur_capsule_b = native_agent.prompt_capsule(dep, 'implementer', 'session')
+    sha_b = guidance.session_snapshot(
+        dep, capsule=cur_capsule_b, common=guidance.common_texts(),
+        variables=guidance.load().get('variables') or {},
+    )['snapshot_sha256']
+    assert sha_a != sha_b
+
+    class CompactingClient(Client):
+        def __init__(self):
+            super().__init__(steps=[('tare_deliver', {'summary': 'Delivered after compaction.'})])
+            self.compaction_done = False
+
+        def post(self, path, body, control):
+            self.calls.append((path, body))
+            if path == '/apply-template':
+                return {'prompt': 'fixture prompt'}
+            if path == '/tokenize':
+                # First prompt count exceeds trigger (0.5 * 8192 = 4096) to force a real compaction;
+                # subsequent counts stay small so the session finishes cleanly.
+                return {'tokens': list(range(6000 if not self.compaction_done else 120))}
+            if not self.compaction_done and not body.get('tools'):
+                self.compaction_done = True
+                return {
+                    'model': 'fixture',
+                    'usage': {'prompt_tokens': 200, 'completion_tokens': 30, 'total_tokens': 230},
+                    'choices': [{'finish_reason': 'stop', 'message': {
+                        'role': 'assistant',
+                        'content': 'Compacted summary: a.py was read under VERSION_A.',
+                    }}],
+                }
+            self.generations += 1
+            step = next(self.steps)
+            return super().post.__globals__['response'](self.protocol, *step)
+
+    comp_client = CompactingClient()
+    res2 = native_agent.run_session(
+        None, None, custody,
+        resume=True, follow_up='Follow-up triggering compaction.', message_id='msg-compact-1',
+        approve_guidance_drift=True, client=comp_client, local_counter=comp_client,
+    )
+    assert res2['status'] == 'PROPOSED'
+    assert comp_client.compaction_done is True
+
+    # Verify the model actually received frozen A (not B) on the resumed call.
+    chat_calls = [body for path, body in comp_client.calls if path == '/chat/completions']
+    assert any(role_a in str(c.get('messages')) for c in chat_calls)
+    assert not any(role_b in str(c.get('messages')) for c in chat_calls)
+
+    # Compaction and resume receipts must distinguish used (A) from available (B)!
+    last_resume = res2['guidance_lineage']['resumes'][-1]
+    assert last_resume['used_snapshot_sha256'] == sha_a
+    assert last_resume['available_snapshot_sha256'] == sha_b
+    assert last_resume['drifted'] is True
+    assert last_resume['approved'] is True
+
+    comps = res2['guidance_lineage']['compactions']
+    assert len(comps) == 1
+    assert comps[0]['snapshot_sha256'] == sha_a
+    assert comps[0]['used_snapshot_sha256'] == sha_a
+    assert comps[0]['available_snapshot_sha256'] == sha_b
+    assert comps[0]['drifted'] is True
+    assert comps[0]['approved'] is True

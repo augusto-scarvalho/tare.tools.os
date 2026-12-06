@@ -670,15 +670,17 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                             'native_profile', {}).get('model'), model_name=deployment.get('model')))
             from .guidance import session_snapshot as guidance_session_snapshot, strict_mode as guidance_strict_mode
             _strict_guidance = bool(config.get('strict_guidance')) or guidance_strict_mode()
+            initial_snap = guidance_session_snapshot(
+                deployment,
+                capsule=state.get('prompt_capsule'),
+                common=state.get('common_guidance', []),
+                variables=state.get('guidance_variables', {}),
+                context=any(t.get('id') == 'context' for t in state.get('common_guidance', ())),
+            )
             state['guidance_lineage'] = {
                 'schema': 'tare.tools/guidance-lineage/1',
                 'strict_profile': _strict_guidance,
-                'initial': guidance_session_snapshot(
-                    deployment,
-                    capsule=state.get('prompt_capsule'),
-                    common=state.get('common_guidance', []),
-                    variables=state.get('guidance_variables', {}),
-                ),
+                'initial': initial_snap,
                 'compactions': [],
                 'resumes': [],
             }
@@ -805,6 +807,12 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
             if continuation:
                 parent['continued_to'] = str(root)
                 save_json(Path(continuation['source'])/'native-agent.json', parent)
+        invocation_guidance_used_sha = (
+            ((state.get('guidance_lineage') or {}).get('initial') or {}).get('snapshot_sha256')
+        )
+        invocation_guidance_available_sha = invocation_guidance_used_sha
+        invocation_guidance_drifted = False
+        invocation_guidance_approved = True
         if resume:
             from .guidance import (
                 check_lineage_drift,
@@ -821,9 +829,19 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
             cur_capsule = prompt_capsule(deployment, state.get('conversation_role', config['role']), kind)
             cur_common = current_common_texts()
             cur_vars = current_saved_guidance().get('variables') or {}
+            ctx_flag = any(t.get('id') == 'context' for t in state.get('common_guidance', ()))
             cur_snap = guidance_session_snapshot(
                 deployment, capsule=cur_capsule, common=cur_common, variables=cur_vars,
-                context=any(t.get('id') == 'context' for t in state.get('common_guidance', ())),
+                context=ctx_flag,
+            )
+            # Effective guidance actually sent on this resumed invocation: frozen session role/common/variables
+            # combined with the live vendor CLI choices/version loaded by inference_client().
+            used_snap = guidance_session_snapshot(
+                deployment,
+                capsule=state.get('prompt_capsule'),
+                common=state.get('common_guidance', []),
+                variables=state.get('guidance_variables', {}),
+                context=ctx_flag,
             )
             if not isinstance(lineage, dict) or not isinstance(lineage.get('initial'), dict):
                 if strict_active and not approve_guidance_drift:
@@ -836,7 +854,7 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                         'schema': 'tare.tools/guidance-lineage/1',
                         'strict_profile': True,
                         'migrated_on_resume': True,
-                        'initial': cur_snap,
+                        'initial': used_snap,
                         'compactions': [],
                         'resumes': [],
                     }
@@ -854,26 +872,34 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                 except (OSError, ValueError):
                     j_records = ()
                 for j_idx, rec in enumerate(j_records):
-                    if rec.event().get('kind') == 'context_summary_recorded' and j_idx not in seen_compactions:
+                    if rec.event().get('kind') == 'context_activated' and j_idx not in seen_compactions:
                         # Unrecorded historical compactions from pre-lineage runs are never attributed to cur_snap.
                         lineage.setdefault('compactions', []).append({
                             'journal_index': j_idx,
+                            'call_id': rec.event().get('call_id'),
                             'snapshot_sha256': None,
+                            'used_snapshot_sha256': None,
+                            'available_snapshot_sha256': cur_snap['snapshot_sha256'],
                             'attribution': 'legacy_unattributed',
                             'approved': bool(approve_guidance_drift),
                         })
+                used_sha = used_snap['snapshot_sha256']
+                avail_sha = cur_snap['snapshot_sha256']
                 resume_entry = {
                     'invocation_id': invocation_id,
-                    'current_snapshot_sha256': cur_snap['snapshot_sha256'],
+                    'used_snapshot_sha256': used_sha,
+                    'available_snapshot_sha256': avail_sha,
+                    'current_snapshot_sha256': avail_sha,
                     'drifted': drift['drifted'],
                     'drift_kinds': drift['drift_kinds'],
                     'stale_snapshot_reused': bool(drift['drifted']),
                     'approved': bool(approve_guidance_drift) or not drift['drifted'],
                 }
                 lineage.setdefault('resumes', []).append(resume_entry)
-                lineage['_active_snapshot_sha256'] = cur_snap['snapshot_sha256']
-                lineage['_active_drifted'] = drift['drifted']
-                lineage['_active_approved'] = bool(approve_guidance_drift) or not drift['drifted']
+                invocation_guidance_used_sha = used_sha
+                invocation_guidance_available_sha = avail_sha
+                invocation_guidance_drifted = drift['drifted']
+                invocation_guidance_approved = bool(approve_guidance_drift) or not drift['drifted']
             from .worker_wait import resume_clock
             resume_clock(root, state, follow_up or ('Retry saved delivery' if host_retry else None),
                          started_utc, message_id=message_id)
@@ -1564,19 +1590,25 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                 result['model_recovery'] = recovery
             if state.get('guidance_lineage'):
                 lineage_end = state['guidance_lineage']
-                active_sha = (lineage_end.pop('_active_snapshot_sha256', None)
-                              or (lineage_end.get('initial') or {}).get('snapshot_sha256'))
-                active_drifted = bool(lineage_end.pop('_active_drifted', False))
-                active_approved = bool(lineage_end.pop('_active_approved', True))
+                # Drop any legacy transient markers if resuming from an older interrupted state.
+                lineage_end.pop('_active_snapshot_sha256', None)
+                lineage_end.pop('_active_drifted', None)
+                lineage_end.pop('_active_approved', None)
+                used_sha = (invocation_guidance_used_sha
+                            or (lineage_end.get('initial') or {}).get('snapshot_sha256'))
+                avail_sha = invocation_guidance_available_sha or used_sha
                 seen_comp = {c.get('journal_index') for c in lineage_end.get('compactions') or () if isinstance(c, dict)}
                 for j_idx, rec in enumerate(journal.snapshot().records):
-                    if rec.event().get('kind') == 'context_summary_recorded' and j_idx not in seen_comp:
+                    if rec.event().get('kind') == 'context_activated' and j_idx not in seen_comp:
                         lineage_end.setdefault('compactions', []).append({
                             'journal_index': j_idx,
+                            'call_id': rec.event().get('call_id'),
                             'invocation_id': invocation_id,
-                            'snapshot_sha256': active_sha,
-                            'drifted': active_drifted,
-                            'approved': active_approved,
+                            'snapshot_sha256': used_sha,
+                            'used_snapshot_sha256': used_sha,
+                            'available_snapshot_sha256': avail_sha,
+                            'drifted': invocation_guidance_drifted,
+                            'approved': invocation_guidance_approved,
                         })
                 save_json(path, state)
                 result['guidance_lineage'] = deepcopy(lineage_end)
