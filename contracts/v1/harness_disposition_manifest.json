@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 478,
+  "total_modules": 479,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -4221,8 +4221,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 19942,
-      "sha256": "a6568567e88c2db53c3d60ac3d4fc6c51141e8173ff713880e0245f633646137"
+      "size_bytes": 30505,
+      "sha256": "a6649afb42ef262d227e7d742d0532e79e7e73e8d8bdfad8227571566200f6e7"
     },
     {
       "name": "snapshot_vault.py",
@@ -4783,6 +4783,16 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 29849,
       "sha256": "28eaac7ed8e8d1a956814260a6eaaca3fea5283fbfe54014c22d58a6b9b8896d"
+    },
+    {
+      "name": "skill_selector_eval.py",
+      "path": "tare.tools.os/relay/skill_selector_eval.py",
+      "summary": "SKL-06 Corte B 12-dev + 48-holdout skill selector evaluation suite comparing lexical vs opt-in semantic fallback",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 26861,
+      "sha256": "960274977138bd4866cd1f38ff04ab3efa5940c80d129599d3519db1d304b4d5"
     }
   ]
 }

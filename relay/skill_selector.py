@@ -18,6 +18,9 @@ from . import skill_bundles as _bundles
 
 SCHEMA = 'tare.tools/skill-selection/1'
 METHOD = 'deterministic_lexical_v1'
+SEMANTIC_FALLBACK_METHOD = 'lexical_plus_semantic_fallback_v1'
+SEMANTIC_SELECT_THRESHOLD = 0.55
+SEMANTIC_AMBIGUITY_MARGIN = 0.12
 STATES = ('selected', 'no_skill', 'ambiguous', 'unavailable', 'error')
 
 MAX_SHORTLIST = 5
@@ -203,6 +206,74 @@ def _term_overlap(terms_a: list[str], terms_b: list[str]) -> float:
     return len(sa & sb) / float(min(len(sa), len(sb)))
 
 
+# Compact bilingual (EN + PT-BR) concept stems used ONLY by the opt-in local semantic fallback
+# when deterministic lexical scoring abstains (`no_skill` / `ambiguous`).
+_CONCEPT_CLUSTERS = (
+    ('pixel', 'sprite', 'sprites', 'tileset', 'tilemap', 'canvas', 'retro', '8bit', '16bit', 'pxl', 'arte', 'desenhar', 'desenho', 'personagem'),
+    ('audio', 'sound', 'sfx', 'voice', 'synth', 'synthesizer', 'melody', 'music', 'wav', 'ogg', 'midi', 'jingle', 'som', 'voz', 'trilha', 'efeito'),
+    ('binary', 'executable', 'pe', 'elf', 'disassembly', 'decompile', 'ghidra', 'reverse', 'symbols', 'imports', 'binario', 'engenharia', 'reversa', 'executavel'),
+    ('database', 'sql', 'schema', 'migration', 'migrations', 'postgres', 'sqlite', 'table', 'index', 'banco', 'migracao', 'tabela'),
+    ('security', 'vulnerability', 'cve', 'secret', 'secrets', 'owasp', 'xss', 'sqli', 'seguranca', 'vulnerabilidade', 'auditoria'),
+    ('release', 'changelog', 'semver', 'wheel', 'package', 'publish', 'tag', 'versao', 'empacotar', 'publicar'),
+    ('accessibility', 'a11y', 'wcag', 'aria', 'contrast', 'screenreader', 'keyboard', 'acessibilidade', 'contraste'),
+)
+_STEM_TO_CONCEPT = {
+    word: f'__concept_{idx}'
+    for idx, cluster in enumerate(_CONCEPT_CLUSTERS)
+    for word in cluster
+}
+
+
+def _semantic_features(text: str) -> set[str]:
+    """Build lightweight concept + token + char-4gram features for deterministic local semantic fallback."""
+    tokens = _tokenize(text)
+    feats: set[str] = set()
+    for tok in tokens:
+        feats.add(tok)
+        if tok in _STEM_TO_CONCEPT:
+            feats.add(_STEM_TO_CONCEPT[tok])
+        if len(tok) >= 5:
+            feats.add(tok[:5])
+            for i in range(len(tok) - 3):
+                feats.add('~' + tok[i:i + 4])
+    return feats
+
+
+def default_semantic_ranker(query: str, candidates: list[dict]) -> dict:
+    """Zero-token deterministic local semantic fallback over lightweight metadata only (never loads SKILL.md bodies)."""
+    q_tokens = _tokenize(query)
+    q_concepts = {_STEM_TO_CONCEPT[t] for t in q_tokens if t in _STEM_TO_CONCEPT}
+    q_feats = _semantic_features(query)
+    scores: dict[str, float] = {}
+    if not q_feats:
+        return {'scores': scores, 'tokens': {'input': 0, 'output': 0}, 'cost_usd': 0.0}
+    for cand in candidates:
+        sid = cand['skill_id']
+        meta_text = ' '.join([
+            sid.replace('-', ' ').replace('_', ' '),
+            cand.get('skill_name', ''),
+            _NEG_DESC_CLAUSE_RE.sub('', _fold(cand.get('description', ''))),
+            ' '.join(cand.get('triggers') or ()),
+        ])
+        c_tokens = _tokenize(meta_text)
+        c_concepts = {_STEM_TO_CONCEPT[t] for t in c_tokens if t in _STEM_TO_CONCEPT}
+        c_feats = _semantic_features(meta_text)
+        if not c_feats:
+            scores[sid] = 0.0
+            continue
+        # Require multi-token concept evidence or corroborating lexical/char-gram alignment so a single
+        # broad domain-adjacent word (e.g. "canvas" or "keyboard") cannot cross SEMANTIC_SELECT_THRESHOLD alone.
+        concept_hits = len(q_concepts & c_concepts)
+        q_matched_domain_words = sum(1 for t in q_tokens if t in _STEM_TO_CONCEPT and _STEM_TO_CONCEPT[t] in c_concepts)
+        concept_score = 0.56 if q_matched_domain_words >= 2 else (0.34 if concept_hits >= 1 else 0.0)
+        token_overlap = len(set(q_tokens) & set(c_tokens)) / float(max(1, min(len(q_tokens), len(c_tokens))))
+        gram_inter = len(q_feats & c_feats)
+        gram_cos = gram_inter / float(math.sqrt(len(q_feats) * len(c_feats)))
+        score = min(1.0, concept_score + (0.25 * token_overlap) + (0.45 * gram_cos))
+        scores[sid] = round(score, 4)
+    return {'scores': scores, 'tokens': {'input': 0, 'output': 0}, 'cost_usd': 0.0}
+
+
 def select_skills(
     query: str,
     *,
@@ -212,6 +283,8 @@ def select_skills(
     max_selected: int = MAX_AUTO_SELECTED,
     storage_root=None,
     safe: bool = False,
+    semantic_fallback: bool = False,
+    semantic_ranker=None,
 ) -> dict:
     """Deterministically rank eligible managed skills into a bounded shortlist with explicit 5-state abstention.
 
@@ -224,6 +297,10 @@ def select_skills(
         raise ValueError(f'max_shortlist must be an integer between 1 and {MAX_SHORTLIST}')
     if not isinstance(max_selected, int) or not 1 <= max_selected <= MAX_AUTO_SELECTED:
         raise ValueError(f'max_selected must be an integer between 1 and {MAX_AUTO_SELECTED}')
+    if type(semantic_fallback) is not bool:
+        raise ValueError('semantic_fallback must be a boolean')
+    if semantic_ranker is not None and not callable(semantic_ranker):
+        raise ValueError('semantic_ranker must be callable')
 
     query_text = query if isinstance(query, str) else ''
     query_sha = hashlib.sha256(query_text.encode('utf-8')).hexdigest()
@@ -243,6 +320,9 @@ def select_skills(
             'selected_ids': [],
             'shortlist': [],
             'unavailable_matches': [],
+            'fallback_used': False,
+            'fallback_tokens': {'input': 0, 'output': 0},
+            'fallback_cost_usd': 0.0,
             'error': msg,
         }
 
@@ -435,9 +515,117 @@ def select_skills(
             status = 'selected'
             reason = f"Deterministically selected {len(selected_ids)} eligible skill(s) from {len(shortlist)} shortlisted."
 
+    fallback_used = False
+    fallback_tokens = {'input': 0, 'output': 0}
+    fallback_cost_usd = 0.0
+    method = METHOD
+
+    # Opt-in SKL-06 Corte B semantic fallback: ONLY when explicitly enabled AND lexical abstained (`no_skill`/`ambiguous`),
+    # strictly over verified eligible candidates (hard eligibility gates and snapshot integrity are NEVER bypassed).
+    if semantic_fallback and status in ('no_skill', 'ambiguous') and eligible_records:
+        # Restrict fallback pool to ambiguous passing candidates (when disambiguating) or all eligible verified skills.
+        if status == 'ambiguous' and passing:
+            pool_ids = {item['skill_id'] for item in passing}
+            pool_recs = [r for r in eligible_records if r['skill_id'] in pool_ids]
+        else:
+            pool_recs = list(eligible_records)
+
+        verified_pool: list[dict] = []
+        for rec in pool_recs:
+            try:
+                _bundles.load_snapshot(
+                    rec['bundle_id'], rec['snapshot_id'], storage_root=storage_root, verify=True,
+                )
+            except (OSError, ValueError):
+                continue
+            verified_pool.append({
+                'skill_id': rec['skill_id'],
+                'skill_name': rec['skill_name'],
+                'description': rec['description'],
+                'triggers': list(rec['triggers']),
+                'effective_roles': list(rec['effective_roles']),
+                'effective_sha256': rec['effective_sha256'],
+            })
+
+        if verified_pool:
+            ranker = semantic_ranker if semantic_ranker is not None else default_semantic_ranker
+            # Freeze validated candidate identities BEFORE calling callback so in-place mutation cannot inject IDs.
+            verified_by_id = {c['skill_id']: dict(c) for c in verified_pool}
+            ranker_input = [{**c, 'triggers': list(c['triggers']), 'effective_roles': list(c['effective_roles'])}
+                            for c in verified_pool]
+            try:
+                fallback_used = True
+                raw_sem = ranker(query_text, ranker_input)
+                # Record token/cost spend before score validation so failed ranker calls still account full cost.
+                if isinstance(raw_sem, dict):
+                    toks = raw_sem.get('tokens') or {}
+                    if isinstance(toks, dict):
+                        in_t = toks.get('input', 0)
+                        out_t = toks.get('output', 0)
+                        if type(in_t) is int and in_t >= 0:
+                            fallback_tokens['input'] = in_t
+                        if type(out_t) is int and out_t >= 0:
+                            fallback_tokens['output'] = out_t
+                    cost_v = raw_sem.get('cost_usd', 0.0)
+                    if type(cost_v) in (int, float) and float(cost_v) >= 0.0 and not math.isnan(float(cost_v)):
+                        fallback_cost_usd = round(float(cost_v), 6)
+                if not isinstance(raw_sem, dict) or not isinstance(raw_sem.get('scores'), dict):
+                    raise ValueError('semantic_ranker_invalid_output')
+                sem_scores: dict[str, float] = {}
+                for sid, sc in raw_sem['scores'].items():
+                    if sid not in verified_by_id:
+                        raise ValueError(f'semantic_ranker_unknown_or_ineligible_skill: {sid}')
+                    if type(sc) not in (int, float) or not 0.0 <= float(sc) <= 1.0 or math.isnan(float(sc)):
+                        raise ValueError(f'semantic_ranker_invalid_score: {sid}={sc!r}')
+                    sem_scores[sid] = round(float(sc), 4)
+                method = SEMANTIC_FALLBACK_METHOD
+
+                ranked_sem = sorted(
+                    (
+                        {
+                            'skill_id': c['skill_id'],
+                            'skill_name': c['skill_name'],
+                            'score': sem_scores.get(c['skill_id'], 0.0),
+                            'matched_terms': [],
+                            'matched_fields': ['semantic_fallback'],
+                            'effective_roles': list(c['effective_roles']),
+                            'effective_sha256': c['effective_sha256'],
+                            'meets_threshold': sem_scores.get(c['skill_id'], 0.0) >= SEMANTIC_SELECT_THRESHOLD,
+                        }
+                        for c in verified_by_id.values()
+                        if sem_scores.get(c['skill_id'], 0.0) > 0.0
+                    ),
+                    key=lambda item: (-item['score'], item['skill_id']),
+                )
+                sem_passing = [item for item in ranked_sem if item['meets_threshold']]
+                if sem_passing:
+                    if len(sem_passing) >= 2 and (sem_passing[0]['score'] - sem_passing[1]['score']) <= SEMANTIC_AMBIGUITY_MARGIN:
+                        status = 'ambiguous'
+                        selected_ids = []
+                        shortlist = ranked_sem[:max_shortlist]
+                        reason = (
+                            f"Semantic fallback remained ambiguous between {sem_passing[0]['skill_id']} "
+                            f"({sem_passing[0]['score']:.2f}) and {sem_passing[1]['skill_id']} "
+                            f"({sem_passing[1]['score']:.2f}); abstaining."
+                        )
+                    else:
+                        selected_ids = [sem_passing[0]['skill_id']]
+                        shortlist = ranked_sem[:max_shortlist]
+                        status = 'selected'
+                        reason = (
+                            f"Opt-in semantic fallback selected {selected_ids[0]} "
+                            f"(score={sem_passing[0]['score']:.2f}) after lexical abstention."
+                        )
+            except Exception as exc:
+                if safe:
+                    # Fail-closed: preserve original lexical abstention on semantic ranker error without elevating anything.
+                    reason = f'{reason} (semantic fallback failed closed: {exc})'
+                else:
+                    raise
+
     return {
         'schema': SCHEMA,
-        'method': METHOD,
+        'method': method,
         'authority': 'NONE',
         'effects_authorized': False,
         'status': status,
@@ -449,6 +637,9 @@ def select_skills(
         'selected_ids': selected_ids,
         'shortlist': shortlist,
         'unavailable_matches': unavailable_matches,
+        'fallback_used': fallback_used,
+        'fallback_tokens': fallback_tokens,
+        'fallback_cost_usd': fallback_cost_usd,
         'error': None,
     }
 
