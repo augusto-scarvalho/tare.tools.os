@@ -581,15 +581,15 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                 state['project_graph_snapshot'] = graph_snapshot
                 state['backlog_tools'] = True
             kind = 'conversation' if conversation else 'leaf' if exploration_leaf or delegated_leaf else 'session'
-            capsule = prompt_capsule(deployment, state.get('conversation_role', config['role']), kind)
+            effective_role = state.get('conversation_role') or config['role']
+            capsule = prompt_capsule(deployment, effective_role, kind)
             from .guidance import common_texts, fill, load as saved_guidance, values as guidance_values
-            # The owner's common texts that are on, each with its sha256, and their variables (/guidance): frozen
-            # like the capsule; the built-in variables are filled again on each invocation (the date moves on).
-            if common := common_texts():
+            # The owner's common texts that are on for this role, each with its sha256 (and optional turn/tool
+            # condition), and their variables (/guidance): frozen like the capsule; built-in variables fill per turn.
+            if common := common_texts(role=effective_role):
                 state['common_guidance'] = common
             if owned := saved_guidance()['variables']:
                 state['guidance_variables'] = owned
-            effective_role = state.get('conversation_role') or config['role']
             if continuation:
                 parent_tid = (parent.get('guidance_technique') or {}).get('id')
                 if config.get('guidance_technique') and config.get('guidance_technique') != parent_tid:
@@ -826,8 +826,9 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
             kind = ('conversation' if state.get('conversation')
                     else 'leaf' if state.get('exploration_leaf') or state.get('delegated_leaf')
                     else 'session')
-            cur_capsule = prompt_capsule(deployment, state.get('conversation_role', config['role']), kind)
-            cur_common = current_common_texts()
+            cur_role = state.get('conversation_role') or config['role']
+            cur_capsule = prompt_capsule(deployment, cur_role, kind)
+            cur_common = current_common_texts(role=cur_role)
             cur_vars = current_saved_guidance().get('variables') or {}
             ctx_flag = any(t.get('id') == 'context' for t in state.get('common_guidance', ()))
             cur_snap = guidance_session_snapshot(
@@ -1155,11 +1156,15 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
             if client is None:
                 # A session that carries Context lets its CLI leave out the blocks Context stands for; other calls
                 # keep them (guidance.vendor_choices).
-                from .guidance import strict_mode as guidance_strict_mode
+                from .guidance import is_turn_conditional as _is_turn_cond, strict_mode as guidance_strict_mode
                 _strict = bool((state.get('guidance_lineage') or {}).get('strict_profile')
                                or config.get('strict_guidance') or guidance_strict_mode())
-                client = inference_client(deployment, profile, credential=credential, context_guidance=any(
-                    text['id'] == 'context' for text in state.get('common_guidance', ())),
+                _has_session_context = any(
+                    text['id'] == 'context' and not _is_turn_cond(text)
+                    for text in state.get('common_guidance', ())
+                )
+                client = inference_client(deployment, profile, credential=credential,
+                    context_guidance=_has_session_context,
                     strict_guidance=_strict, **http_options)
             if local_counter is None and deployment.get('native_counter_endpoint'):
                 from .challenger import client_headers
@@ -1183,12 +1188,34 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                     # (elide_outputs_after) saved 11% of input tokens but left 3 of 10 answers incomplete on
                     # 2026-10-04 (7 against 10 right), so it stays off. Local models keep tool_choice auto.
                     artifact_options.update(force_final_delivery=True)
-            from .guidance import fill, values as guidance_values
+            from .guidance import fill, session_common_texts, turn_common_texts, values as guidance_values
             from .managed_skills import session_system_block as managed_skills_block
             # Variables (/guidance) in the role guidance and the common texts: the built-in ones as of this invocation.
             found = guidance_values(owner=state.get('guidance_variables', {}), model_id=profile.model,
                                     model_name=deployment.get('model'),
                                     folder=next(iter(config['repositories'].values()), None))
+            # state['invocations'] already includes the current invocation (appended before adapter creation).
+            _turn_index = max(1, len(state.get('invocations', ())))
+            _after_tool = False
+            _jpath = root / 'journal.jsonl'
+            if _jpath.is_file():
+                try:
+                    _after_tool = any(
+                        isinstance(rec.event(), dict) and rec.event().get('kind') == 'effect_returned'
+                        for rec in NativeJournal(_jpath).snapshot().records
+                    )
+                except Exception:
+                    _after_tool = False
+            _effective_role = state.get('conversation_role') or config['role']
+            # Session-level common texts stay in the immutable system prefix (preserving prompt cache & replay);
+            # turn-scheduled texts (`every_n_turns` / `after_tool`) append to the turn's user message below.
+            _session_common = session_common_texts(state.get('common_guidance', ()), role=_effective_role)
+            _turn_common = turn_common_texts(
+                state.get('common_guidance', ()),
+                role=_effective_role,
+                turn_index=_turn_index,
+                after_tool=_after_tool,
+            )
             from .selective_compaction import compaction_mode as _compaction_mode
             _selective_active = _compaction_mode() == 'active'
             _proj_cfg = deployment.get('native_context_projection', {})
@@ -1252,7 +1279,7 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                      'commands, tell the user so.' if withheld else '') +
                     ((' ' + conversation_guidance)
                      if state.get('conversation_flow') and not state.get('conversation_role') else '') +
-                    ''.join(' ' + fill(text['text'], found) for text in state.get('common_guidance', ())) +
+                    ''.join(' ' + fill(text['text'], found) for text in _session_common) +
                     ((' ' + fill(state['guidance_technique']['text'], found))
                      if (state.get('guidance_technique') or {}).get('applied')
                      and state['guidance_technique'].get('text') else '') +
@@ -1383,6 +1410,40 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                 prefix_parts.append(config['advisory_notes']['prefix'])
             if prefix_parts:
                 session_instruction = '\n\n'.join(prefix_parts) + '\n\nCurrent task:\n' + instruction
+            # Freeze turn-1 scheduled guidance once on state so resumed replays match session_started.instruction.
+            if not resume:
+                if _turn_common and isinstance(session_instruction, str):
+                    _t1_notes = '\n'.join(fill(text['text'], found) for text in _turn_common)
+                    state['turn1_guidance'] = _t1_notes
+                    save_json(path, state)
+                    session_instruction = session_instruction + '\n\n' + _t1_notes
+            else:
+                if isinstance(state.get('turn1_guidance'), str) and state['turn1_guidance'] and isinstance(session_instruction, str):
+                    session_instruction = session_instruction + '\n\n' + state['turn1_guidance']
+                if isinstance(follow_up, str):
+                    _msg_key = message_id or ''
+                    _by_msg = state.setdefault('turn_guidance_by_message', {})
+                    if _msg_key and _msg_key in _by_msg:
+                        _follow_notes = _by_msg[_msg_key]
+                    else:
+                        # Never append guidance to a reply while a consent question is pending (keeps consent words pure).
+                        _pending_consent = False
+                        try:
+                            from . import consent_decisions as _consent
+                            _pending_consent = any(
+                                q.get('status') == 'PENDING' for q in _consent.load(root).get('questions', ())
+                            )
+                        except Exception:
+                            _pending_consent = False
+                        _follow_notes = (
+                            '' if (_pending_consent or not _turn_common)
+                            else '\n'.join(fill(text['text'], found) for text in _turn_common)
+                        )
+                        if _msg_key:
+                            _by_msg[_msg_key] = _follow_notes
+                            save_json(path, state)
+                    if _follow_notes:
+                        follow_up = follow_up + '\n\n' + _follow_notes
             from .selective_compaction import compaction_mode as _compaction_mode, selective_checkpoint as _selective_checkpoint
             _cp_writable = config['writable'] if state.get('working_source_checkpoint') else None
             _checkpoint_fn = (

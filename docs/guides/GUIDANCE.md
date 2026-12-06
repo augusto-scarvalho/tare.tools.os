@@ -94,12 +94,16 @@ A call never loses those blocks without Context in their place. Your own removal
 
 The common texts reach sessions only.
 
+### Conditions and off-session auxiliary prompts
+
+- **Conditional common texts.** Any common text can optionally carry a validated `condition` (`guidance.set_condition()`): `roles` (restrict to named roles such as `["implementer"]` or `["heads_up"]`), `every_n_turns` (positive integer cadence over session invocations), `after_tool` (only after a recorded tool effect in the session journal), and `off_session` (opt in to auxiliary off-session calls like heads-up notes). Unconditional and role-only common texts remain in the immutable session system prefix; turn-scheduled texts (`every_n_turns`, `after_tool`) append to the matching turn's message so prompt prefix caching and journal replay stay intact. Unknown condition keys or invalid types fail closed.
+- **OS auxiliary prompts (`tare · auxiliary prompts`).** Prompts outside sessions — the heads-up writer (`heads_up#system`), vision image description (`vision#image`), CLI web search (`search#web`), and research map/reduce (`research#map`, `research#reduce`) — are inspectable and editable in `/guidance`, with `<variable>` substitution and one-button reset to tare's default.
+- **Session framing & CLI codec parity (`tare · protocol texts (read-only)`).** Lists the fixed boundary sentences `run_session` appends around role guidance plus a zero-token verification of Kernel's CLI tool codec framing (`guidance.role_codec_parity()`, confirming structured CLI calls hoist tare's role guidance into `body['system']` at instruction priority while documenting legacy quoted-only framing).
+- **Remote prompt/flag cache drift detection.** `guidance.check_remote_caches()` (also called during `refresh_readings()`) hashes prompt-bearing keys from `~/.claude.json` (feature flags and model caches, never credentials or emails) and `~/.codex/models_cache.json` (`etag`, `client_version`, and per-model prompt fields). When a previously observed digest shifts, `/guidance` and `guidance.news()` alert until acknowledged (`guidance.acknowledge_remote_cache()`).
+
 ### Not covered
 
-- conditions or schedules for a text (every few turns, after a tool);
-- common texts for one role only;
 - choosing which vendor blocks a common text replaces;
-- prompts outside sessions (heads-up notes, vision, research map and reduce);
 - a position for a common text other than the end of the system text.
 
 ## The panel
@@ -109,10 +113,11 @@ The list on the left is in groups, in this order:
 1. Common · sent to every CLI
 2. Variables
 3. tare · role guidance
-4. tare · protocol texts (read-only)
-5. Claude Code
-6. Codex
-7. AGY
+4. tare · auxiliary prompts
+5. tare · protocol texts (read-only)
+6. Claude Code
+7. Codex
+8. AGY
 
 A heading cannot be selected. Under each CLI's heading are the version its texts were read from, how and when they
 were read, and its blocks in the order the CLI sends them.
@@ -286,8 +291,7 @@ None of these are built:
 - a real reading more often than once per CLI version, or for Codex (its reading without tokens matched a real
   call);
 - blocking a new block by default;
-- editing tare's transport protocol texts, or the fixed sentences `run_session` adds around the role guidance;
-- other prompts in tare: the heads-up writer, vision, research, flow selection;
+- editing tare's transport protocol texts, or the fixed sentences `run_session` adds around the role guidance (both are shown read-only in `/guidance`);
 - a `tare guidance` command line;
 - freezing vendor choices per session (the client reads them at the start of each turn);
 - changing any default.

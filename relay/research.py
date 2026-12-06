@@ -124,10 +124,13 @@ def native_completion(deployment, receipts, *, job, started, timeout, max_calls)
     from compute_plane.native_journal import NativeJournal
     spend_journal = NativeJournal(job/'spend.jsonl') if deployment.get('native_spend_policy') else None
 
+    from .guidance import os_prompt as _os_prompt
+    active_map_prompt = _os_prompt('research', 'map', MAP_PROMPT)
+
     def complete(messages):
         if len(receipts) >= max_calls:
             raise NativeGenerationError('native_research_call_limit')
-        stage = 'map' if messages[0]['content'] == MAP_PROMPT else 'reduce'
+        stage = 'map' if messages[0]['content'] in (MAP_PROMPT, active_map_prompt) else 'reduce'
         ok, text, receipt = generate_text(deployment, deployment['native_profile']['model'],
             messages[1]['content'], timeout, system=messages[0]['content'],
             attempt_dir=job, attempt_label=stage, control=control, credential_resolver=vault_secret,
@@ -162,6 +165,8 @@ def batches(items, size, limit):
 
 
 def map_facts(question, pages, corpus, complete, limit, diagnostics):
+    from .guidance import os_prompt as _os_prompt
+    system_prompt = _os_prompt('research', 'map', MAP_PROMPT)
     facts = []
     readable = [p for p in pages if p.get('sha256')]
     for batch in batches(readable, lambda p: p['bytes'], limit):
@@ -169,7 +174,7 @@ def map_facts(question, pages, corpus, complete, limit, diagnostics):
         sources = [{'ref': p['ref'], 'url': p['url'],
                     'text': (corpus / (p['sha256'] + '.md')).read_text(encoding='utf-8')[:limit]} for p in batch]
         try:
-            answer = parse_json(complete([{'role': 'system', 'content': MAP_PROMPT},
+            answer = parse_json(complete([{'role': 'system', 'content': system_prompt},
                 {'role': 'user', 'content': 'QUESTION: ' + question + '\nSOURCES: ' + encoded(sources).decode()}]))
             refs = {s['ref'] for s in sources}
             facts.extend(f for f in answer.get('facts', []) if isinstance(f, dict) and f.get('ref') in refs)
@@ -179,8 +184,10 @@ def map_facts(question, pages, corpus, complete, limit, diagnostics):
 
 
 def reduce_facts(question, facts, complete, limit, diagnostics):
+    from .guidance import os_prompt as _os_prompt
+    system_prompt = _os_prompt('research', 'reduce', REDUCE_PROMPT)
     def ask(items):
-        return parse_json(complete([{'role': 'system', 'content': REDUCE_PROMPT},
+        return parse_json(complete([{'role': 'system', 'content': system_prompt},
             {'role': 'user', 'content': 'QUESTION: ' + question + '\nFACTS: ' + encoded(items).decode()}]))
     def bounded(items):
         """One fact must fit a batch by itself; otherwise the limit the caller asked for cannot be honoured."""

@@ -1882,10 +1882,12 @@ def describe_files(paths, emit, *, question=None, on_vision=None, cancelled=None
     import inspect
     from . import native_catalog
     from .execution_scope import refusal
-    prompt = IMAGE_PROMPT
+    from .guidance import os_prompt as _os_prompt
+    base_image_prompt = _os_prompt('vision', 'image', IMAGE_PROMPT)
+    prompt = base_image_prompt
     if isinstance(question, str) and question.strip():
         prompt = (
-            IMAGE_PROMPT
+            base_image_prompt
             + '\n\nThe user sent this message with the image(s). Inspect the image(s) carefully to answer or verify '
               'every visual detail they mention, and explicitly state if something they ask about is absent, occluded, '
               'or different from expected:\n'
@@ -2311,7 +2313,8 @@ def run_research(text, emit, *, cancellation=None):
     emit('_tare /research · web search via Codex CLI_\n\n')
     trace = {}
     try:
-        answer, name = ask_cli(SEARCH_PROMPT + text, search=True, trace=trace,
+        from .guidance import os_prompt as _os_prompt
+        answer, name = ask_cli(_os_prompt('search', 'web', SEARCH_PROMPT) + text, search=True, trace=trace,
                                **({'cancellation': cancellation} if cancellation is not None else {}))
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         if trace.get('dispatched'):

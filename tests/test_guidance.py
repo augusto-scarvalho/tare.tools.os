@@ -375,8 +375,8 @@ def test_guidance_waits_for_the_startup_reading_then_groups_and_marks_every_text
             def listed():
                 return [options.get_option_at_index(i).id for i in range(options.option_count)]
             headings = [key for key in listed() if key.startswith('group#')]
-            assert headings == ['group#common', 'group#variables', 'group#role', 'group#protocol', 'group#cli://claude',
-                                'group#cli://codex', 'group#cli://agy']  # what is written once, tare's texts, each CLI's
+            assert headings == ['group#common', 'group#variables', 'group#role', 'group#os_prompt', 'group#protocol',
+                                'group#cli://claude', 'group#cli://codex', 'group#cli://agy']  # what is written once, tare's texts, each CLI's
             assert all(options.get_option(key).disabled for key in headings)
             for cli in ('claude', 'codex', 'agy'):
                 assert str(options.get_option(f'note#cli://{cli}#0').prompt).strip().startswith('Being read now')
@@ -802,3 +802,175 @@ def test_strict_guidance_compaction_attributes_used_A_and_available_B_after_appr
     assert comps[0]['available_snapshot_sha256'] == sha_b
     assert comps[0]['drifted'] is True
     assert comps[0]['approved'] is True
+
+
+def test_auxiliary_os_prompts_round_trip_and_fill_variables():
+    from relay import heads_up, research, turn_engine
+
+    rows = {r['id']: r for r in guidance.items()}
+    for item_id in ('os_prompt#heads_up#system', 'os_prompt#vision#image', 'os_prompt#search#web',
+                    'os_prompt#research#map', 'os_prompt#research#reduce'):
+        assert rows[item_id]['group'] == 'os_prompt'
+        assert rows[item_id]['controls'] == ('edit',)
+        assert rows[item_id]['state'] == 'default'
+
+    # Unedited returns default verbatim.
+    assert guidance.os_prompt('heads_up', 'system', heads_up.SYSTEM) == heads_up.SYSTEM
+    assert guidance.os_prompt('vision', 'image', turn_engine.IMAGE_PROMPT) == turn_engine.IMAGE_PROMPT
+    assert guidance.os_prompt('research', 'map', research.MAP_PROMPT) == research.MAP_PROMPT
+
+    # Edited fills variables and resets cleanly.
+    guidance.create('variable', 'team')
+    guidance.save('variable#team', 'Platform')
+    guidance.save('os_prompt#heads_up#system', 'Watch for <team> regressions.')
+    assert guidance.os_prompt('heads_up', 'system', heads_up.SYSTEM) == 'Watch for Platform regressions.'
+    assert {r['id']: r for r in guidance.items()}['os_prompt#heads_up#system']['state'] == 'yours'
+
+    guidance.reset('os_prompt#heads_up#system')
+    assert guidance.os_prompt('heads_up', 'system', heads_up.SYSTEM) == heads_up.SYSTEM
+    assert {r['id']: r for r in guidance.items()}['os_prompt#heads_up#system']['state'] == 'default'
+
+
+def test_role_codec_parity_and_session_framing_in_protocol_group():
+    parity = guidance.role_codec_parity()
+    assert parity['parity_ok'] is True
+    assert parity['structured_system_hoisted'] is True
+    assert parity['native_tool_mode_system_hoisted'] is False
+    assert parity['native_tool_mode_quoted'] is True
+    assert parity['legacy_quoted_only'] is True
+
+    rows = {r['id']: r for r in guidance.items()}
+    assert rows['protocol#session_framing']['group'] == 'protocol'
+    assert rows['protocol#session_framing']['controls'] == ()
+    assert rows['protocol#role_codec_parity']['group'] == 'protocol'
+    assert rows['protocol#role_codec_parity']['parity_ok'] is True
+    assert 'framing asymmetry' in rows['protocol#role_codec_parity']['text']
+
+
+def test_remote_cache_drift_detection_and_acknowledgement(tmp_path):
+    claude_file = tmp_path / 'claude.json'
+    codex_file = tmp_path / 'models_cache.json'
+    claude_file.write_text(json.dumps({
+        'oauthAccount': {'emailAddress': 'secret@example.com'},
+        'cachedFeatureFlags': {'flag_a': True},
+        'cachedGrowthBookFeatures': {'prompt_exp': 'v1'},
+    }), encoding='utf-8')
+    codex_file.write_text(json.dumps({
+        'etag': '"e1"',
+        'client_version': '0.166.0',
+        'models': [{'slug': 'gpt-5.4', 'model_messages': {'base': 'v1'}, 'tool_mode': 'auto'}],
+    }), encoding='utf-8')
+
+    # First check establishes baseline with no alert and excludes sensitive OAuth keys.
+    first = guidance.check_remote_caches(claude_path=claude_file, codex_path=codex_file)
+    assert first['cli://claude']['changed'] is False
+    assert first['cli://codex']['changed'] is False
+    assert 'oauthAccount' not in first['cli://claude']['keys']
+    assert 'remote prompt/flag cache' not in guidance.news()
+
+    # Changing only oauthAccount must NOT trigger remote prompt/flag cache drift.
+    claude_file.write_text(json.dumps({
+        'oauthAccount': {'emailAddress': 'changed@example.com'},
+        'cachedFeatureFlags': {'flag_a': True},
+        'cachedGrowthBookFeatures': {'prompt_exp': 'v1'},
+    }), encoding='utf-8')
+    same = guidance.check_remote_caches(claude_path=claude_file, codex_path=codex_file)
+    assert same['cli://claude']['changed'] is False
+
+    # Mutating Codex model_messages triggers drift and surfaces in guidance.news().
+    codex_file.write_text(json.dumps({
+        'etag': '"e2"',
+        'client_version': '0.166.0',
+        'models': [{'slug': 'gpt-5.4', 'model_messages': {'base': 'v2'}, 'tool_mode': 'auto'}],
+    }), encoding='utf-8')
+    shifted = guidance.check_remote_caches(claude_path=claude_file, codex_path=codex_file)
+    assert shifted['cli://codex']['changed'] is True
+    assert shifted['cli://codex']['previous_sha256'] == first['cli://codex']['sha256']
+    assert 'Codex' in guidance.news()
+
+    # Acknowledgement clears the alert until the next digest change.
+    guidance.acknowledge_remote_cache('cli://codex')
+    assert guidance.remote_caches()['cli://codex']['changed'] is False
+    assert 'Codex' not in guidance.news()
+
+    # Default Codex path honors CODEX_HOME.
+    custom_home = tmp_path / 'custom_codex_home'
+    custom_home.mkdir()
+    (custom_home / 'models_cache.json').write_text(json.dumps({
+        'etag': '"custom"', 'client_version': '0.171.0',
+        'models': [{'slug': 'gpt-5.4', 'model_messages': {'base': 'custom'}}],
+    }), encoding='utf-8')
+    import os
+    old_home = os.environ.get('CODEX_HOME')
+    os.environ['CODEX_HOME'] = str(custom_home)
+    try:
+        obs = guidance.inspect_remote_caches(claude_path=tmp_path / 'missing_claude.json')
+        assert obs['cli://codex']['etag'] == '"custom"'
+    finally:
+        if old_home is None:
+            os.environ.pop('CODEX_HOME', None)
+        else:
+            os.environ['CODEX_HOME'] = old_home
+
+
+def test_conditional_common_texts_validation_and_session_evaluation(setup):  # noqa: F811
+    item_id = guidance.create('common', 'impl-cadence')
+    guidance.save(item_id, 'CHECK_IMPL_CADENCE')
+    guidance.toggle(item_id)
+
+    # Invalid conditions fail closed.
+    with pytest.raises(ValueError, match='unknown_condition_keys'):
+        guidance.set_condition(item_id, {'bogus': True})
+    with pytest.raises(ValueError, match='positive_int_required'):
+        guidance.set_condition(item_id, {'every_n_turns': 0})
+    with pytest.raises(ValueError, match='positive_int_required'):
+        guidance.set_condition(item_id, {'every_n_turns': True})
+    with pytest.raises(ValueError, match='non_empty_list'):
+        guidance.set_condition(item_id, {'roles': []})
+    with pytest.raises(ValueError, match='off_session_cannot_use_turn_schedule'):
+        guidance.set_condition(item_id, {'off_session': True, 'after_tool': True})
+    with pytest.raises(ValueError, match='context_cannot_be_turn_scheduled'):
+        guidance.set_condition('common#context', {'every_n_turns': 2})
+
+    # Role + turn cadence + after_tool condition.
+    cond = guidance.set_condition(item_id, {'roles': ['implementer'], 'every_n_turns': 2, 'after_tool': True})
+    assert cond == {'roles': ['implementer'], 'every_n_turns': 2, 'after_tool': True}
+
+    # Only implementer sessions freeze it; planner and default off-session do not.
+    assert [t['id'] for t in guidance.common_texts(role='implementer')] == ['impl-cadence']
+    assert guidance.common_texts(role='planner') == []
+    assert guidance.common_texts(role='implementer', off_session=True) == []
+
+    frozen = guidance.common_texts(role='implementer')
+    assert guidance.active_common_texts(frozen, role='implementer', turn_index=1, after_tool=False) == []
+    assert guidance.active_common_texts(frozen, role='implementer', turn_index=2, after_tool=False) == []
+    assert [t['id'] for t in guidance.active_common_texts(frozen, role='implementer', turn_index=2, after_tool=True)] == ['impl-cadence']
+
+    # Off-session opt-in reaches heads_up when explicitly enabled.
+    hu_id = guidance.create('common', 'heads-up-rule')
+    guidance.save(hu_id, 'FLAG_SILENT_FAILURE')
+    guidance.toggle(hu_id)
+    guidance.set_condition(hu_id, {'roles': ['heads_up'], 'off_session': True})
+    assert [t['id'] for t in guidance.common_texts(role='heads_up', off_session=True)] == ['heads-up-rule']
+
+    # End-to-end session test: turn 1 (no tool yet, turn_index=1) excludes impl-cadence; turn 2 after tool includes it!
+    config, custody, _repo = setup
+    dep = deployment()
+    c1 = Client(steps=[('read', {'repository': 'repo', 'path': 'a.py'}),
+                       ('tare_deliver', {'summary': 't1'})])
+    res1 = native_agent.run_session(config, dep, custody, 'Read a.py.', accept_messages=True,
+                                    client=c1, local_counter=c1)
+    assert res1['status'] == 'PROPOSED'
+    assert not any('CHECK_IMPL_CADENCE' in str(body.get('messages')) for _, body in c1.calls)
+
+    c2 = Client(steps=[('tare_deliver', {'summary': 't2'})])
+    res2 = native_agent.run_session(None, None, custody, resume=True, follow_up='Turn 2.', message_id='m2',
+                                    client=c2, local_counter=c2)
+    assert res2['status'] == 'PROPOSED'
+    assert any('CHECK_IMPL_CADENCE' in str(body.get('messages')) for _, body in c2.calls)
+
+    # Idempotent retry of message_id='m2' on invocation 3 replays identical text (never conflicts).
+    c2_retry = Client(steps=[])
+    res2_retry = native_agent.run_session(None, None, custody, resume=True, follow_up='Turn 2.', message_id='m2',
+                                          client=c2_retry, local_counter=c2_retry)
+    assert res2_retry['status'] == 'PROPOSED'
