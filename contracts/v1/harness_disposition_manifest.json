@@ -2711,8 +2711,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 33445,
-      "sha256": "f13fab87ee77ebd77409a27218c62a6feb58369a891b648591db7fbaf6f0edf6"
+      "size_bytes": 33611,
+      "sha256": "3c5e026a29b4202b70c2f8c6fcacba9f8fa9b45698e5db6e871445528d618d30"
     },
     {
       "name": "coordinator_policy.py",
