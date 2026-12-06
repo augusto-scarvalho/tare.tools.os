@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 477,
+  "total_modules": 478,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -4161,8 +4161,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns durable Ship state under the alerts lock, idempotent PR resume, CLI dispatch, and TUI flow recovery.",
-      "size_bytes": 62260,
-      "sha256": "1f1fd2c7971512d9cab85181068fff1968eabcf0cd2c75bfbb502e37db6b39f2"
+      "size_bytes": 62371,
+      "sha256": "e1211788cefadae8a054a211d9c4a088102ede40ea5d8dd0bbede5e87f0d28fc"
     },
     {
       "name": "ship_triage.py",
@@ -4773,6 +4773,16 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 66781,
       "sha256": "38244b124a157731339df46b3fd7fe7d87c934012e90914956aea7e7152502e9"
+    },
+    {
+      "name": "ship_chain.py",
+      "path": "tare.tools.os/relay/ship_chain.py",
+      "summary": "Cross-repository chained Ship orchestration and read-only verification (ship-chained-repos-20261104)",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 29849,
+      "sha256": "28eaac7ed8e8d1a956814260a6eaaca3fea5283fbfe54014c22d58a6b9b8896d"
     }
   ]
 }
