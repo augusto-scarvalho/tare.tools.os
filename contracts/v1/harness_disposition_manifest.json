@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 479,
+  "total_modules": 481,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -4793,6 +4793,26 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 26861,
       "sha256": "960274977138bd4866cd1f38ff04ab3efa5940c80d129599d3519db1d304b4d5"
+    },
+    {
+      "name": "routing_offline_eval.py",
+      "path": "tare.tools.os/relay/routing_offline_eval.py",
+      "summary": "DEC-13 offline doubly-robust routing policy evaluator with IPS/SNIPS/DM/DR CIs, clipping-bias guard, ESS, OOD shift, and custody paired-mass audit",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 18567,
+      "sha256": "d309f591e3f099354a29ad25ec3fbde5bfcf44ea5760d9f46a1f44572910bc88"
+    },
+    {
+      "name": "judge_calibration.py",
+      "path": "tare.tools.os/relay/judge_calibration.py",
+      "summary": "LAB-JUDGE-001 blind A/B pair miner, zero-network single-file HTML/JS human labeler, and Cohen's kappa + position/swap/verbosity bias evaluator",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 25248,
+      "sha256": "23fd1584872652de6ad2061811a2318e0fcd2cda6db57a6d67b040c3167656c6"
     }
   ]
 }
