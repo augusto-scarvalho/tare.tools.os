@@ -2271,8 +2271,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "Native flows/TUI composition qualified in the post-Aider roadmap; provider and tactical loop owners remain Kernel and Runtime.",
-      "size_bytes": 48535,
-      "sha256": "ad359a2e99b73a36428ce00cfe577c89a91b7228158e9c17d87b63cd46f963e0"
+      "size_bytes": 53337,
+      "sha256": "31fc4ff7357f28a5b6e1bff5360471fb993d836f223059f03006e4fab3f72e87"
     },
     {
       "name": "console_background.py",
@@ -3511,8 +3511,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator-facing entry points; Runtime retains session execution.",
-      "size_bytes": 29668,
-      "sha256": "40737fdf3e0a69d23a6b24e22b79f3a17fa7558aa18e487a06e9b37577f38d94"
+      "size_bytes": 36682,
+      "sha256": "9745f02080977f694985d5bf9f91f6ad0bd7155240395fd65677c7d39ca2117d"
     },
     {
       "name": "native_sessions.py",
@@ -4101,8 +4101,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator-facing entry points and route policy; Runtime retains session execution.",
-      "size_bytes": 37677,
-      "sha256": "b1fca67426d1edbadb56ca63d3542226987c551cb762774e5e054b2cc2c09205"
+      "size_bytes": 40300,
+      "sha256": "7e39a815fa7074b14117e1c2adc8aedbbb450e852d43c35a429c0c25d05fc112"
     },
     {
       "name": "session_hooks.py",
@@ -4401,8 +4401,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns the product turn coordination shared by its frontends; the agent loop stays in the runtime.",
-      "size_bytes": 143135,
-      "sha256": "cfb345e75ccc96b5776743d22165d2acec5bd009cb8c73dce10cb08b9760f7c8"
+      "size_bytes": 145360,
+      "sha256": "ea8660ec097682378c69fd7cd945108595d2bfc23cf2a4378fc8622b9f495b37"
     },
     {
       "name": "user_refutation.py",

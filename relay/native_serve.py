@@ -18,6 +18,8 @@ import json
 import os
 from pathlib import Path
 import queue
+import select
+import socket
 import sys
 import threading
 import time
@@ -62,6 +64,32 @@ class Admission:
         self.owner = None
         self.deadline = 0
         self.stopping = False
+        self.active_turns = {}
+
+    def register_turn(self, turn_id, token):
+        with self.lock:
+            self.active_turns[turn_id] = token
+
+    def unregister_turn(self, turn_id):
+        with self.lock:
+            self.active_turns.pop(turn_id, None)
+
+    def cancel_turns(self, turn_id=None):
+        with self.lock:
+            if turn_id is not None:
+                token = self.active_turns.get(turn_id)
+                if token is None:
+                    return 404, {'error': 'unknown active turn_id', 'turn_id': turn_id,
+                                 'active_turns': len(self.active_turns)}
+                targets = [(turn_id, token)]
+            else:
+                targets = sorted(self.active_turns.items())
+            active_count = len(self.active_turns)
+        cancelled = []
+        for tid, token in targets:
+            token.cancel()
+            cancelled.append(tid)
+        return 200, {'status': 'ok', 'cancelled': cancelled, 'active_turns': active_count}
 
     def selected(self):
         if self.home is None:
@@ -90,6 +118,7 @@ class Admission:
     def snapshot_locked(self):
         return {'status': 'ok', 'pid': self.pid, 'release': self.release,
                 'installation': self.installation, 'busy': self.busy,
+                'active_turns': len(self.active_turns),
                 'control_protocol': CONTROL_PROTOCOL,
                 'draining': self.owner is not None or self.stopping, 'stopping': self.stopping}
 
@@ -265,7 +294,7 @@ def handler(models, api_key, default_root=None, admission=None):
                 length = int(lengths[0]) if lengths else 0
             except ValueError:
                 length = -1
-            limit = CONTROL_MAX_BODY if self.path.rstrip('/') == '/control/drain' else MAX_BODY
+            limit = CONTROL_MAX_BODY if self.path.rstrip('/') in ('/control/drain', '/control/cancel') else MAX_BODY
             if 0 < length <= limit:
                 self.rfile.read(length)
             elif length:
@@ -307,6 +336,8 @@ def handler(models, api_key, default_root=None, admission=None):
                 return
             if self.path.rstrip('/') == '/control/drain':
                 return self.control()
+            if self.path.rstrip('/') == '/control/cancel':
+                return self.control_cancel()
             if self.path.rstrip('/') not in ('/v1/chat/completions', '/chat/completions'):
                 self.discard_body()
                 return self.error(404, 'not found', 'not_found')
@@ -352,6 +383,39 @@ def handler(models, api_key, default_root=None, admission=None):
                     # shutdown must not run on the serve_forever thread; no process killing.
                     threading.Thread(target=self.server.shutdown, daemon=True).start()
 
+        def control_cancel(self):
+            """Loopback-only cooperative cancellation for active `tare serve` agent turns (FLOW-04)."""
+            try:
+                loopback = ipaddress.ip_address(self.client_address[0]).is_loopback
+            except ValueError:
+                loopback = False
+            if not loopback:
+                self.discard_body()
+                return self.error(403, 'control requires a loopback peer')
+            lengths = self.headers.get_all('Content-Length', [])
+            try:
+                length = int(lengths[0]) if len(lengths) == 1 else (0 if not lengths else -1)
+            except ValueError:
+                length = -1
+            if self.headers.get('Transfer-Encoding') or not 0 <= length <= CONTROL_MAX_BODY:
+                self.close_connection = True
+                return self.error(413 if length > CONTROL_MAX_BODY else 400, 'invalid control body framing')
+            turn_id = None
+            if length > 0:
+                try:
+                    body = json.loads(self.rfile.read(length))
+                except (ValueError, UnicodeError):
+                    return self.error(400, 'invalid control JSON')
+                if not isinstance(body, dict):
+                    return self.error(400, 'control body must be an object')
+                raw_tid = body.get('turn_id')
+                if raw_tid is not None:
+                    if not isinstance(raw_tid, str) or not raw_tid.strip() or len(raw_tid) > 128:
+                        return self.error(400, 'turn_id must be a non-empty string')
+                    turn_id = raw_tid.strip()
+            status, payload = self.admission.cancel_turns(turn_id)
+            return self.reply(status, payload)
+
         def chat(self):
             length = int(self.headers.get('Content-Length') or 0)
             if length <= 0 or length > MAX_BODY:
@@ -389,74 +453,150 @@ def handler(models, api_key, default_root=None, admission=None):
                 return self.error(400, text)
             self.forward(body, deployment, request, key)
 
+        def _client_disconnected(self):
+            """Non-blocking probe detecting an abrupt TCP close/FIN from the HTTP client."""
+            conn = getattr(self, 'connection', None)
+            if conn is None or not hasattr(conn, 'fileno'):
+                return False
+            try:
+                fd = conn.fileno()
+                if fd < 0:
+                    return True
+                readable, _, _ = select.select([conn], [], [], 0.0)
+                if not readable:
+                    return False
+                peek = conn.recv(1, socket.MSG_PEEK)
+                return peek == b''
+            except (BlockingIOError, InterruptedError):
+                return False
+            except (OSError, ValueError, AttributeError):
+                return True
+
         def agent(self, body):
             """Run the turn in tare's runtime; stream its progress as chat.completion chunks."""
+            from tare_tools_agent_runtime import CancellationToken
             from .serve_agent import run_turn
             events, started, name = queue.Queue(), time.monotonic(), body['model']
             reply = {'answer': ''}
+            ident, created = 'chatcmpl-tare-' + uuid.uuid4().hex, int(time.time())
+            token = CancellationToken()
 
             ticket = self._work
+            self.admission.register_turn(ident, token)
 
             def work():
                 try:
                     try:
                         reply['answer'] = run_turn(body['messages'], events.put, default_root,
-                                                   local_models=body.get(LOCAL_MODELS_FIELD))
+                                                   local_models=body.get(LOCAL_MODELS_FIELD),
+                                                   cancellation=token)
                     except Exception as exc:  # the client must get an answer, not a dropped stream
                         reply['answer'] = f'tare error: {type(exc).__name__}: {str(exc)[:800]}'
                 finally:
+                    self.admission.unregister_turn(ident)
                     events.put(None)
                     ticket.done()
             ticket.retain()
             try:
                 threading.Thread(target=work, daemon=True).start()
             except BaseException:
+                self.admission.unregister_turn(ident)
                 ticket.done()
                 raise
-            ident, created = 'chatcmpl-tare-' + uuid.uuid4().hex, int(time.time())
 
             def chunk(delta, finish=None):
                 return ('data: ' + json.dumps({'id': ident, 'object': 'chat.completion.chunk', 'created': created,
                         'model': name, 'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish}]})
                         + '\n\n').encode()
             parts = []
+            client_gone = False
+            last_keepalive = time.monotonic()
             if body.get('stream'):
-                self.send_response(200)
-                self.send_header('Content-Type', 'text/event-stream')
-                self.send_header('Cache-Control', 'no-cache')
-                self.send_header('Connection', 'close')
-                if isinstance(body.get(LOCAL_MODELS_FIELD), bool):  # the policy this request runs under
-                    from .turn_engine import leaves_gpu_to_others
-                    allowed = body[LOCAL_MODELS_FIELD] and not leaves_gpu_to_others()
-                    self.send_header('X-Tare-Local-Models', 'on' if allowed else 'off')
-                self.end_headers()
-                self.wfile.write(chunk({'role': 'assistant', 'content': ''}))
-            while True:
                 try:
-                    item = events.get(timeout=15)
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/event-stream')
+                    self.send_header('Cache-Control', 'no-cache')
+                    self.send_header('Connection', 'close')
+                    self.send_header('X-Tare-Turn-Id', ident)
+                    if isinstance(body.get(LOCAL_MODELS_FIELD), bool):  # the policy this request runs under
+                        from .turn_engine import leaves_gpu_to_others
+                        allowed = body[LOCAL_MODELS_FIELD] and not leaves_gpu_to_others()
+                        self.send_header('X-Tare-Local-Models', 'on' if allowed else 'off')
+                    self.end_headers()
+                    self.wfile.write(chunk({'role': 'assistant', 'content': ''}))
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                    client_gone = True
+                    token.cancel()
+            while not client_gone:
+                try:
+                    item = events.get(timeout=0.5)
                 except queue.Empty:
-                    if body.get('stream'):
-                        self.wfile.write(b': keepalive\n\n')
-                        self.wfile.flush()
+                    if self._client_disconnected():
+                        client_gone = True
+                        token.cancel()
+                        break
+                    if body.get('stream') and (time.monotonic() - last_keepalive) >= 15.0:
+                        last_keepalive = time.monotonic()
+                        try:
+                            self.wfile.write(b': keepalive\n\n')
+                            self.wfile.flush()
+                        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                            client_gone = True
+                            token.cancel()
+                            break
                     continue
                 if item is None:
                     break
                 parts.append(item)
                 if body.get('stream'):
-                    self.wfile.write(chunk({'content': item}))
-                    self.wfile.flush()
-            if reply['answer']:
-                parts.append(reply['answer'])
-                if body.get('stream'):
-                    self.wfile.write(chunk({'content': reply['answer']}))
-            if body.get('stream'):
-                self.wfile.write(chunk({}, 'stop') + b'data: [DONE]\n\n')
-                self.close_connection = True
-            else:
-                self.reply(200, {'id': ident, 'object': 'chat.completion', 'created': created, 'model': name,
-                                 'choices': [{'index': 0, 'finish_reason': 'stop',
-                                              'message': {'role': 'assistant', 'content': ''.join(parts)}}]})
+                    try:
+                        self.wfile.write(chunk({'content': item}))
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                        client_gone = True
+                        token.cancel()
+                        break
+                elif self._client_disconnected():
+                    client_gone = True
+                    token.cancel()
+                    break
+            if not client_gone:
+                is_cancelled = token.is_cancelled() if callable(token.is_cancelled) else bool(token.is_cancelled)
+                finish_reason = 'cancelled' if is_cancelled else 'stop'
+                if reply['answer']:
+                    parts.append(reply['answer'])
+                    if body.get('stream'):
+                        try:
+                            self.wfile.write(chunk({'content': reply['answer']}))
+                        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                            client_gone = True
+                if body.get('stream') and not client_gone:
+                    try:
+                        self.wfile.write(chunk({}, finish_reason) + b'data: [DONE]\n\n')
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                        pass
+                    self.close_connection = True
+                elif not body.get('stream'):
+                    raw = json.dumps({'id': ident, 'object': 'chat.completion', 'created': created, 'model': name,
+                                      'choices': [{'index': 0, 'finish_reason': finish_reason,
+                                                   'message': {'role': 'assistant', 'content': ''.join(parts)}}]},
+                                     ensure_ascii=False).encode('utf-8')
+                    try:
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'application/json')
+                        self.send_header('X-Tare-Turn-Id', ident)
+                        self.send_header('Content-Length', str(len(raw)))
+                        if self.close_connection:
+                            self.send_header('Connection', 'close')
+                        self.end_headers()
+                        self.wfile.write(raw)
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                        pass
+            is_cancelled_end = token.is_cancelled() if callable(token.is_cancelled) else bool(token.is_cancelled)
             record({'ts': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'model': name, 'agent': True,
+                    'turn_id': ident, 'cancelled': is_cancelled_end,
                     'seconds': round(time.monotonic() - started, 2), 'stream': bool(body.get('stream'))})
 
         def forward(self, body, deployment, request, key):

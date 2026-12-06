@@ -1,15 +1,20 @@
 """Terminal presentation adapter over public CLI and read-only native services."""
 import asyncio
+import ctypes
 from dataclasses import asdict, dataclass, field
 import json
 import math
 import os
 from pathlib import Path
+import select
 import signal
 import subprocess
+import threading
 from compute_plane.managed_process import host_executable
 import sys
 from uuid import uuid4
+
+_PR_SET_PDEATHSIG = 1
 
 
 def default_deployment():
@@ -617,23 +622,65 @@ class Backend:
                     self._terminals = ConsoleTerminals()
                 descriptor = await asyncio.to_thread(self._terminals.connection,custody,repositories)
                 env['TARE_TERMINAL_CONNECTION'] = json.dumps(descriptor)
-        options = ({'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt'
-                   else {'start_new_session': True})
         from .flow_activity import MODES
         entry = 'flow_activity' if args and args[0] in MODES else 'native_installation'
+        if os.name == 'nt':
+            options = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP}
+            child_entry = f'from relay.{entry} import main; raise SystemExit(main())'
+        else:
+            options = self.posix_spawn_options(env)
+            child_entry = (
+                'from relay.console_backend import install_owner_death_watchdog; '
+                'install_owner_death_watchdog(); '
+                f'from relay.{entry} import main; raise SystemExit(main())'
+            )
         # -P: the project directory (cwd) must not shadow tare's own packages; a project with its own relay/ (a
         # tare.tools.os checkout, or any repository) would otherwise run its code as the agent.
         process = await asyncio.create_subprocess_exec(sys.executable, '-P', '-u', '-c',
-            f'from relay.{entry} import main; raise SystemExit(main())', *args,
+            child_entry, *args,
             cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, **options)
         self.contain(process)
         process.action_approval_root = approval_root
         return process
 
+    def _ensure_posix_death_pipe(self):
+        pair = getattr(self, '_posix_death_pipe', None)
+        if pair is None:
+            r_fd, w_fd = os.pipe()
+            os.set_inheritable(w_fd, False)
+            pair = self._posix_death_pipe = (r_fd, w_fd)
+        return pair
+
+    def posix_spawn_options(self, env=None):
+        """POSIX child containment: owner-death pipe (+ Linux PR_SET_PDEATHSIG when on main thread)."""
+        options = {'start_new_session': True}
+        if os.name == 'nt':
+            return options
+        try:
+            r_fd, _ = self._ensure_posix_death_pipe()
+            options['pass_fds'] = (r_fd,)
+            if env is not None:
+                env['TARE_OWNER_WATCH_FD'] = str(r_fd)
+            mode = 'pipe'
+            if sys.platform.startswith('linux') and threading.current_thread() is threading.main_thread():
+                owner_pid = os.getpid()
+                libc = ctypes.CDLL('libc.so.6', use_errno=True)
+
+                def _set_pdeathsig():
+                    libc.prctl(_PR_SET_PDEATHSIG, int(signal.SIGTERM), 0, 0, 0)
+                    if os.getppid() != owner_pid:
+                        os._exit(1)
+
+                options['preexec_fn'] = _set_pdeathsig
+                mode = 'pipe+pdeathsig'
+            self.containment = mode
+        except Exception as exc:  # a turn must still run without containment
+            self.containment = f'unavailable: {exc}'
+        return options
+
     def contain(self, process):
-        """Tie a launched child to this TUI process: one kill-on-close Job, closed by Windows when the TUI ends."""
-        # ponytail: POSIX children are not tied to the TUI yet; it needs PR_SET_PDEATHSIG or a supervising pipe.
+        """Tie a launched child to this TUI process (Windows Job Object; POSIX uses posix_spawn_options)."""
         if os.name != 'nt':
             return
         try:
@@ -651,6 +698,14 @@ class Backend:
     def close(self):
         if getattr(self,'_terminals',None) is not None:
             self._terminals.close()
+        pair = getattr(self, '_posix_death_pipe', None)
+        if pair is not None:
+            self._posix_death_pipe = None
+            for fd in pair:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
 
     def terminals(self, custody):
         from .console_terminal import SessionTerminal
@@ -915,3 +970,88 @@ def _kill_posix_tree(root_pid):
             os.kill(target, signal.SIGKILL)
         except (OSError, ProcessLookupError):
             pass
+
+
+def _kill_posix_descendants(root_pid):
+    """Best-effort SIGKILL of all descendant processes and their session/process groups (excluding `root_pid`)."""
+    own_pgid = None
+    try:
+        own_pgid = os.getpgrp()
+    except OSError:
+        pass
+    descendants = []
+    try:
+        out = subprocess.run(
+            ['ps', '-eo', 'pid=,ppid='],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3,
+        ).stdout
+        children = {}
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                children.setdefault(int(parts[1]), []).append(int(parts[0]))
+        seen = {root_pid}
+        stack = [root_pid]
+        while stack:
+            cur = stack.pop()
+            for child in children.get(cur, ()):
+                if child not in seen:
+                    seen.add(child)
+                    descendants.append(child)
+                    stack.append(child)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    for target in reversed(descendants):
+        try:
+            pgid = os.getpgid(target)
+            if own_pgid is None or pgid != own_pgid:
+                os.killpg(pgid, signal.SIGKILL)
+        except (OSError, ProcessLookupError):
+            pass
+        try:
+            os.kill(target, signal.SIGKILL)
+        except (OSError, ProcessLookupError):
+            pass
+
+
+def install_owner_death_watchdog():
+    """Child-side POSIX watchdog: when the owner TUI dies abruptly, kill all descendants/groups and exit."""
+    if os.name == 'nt':
+        return False
+    raw = os.environ.pop('TARE_OWNER_WATCH_FD', None)
+    if not raw:
+        return False
+    try:
+        fd = int(raw)
+        if fd < 0:
+            return False
+        os.set_inheritable(fd, False)
+    except (ValueError, OSError):
+        return False
+
+    def _terminate_tree():
+        _kill_posix_descendants(os.getpid())
+        os._exit(1)
+
+    def _watch():
+        try:
+            while True:
+                chunk = os.read(fd, 1)
+                if not chunk:
+                    break
+        except OSError:
+            pass
+        _terminate_tree()
+
+    thread = threading.Thread(target=_watch, name='tare-owner-death-watchdog', daemon=True)
+    thread.start()
+    # Once the pipe watchdog is armed, clear Linux PR_SET_PDEATHSIG so abrupt owner death runs
+    # `_kill_posix_descendants` first instead of terminating only the direct child before reaping grandchildren.
+    if sys.platform.startswith('linux'):
+        try:
+            ready, _, _ = select.select([fd], [], [], 0.0)
+            if not ready:
+                ctypes.CDLL('libc.so.6', use_errno=True).prctl(_PR_SET_PDEATHSIG, 0, 0, 0, 0)
+        except OSError:
+            pass
+    return True

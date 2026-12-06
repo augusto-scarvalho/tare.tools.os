@@ -184,7 +184,16 @@ def instruction_for(request, messages, notes, emit):
 FLOWS = {'plan': 'planner', 'explore': 'explorer'}
 
 
-def run_flow(kind, text, root, emit, activity):
+def _is_cancelled(cancellation):
+    if cancellation is None:
+        return False
+    val = getattr(cancellation, 'is_cancelled', None)
+    if val is None:
+        val = getattr(cancellation, 'cancelled', False)
+    return bool(val() if callable(val) else val)
+
+
+def run_flow(kind, text, root, emit, activity, *, cancellation=None):
     """/plan (planner route at the policy effort) or /explore (explorer on the implementer tiers): read-only."""
     from . import native_agent
     rules = engine.policy()
@@ -210,22 +219,24 @@ def run_flow(kind, text, root, emit, activity):
                                  'capabilities': ['read', 'list', 'search']}, root)
     session = native_agent.session_root()/('serve-' + kind + '-' + uuid.uuid4().hex)
     result = native_agent.run_session(config, engine.streaming(deployment), session, text, limits=dict(engine.LIMITS),
-                                      on_activity=activity)
+                                      on_activity=activity, cancellation=cancellation)
     record = {'flow': kind, 'route': name, 'session': str(session), 'status': result.get('status')}
     if result.get('folder_access_request'):
         record['folder_access_request'] = result['folder_access_request']
     return record, result.get('output') or f"tare: {result.get('status')} {result.get('reason') or ''}".strip()
 
 
-def run_turn(messages, emit, default_root=None, *, local_models=None):
+def run_turn(messages, emit, default_root=None, *, local_models=None, cancellation=None):
     """Run one client turn through tare; emit(text) streams progress; returns the final answer text. Each turn runs
     in its own context, so a chat's choice about local models (engine.LOCAL_MODELS) never reaches another chat;
     `local_models` (the request's tare_local_models) overrides the chat's choice for this turn."""
-    return contextvars.copy_context().run(_run_turn, messages, emit, default_root, local_models)
+    return contextvars.copy_context().run(_run_turn, messages, emit, default_root, local_models, cancellation)
 
 
-def _run_turn(messages, emit, default_root=None, local_models=None):
+def _run_turn(messages, emit, default_root=None, local_models=None, cancellation=None):
     from . import native_agent
+    if _is_cancelled(cancellation):
+        return '_tare: turn cancelled._'
     started = time.time()
     requests = user_requests(messages)
     if not requests:
@@ -343,8 +354,10 @@ def _run_turn(messages, emit, default_root=None, local_models=None):
                     'If this is a legacy request without a question ID, re-present it in a compatible coordinator.')
         if flow:
             kind, text, extra = flow
-            record, answer = (engine.run_research(text, emit) if kind == 'research' else
-                              run_flow(kind, text + extra, root, emit, activity))
+            record, answer = (engine.run_research(text, emit, **({'cancellation': cancellation} if cancellation is not None else {}))
+                              if kind == 'research' else
+                              run_flow(kind, text + extra, root, emit, activity,
+                                       **({'cancellation': cancellation} if cancellation is not None else {})))
             if record:
                 state = state or {'workspace': str(root), 'first_request': requests[0][:2000], 'turns': 0, 'sessions': []}
                 asked = record.pop('folder_access_request', None)
@@ -384,7 +397,7 @@ def _run_turn(messages, emit, default_root=None, local_models=None):
             result = native_agent.run_session(config, engine.streaming(deployment), session, instruction,
                                               limits=dict(engine.LIMITS), conversation=True, on_progress=emit_text,
                                               on_activity=activity, terminal_client=engine.terminal_for(session, config),
-                                              **consent_options)
+                                              cancellation=cancellation, **consent_options)
             runs = [(session, result)]
             state = {**(state or {}), 'workspace': str(root), 'first_request': requests[0][:2000], 'turns': 1,
                      'sessions': [{'session': str(session), 'route': name, 'tier': tier, 'skipped': skipped,
@@ -398,41 +411,50 @@ def _run_turn(messages, emit, default_root=None, local_models=None):
             off = deployment is not None and refusal('coordinator', deployment, current['route'])
             if deployment is None:  # the route went away: continue on the next available one
                 session, result = escalate(state, root, current['tier'], instruction, emit, emit_text, activity,
-                                           why=reason, same_tier_ok=True, mode=mode)
+                                           why=reason, same_tier_ok=True, mode=mode, cancellation=cancellation)
             elif off and state.get('fork'):  # fork onto the next route that is on, from what the client shows
                 tier, name, deployment, skipped = engine.choose(tiers, current['tier'], role='coordinator')
                 if deployment is None:
                     return 'tare: no route is available right now: ' + json.dumps(skipped)
                 session, result = fresh(state, root, instruction, deployment, emit, emit_text, activity, mode=mode,
-                                        why=str(off), route=name, tier=tier, skipped=skipped, brief=state.pop('fork'))
+                                        why=str(off), route=name, tier=tier, skipped=skipped, brief=state.pop('fork'),
+                                        cancellation=cancellation)
             elif off and current.get('mode', 'accept-edits') != mode:
                 session, result = escalate(state, root, current['tier'], instruction, emit, emit_text, activity,
-                                           why=str(off), same_tier_ok=True, mode=mode, renew=True)
+                                           why=str(off), same_tier_ok=True, mode=mode, renew=True,
+                                           cancellation=cancellation)
             elif state.get('fork'):  # the session remembers discarded turns: fork from what the client shows
                 session, result = fresh(state, root, instruction, deployment, emit, emit_text, activity, mode=mode,
                                         why='the conversation went back to an earlier message',
-                                        brief=state.pop('fork'))
+                                        brief=state.pop('fork'), cancellation=cancellation)
             elif current.get('mode', 'accept-edits') != mode:  # a session's permissions are fixed at creation
                 session, result = fresh(state, root, instruction, deployment, emit, emit_text, activity,
-                                        mode=mode, why=f'mode changed to {mode}')
+                                        mode=mode, why=f'mode changed to {mode}', cancellation=cancellation)
             else:
                 try:
                     result = native_agent.run_session(None, None, session, resume=True, follow_up=instruction,
                                                       raw_user_reply=requests[-1],
                                                       message_id=uuid.uuid4().hex, on_progress=emit_text,
                                                       on_activity=activity, terminal_client=engine.session_terminal(session),
-                                                      **consent_options)
+                                                      cancellation=cancellation, **consent_options)
                 except ValueError as exc:
                     if 'budget exhausted' not in str(exc):
                         raise
                     session, result = (escalate(state, root, current['tier'], instruction, emit, emit_text, activity,
-                                                why=str(off), same_tier_ok=True, mode=mode, renew=True) if off else
+                                                why=str(off), same_tier_ok=True, mode=mode, renew=True,
+                                                cancellation=cancellation) if off else
                                        fresh(state, root, instruction, deployment, emit, emit_text, activity,
-                                             mode=mode, why='the previous one spent its budget'))
+                                             mode=mode, why='the previous one spent its budget',
+                                             cancellation=cancellation))
             runs = [(session, result)]
             state['turns'] += 1
+        if _is_cancelled(cancellation) or (result or {}).get('status') == 'CANCELLED':
+            remember(state, digests[-1], start_tree, engine.snapshot(root)[0] if start_tree else None)
+            state['updated'] = datetime.now(timezone.utc).isoformat(timespec='seconds')
+            save(None)
+            return '_tare: turn cancelled._'
         step = engine.successor((result or {}).get('status'), per_message_limits=True)
-        if step:
+        if step and not _is_cancelled(cancellation):
             tier = state['sessions'][-1]['tier']
             # An account out of usage: another route of the same tier first (available() skips that account).
             from .turn_engine import USAGE_LIMIT_CODES
@@ -442,21 +464,26 @@ def _run_turn(messages, emit, default_root=None, local_models=None):
                  f" moving to the next route._\n")
             target, next_result = escalate(state, root, tier if limited else tier + 1,
                                            'Continue the task from the brief and history.', emit, emit_text, activity,
-                                           why=why, mode=mode, renew=step == 'fresh')
+                                           why=why, mode=mode, renew=step == 'fresh', cancellation=cancellation)
             runs.append((target, next_result))
             result = next_result or result
-        if (result or {}).get('status') == 'PROPOSED':  # a completed turn that only announced the work goes up once
+        if _is_cancelled(cancellation) or (result or {}).get('status') == 'CANCELLED':
+            remember(state, digests[-1], start_tree, engine.snapshot(root)[0] if start_tree else None)
+            state['updated'] = datetime.now(timezone.utc).isoformat(timespec='seconds')
+            save(None)
+            return '_tare: turn cancelled._'
+        if (result or {}).get('status') == 'PROPOSED' and not _is_cancelled(cancellation):  # a completed turn that only announced the work goes up once
             current = state['sessions'][-1]
             if engine.choose(tiers, current['tier'] + 1, role='coordinator')[2] is not None:
                 verdict = engine.unanswered(requests[-1], (result or {}).get('output'),
                                             {'source': 'serve', 'chat': key, 'turn': state['turns'],
                                              'route': current['route']})
-                if verdict:
+                if verdict and not _is_cancelled(cancellation):
                     emit(f"\n_tare: the reply only announced the work (judge {verdict['model']}, "
                          f"{verdict['probabilities']['announced']:.2f}); moving to the next route._\n")
                     target, next_result = escalate(state, root, current['tier'] + 1, engine.UNANSWERED_CONTINUE,
                                                    emit, emit_text, activity, why='the reply only announced the work',
-                                                   mode=mode)
+                                                   mode=mode, cancellation=cancellation)
                     runs.append((target, next_result))
                     result = next_result or result
         waiting = state.get('folder_request')
@@ -475,10 +502,13 @@ def _run_turn(messages, emit, default_root=None, local_models=None):
                     # Consume and save before dispatch: interruption cannot replay a flow.
                     state.pop('folder_request', None)
                     save(None)
-                    record, resumed = run_flow(waiting['flow'], waiting['text'], root, emit, activity)
-                    if record:
-                        state.setdefault('flows', []).append(record)
-                    emit('\n\n' + resumed)
+                    if not _is_cancelled(cancellation):
+                        record, resumed = run_flow(
+                            waiting['flow'], waiting['text'], root, emit, activity, cancellation=cancellation,
+                        )
+                        if record:
+                            state.setdefault('flows', []).append(record)
+                        emit('\n\n' + resumed)
         files = engine.turn_changes(runs, root)
         if before_tree:
             after_tree, _ = engine.snapshot(root)
@@ -494,15 +524,16 @@ def _run_turn(messages, emit, default_root=None, local_models=None):
             current = state['sessions'][-1]
             implementer, _ = engine.available(current['route'])
             record, fix = engine.audit_turn(files, root, engine.conversation_request(requests), implementer,
-                                            emit, checks=checks)
+                                            emit, checks=checks,
+                                            **({'cancellation': cancellation} if cancellation is not None else {}))
             if record:
                 state.setdefault('audits', []).append({**record, 'turn': state['turns']})
-            if fix and implementer is not None:
+            if fix and implementer is not None and not _is_cancelled(cancellation):
                 emit(f"\n_tare · {current['route']} (fixing audit findings)_\n\n")
                 fix_tree = engine.snapshot(root)[0] if before_tree else None
                 fixed = native_agent.run_session(None, None, Path(current['session']), resume=True, follow_up=fix,
                                                  message_id=uuid.uuid4().hex, on_progress=emit_text,
-                                                 on_activity=activity,
+                                                 on_activity=activity, cancellation=cancellation,
                                                  terminal_client=engine.session_terminal(current['session']))
                 result = fixed or result
                 fix_runs = [(Path(current['session']), fixed)]
@@ -512,11 +543,14 @@ def _run_turn(messages, emit, default_root=None, local_models=None):
                     if after_tree:
                         fix_files = engine.tree_changes(root, fix_tree, after_tree)
                         state['last_turn']['after'] = after_tree
-                record, _ = engine.audit_turn(fix_files, root, fix, implementer, emit, checks=engine.turn_checks(fix_runs, root))
+                record, _ = engine.audit_turn(
+                    fix_files, root, fix, implementer, emit, checks=engine.turn_checks(fix_runs, root),
+                    **({'cancellation': cancellation} if cancellation is not None else {}),
+                )
                 if record:
                     state.setdefault('audits', []).append({**record, 'turn': state['turns'], 'fix': True})
         from . import heads_up
-        if (result or {}).get('status') == 'PROPOSED' and heads_up.enabled():  # what the reply left unsaid
+        if (result or {}).get('status') == 'PROPOSED' and heads_up.enabled() and not _is_cancelled(cancellation):  # what the reply left unsaid
             try:
                 turn = heads_up.from_journal([(s, r['invocation_id']) for s, r in runs + fix_runs
                                               if r and r.get('invocation_id')])
@@ -562,7 +596,7 @@ def _run_turn(messages, emit, default_root=None, local_models=None):
 
 
 def fresh(state, root, text, deployment, emit, emit_text, activity, *, mode, why, route=None, tier=None,
-          skipped=(), brief=None):
+          skipped=(), brief=None, cancellation=None):
     """A new session with the continuity brief, fresh limits and the chat's mode: after a spent budget
     (provider continuation inherits what was spent by design; engine.LIMITS are meant per message), a mode change (a
     session's permissions are fixed at creation), or a route change of a chat whose sessions hold a terminal."""
@@ -578,7 +612,8 @@ def fresh(state, root, text, deployment, emit, emit_text, activity, *, mode, why
     config = with_folder_access(engine.config_for(root, mode), root)
     result = native_agent.run_session(config, engine.streaming(deployment), target, instruction,
                                       limits=dict(engine.LIMITS), conversation=True, on_progress=emit_text,
-                                      on_activity=activity, terminal_client=engine.terminal_for(target, config))
+                                      on_activity=activity, terminal_client=engine.terminal_for(target, config),
+                                      cancellation=cancellation)
     state['sessions'].append({'session': str(target), 'route': route, 'tier': tier, 'skipped': list(skipped),
                               'reason': why, 'mode': mode})
     return target, result
@@ -599,7 +634,7 @@ def gpu_cause(busy):
 
 
 def escalate(state, root, start_tier, text, emit, emit_text, activity, *, why, same_tier_ok=False,
-             mode='accept-edits', renew=False):
+             mode='accept-edits', renew=False, cancellation=None):
     """Provider continuation onto the first available route from `start_tier`; a fresh session when the budget
     is spent (`renew`, engine.successor) or the chat holds a terminal."""
     from . import native_agent
@@ -613,14 +648,15 @@ def escalate(state, root, start_tier, text, emit, emit_text, activity, *, why, s
     if renew or mode != 'accept-edits' or current.get('mode', 'accept-edits') != 'accept-edits':
         # ponytail: continuation carries no terminal grant or mode; such chats move on in a fresh session
         return fresh(state, root, text, deployment, emit, emit_text, activity, mode=mode, why=why, route=name,
-                     tier=tier, skipped=skipped)
+                     tier=tier, skipped=skipped, cancellation=cancellation)
     brief = preview(current['session'], str(root))
     target = native_agent.session_root()/('serve-' + uuid.uuid4().hex)
     # The successor's instruction is the continuity brief followed by the user's new request.
     instruction = (brief['text'] + '\n\nNew user instruction:\n' + text).encode('utf-8')[:8192].decode('utf-8', 'ignore')
     save_request(target, brief, instruction, engine.streaming(deployment))
     emit(f'\n_tare · {name} (continuing: {why})_\n\n')
-    result = native_agent.run_session(None, None, target, on_progress=emit_text, on_activity=activity)
+    result = native_agent.run_session(None, None, target, on_progress=emit_text, on_activity=activity,
+                                      cancellation=cancellation)
     state['sessions'].append({'session': str(target), 'route': name, 'tier': tier, 'skipped': skipped,
                               'reason': why})
     return target, result

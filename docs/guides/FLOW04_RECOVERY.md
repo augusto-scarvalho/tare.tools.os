@@ -148,8 +148,14 @@ Also holding (machine-wide daily cap and Cancel escalation):
 - Image description for models that cannot see (`turn_engine.see()`, `describe_files()`, `describe_for_blind()`, and
   `VisionTools`) polls cancellation while the vision CLI runs, kills its process tree on cancel, and stops trying
   fallback vision routes instead of blocking for 240-270 s per route.
+- `tare serve` agent turns (`model="tare"`) now support cooperative cancellation via loopback-only `POST /control/cancel`
+  (targeting an optional `turn_id` from `X-Tare-Turn-Id` or all active turns) as well as automatic cancellation on abrupt
+  HTTP client disconnect (`BrokenPipeError` / TCP FIN `MSG_PEEK`), propagating `CancellationToken` through
+  `serve_agent.run_turn()` and halting escalation, audit, fix, and heads-up follow-ups cleanly.
+- On Linux and WSL, TUI child processes launched via `Backend.launch()` are tied to the owner via an inherited
+  owner-death pipe (`TARE_OWNER_WATCH_FD` + `install_owner_death_watchdog()` reaping all descendant processes and
+  nested process groups on EOF) backed by Linux `prctl(PR_SET_PDEATHSIG, SIGTERM)` before Python startup.
 
 Known limits, not covered:
 
-- `tare serve` turns cannot be cancelled and their per-message limits renew.
-- On Linux and WSL, children and provider process groups outlive a killed owner.
+- `tare serve` per-message limits still renew on each new user message by design.

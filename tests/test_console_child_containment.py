@@ -195,3 +195,98 @@ def test_an_unimportable_kernel_is_reported_not_raised(monkeypatch):
     backend = console_backend.Backend()
     backend.contain(SimpleNamespace())
     assert backend.containment == 'unavailable: no job objects here'
+
+
+posix_only = pytest.mark.skipif(os.name == 'nt', reason='POSIX / Linux owner-death containment')
+
+POSIX_OWNER = '''
+import asyncio, json, os, subprocess, sys
+from relay.console_backend import Backend
+
+mode, kind, out = sys.argv[1:4]
+SLEEP = 'import time; time.sleep(600)'
+NESTED = """
+import json, subprocess, sys, time
+from relay.console_backend import install_owner_death_watchdog
+install_owner_death_watchdog()
+grandchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'], start_new_session=True)
+open(sys.argv[1], 'w').write(json.dumps({'ok': 'OK', 'grandchild': grandchild.pid}))
+time.sleep(600)
+"""
+
+async def main():
+    backend = Backend()
+    env = dict(os.environ)
+    options = backend.posix_spawn_options(env) if mode == 'contain' else {'start_new_session': True}
+    code, extra = (SLEEP, []) if kind == 'sleep' else (NESTED, [out + '.nested'])
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, '-c', code, *extra, env=env,
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options)
+    open(out, 'w').write(json.dumps({'child': process.pid, 'containment': getattr(backend, 'containment', None)}))
+    await asyncio.sleep(600)
+
+asyncio.run(main())
+'''
+
+
+def _run_posix_owner(tmp_path, mode, kind):
+    script = tmp_path / f'posix_owner_{mode}_{kind}.py'
+    script.write_text(POSIX_OWNER)
+    out = tmp_path / f'posix-{mode}-{kind}.json'
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in [str(ROOT), os.environ.get('PYTHONPATH', '')] if p))
+    owner = subprocess.Popen([sys.executable, str(script), mode, kind, str(out)], env=env, cwd=str(tmp_path),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return owner, out
+
+
+@posix_only
+def test_posix_killing_the_owner_ends_contained_child_and_nested_grandchild(tmp_path):
+    owner, out = _run_posix_owner(tmp_path, 'contain', 'nested')
+    seen = []
+    try:
+        info = _wait_file(out, owner)
+        assert info['containment'] in ('pipe', 'pipe+pdeathsig')
+        child = _identity(info['child']); seen.append(child)
+        nested = _wait_file(Path(str(out) + '.nested'), owner)
+        assert nested['ok'] == 'OK'
+        grandchild = _identity(nested['grandchild']); seen.append(grandchild)
+        assert _alive(child) and _alive(grandchild)
+        owner.kill()  # SIGKILL owner only
+        owner.wait(10)
+        assert _wait_gone([child, grandchild]), 'POSIX contained child or nested grandchild outlived killed owner'
+    finally:
+        owner.kill()
+        _kill_pids(seen)
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='Linux PR_SET_PDEATHSIG direct child check')
+def test_linux_killing_the_owner_ends_raw_contained_child_via_pdeathsig(tmp_path):
+    owner, out = _run_posix_owner(tmp_path, 'contain', 'sleep')
+    seen = []
+    try:
+        info = _wait_file(out, owner)
+        assert info['containment'] == 'pipe+pdeathsig'
+        child = _identity(info['child']); seen.append(child)
+        assert _alive(child)
+        owner.kill()
+        owner.wait(10)
+        assert _wait_gone([child]), 'Linux PR_SET_PDEATHSIG child outlived killed owner'
+    finally:
+        owner.kill()
+        _kill_pids(seen)
+
+
+@posix_only
+def test_posix_without_containment_the_child_outlives_the_owner(tmp_path):
+    owner, out = _run_posix_owner(tmp_path, 'plain', 'sleep')
+    seen = []
+    try:
+        info = _wait_file(out, owner)
+        child = _identity(info['child']); seen.append(child)
+        owner.kill()
+        owner.wait(10)
+        time.sleep(2)
+        assert _alive(child), 'control POSIX child died on its own'
+    finally:
+        owner.kill()
+        _kill_pids(seen)
