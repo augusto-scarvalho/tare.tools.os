@@ -354,8 +354,10 @@ def _run_turn(messages, emit, default_root=None, local_models=None, cancellation
                     'If this is a legacy request without a question ID, re-present it in a compatible coordinator.')
         if flow:
             kind, text, extra = flow
-            record, answer = (engine.run_research(text, emit, cancellation=cancellation) if kind == 'research' else
-                              run_flow(kind, text + extra, root, emit, activity, cancellation=cancellation))
+            record, answer = (engine.run_research(text, emit, **({'cancellation': cancellation} if cancellation is not None else {}))
+                              if kind == 'research' else
+                              run_flow(kind, text + extra, root, emit, activity,
+                                       **({'cancellation': cancellation} if cancellation is not None else {})))
             if record:
                 state = state or {'workspace': str(root), 'first_request': requests[0][:2000], 'turns': 0, 'sessions': []}
                 asked = record.pop('folder_access_request', None)
@@ -522,7 +524,8 @@ def _run_turn(messages, emit, default_root=None, local_models=None, cancellation
             current = state['sessions'][-1]
             implementer, _ = engine.available(current['route'])
             record, fix = engine.audit_turn(files, root, engine.conversation_request(requests), implementer,
-                                            emit, checks=checks, cancellation=cancellation)
+                                            emit, checks=checks,
+                                            **({'cancellation': cancellation} if cancellation is not None else {}))
             if record:
                 state.setdefault('audits', []).append({**record, 'turn': state['turns']})
             if fix and implementer is not None and not _is_cancelled(cancellation):
@@ -542,7 +545,7 @@ def _run_turn(messages, emit, default_root=None, local_models=None, cancellation
                         state['last_turn']['after'] = after_tree
                 record, _ = engine.audit_turn(
                     fix_files, root, fix, implementer, emit, checks=engine.turn_checks(fix_runs, root),
-                    cancellation=cancellation,
+                    **({'cancellation': cancellation} if cancellation is not None else {}),
                 )
                 if record:
                     state.setdefault('audits', []).append({**record, 'turn': state['turns'], 'fix': True})

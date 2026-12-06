@@ -4101,8 +4101,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator-facing entry points and route policy; Runtime retains session execution.",
-      "size_bytes": 40007,
-      "sha256": "998e7ed688cadd60f7aed1486f152ca45dd97685146b8ecd4ef54fd825806c93"
+      "size_bytes": 40300,
+      "sha256": "7e39a815fa7074b14117e1c2adc8aedbbb450e852d43c35a429c0c25d05fc112"
     },
     {
       "name": "session_hooks.py",
@@ -4401,8 +4401,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns the product turn coordination shared by its frontends; the agent loop stays in the runtime.",
-      "size_bytes": 145171,
-      "sha256": "196d0d7017bfbeeef29c9c4c61b64e6dab37a43b3925821d442e60acd761755e"
+      "size_bytes": 145360,
+      "sha256": "ea8660ec097682378c69fd7cd945108595d2bfc23cf2a4378fc8622b9f495b37"
     },
     {
       "name": "user_refutation.py",

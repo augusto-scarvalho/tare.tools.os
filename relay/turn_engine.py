@@ -2311,7 +2311,8 @@ def run_research(text, emit, *, cancellation=None):
     emit('_tare /research · web search via Codex CLI_\n\n')
     trace = {}
     try:
-        answer, name = ask_cli(SEARCH_PROMPT + text, search=True, trace=trace, cancellation=cancellation)
+        answer, name = ask_cli(SEARCH_PROMPT + text, search=True, trace=trace,
+                               **({'cancellation': cancellation} if cancellation is not None else {}))
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         if trace.get('dispatched'):
             # The CLI was started: keep the attempt and its failure, never the prompt or a partial answer.
@@ -2555,7 +2556,7 @@ def run_audit(request, files, root, implementer, emit, checks=None, *, cancellat
         attempts.append(executed_attempt(deployment, {'status': 'DISPATCHING'}))
         result = native_agent.run_session(config, deployment,
                                           session, prompt, limits=resource_limits(dict(LIMITS)),
-                                          cancellation=cancellation)
+                                          **({'cancellation': cancellation} if cancellation is not None else {}))
         attempts[-1] = executed_attempt(deployment, {'status': result.get('status'), 'reason': result.get('reason'),
                                                      'failure_code': result.get('failure_code')})
         record = {'route': name, 'session': str(session), 'status': result.get('status'),
@@ -2829,7 +2830,8 @@ def audit_turn(files, root, request, implementer, emit, checks=None, *, cancella
     not fixed. The fix is audited against those findings and never gets a second automatic fix."""
     if not files or _token_cancelled(cancellation):
         return None, None
-    record = run_audit(request, files, root, implementer or {}, emit, checks=checks, cancellation=cancellation)
+    record = run_audit(request, files, root, implementer or {}, emit, checks=checks,
+                       **({'cancellation': cancellation} if cancellation is not None else {}))
     if not record or 'verdict' not in record:
         return record, None
     patch = patch_of(files)
