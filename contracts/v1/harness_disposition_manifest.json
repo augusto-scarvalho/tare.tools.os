@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 475,
+  "total_modules": 476,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -1921,8 +1921,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator CLI controls for advisory memory notes and batch consolidation.",
-      "size_bytes": 17500,
-      "sha256": "61fc5074535259d45511d8e4ef0003571f6dc7029c7955adc079bf36d17f31e8"
+      "size_bytes": 19040,
+      "sha256": "a2d6de64d2a9840623d4916959ce73806ff9d8ae0b19fc50bfdd3b67452873bf"
     },
     {
       "name": "agent.py",
@@ -4753,6 +4753,16 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 29541,
       "sha256": "c4dd94e255d60474def8909d2c6ea69bc362d9cc95da1bdee8c8326b169ab8d8"
+    },
+    {
+      "name": "programmatic_read.py",
+      "path": "tare.tools.os/relay/programmatic_read.py",
+      "summary": "Strictly bounded programmatic read-only dense evidence aggregation (MEM-09).",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 34750,
+      "sha256": "467894cabccf7a0f8dec18c9ce06860fd99b618e0829393ee6d3d5a1c06cd2e3"
     }
   ]
 }

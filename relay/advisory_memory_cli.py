@@ -189,6 +189,17 @@ def main(argv: list[str] | None = None) -> int:
     p_cons.add_argument('--reason', default=None, help='Reason when using --discard')
     p_cons.add_argument('--list', dest='list_batches', action='store_true', help='List saved consolidation batches')
 
+    p_agg = sub.add_parser('aggregate', help='Run bounded read-only programmatic dense aggregation (MEM-09)')
+    add_common(p_agg)
+    p_agg.add_argument('--extra-root', type=Path, action='append', default=[], help='Additional readable evidence root(s)')
+    agg_src = p_agg.add_mutually_exclusive_group(required=True)
+    agg_src.add_argument('--query', help='Query for automatic 3-stage dense evidence aggregation')
+    agg_src.add_argument('--plan', type=Path, help='Path to explicit tare.tools/programmatic-read-plan/1 JSON file')
+    p_agg.add_argument('--max-subqueries', type=int, default=4)
+    p_agg.add_argument('--max-depth', type=int, default=2)
+    p_agg.add_argument('--max-read-bytes', type=int, default=1024 * 1024)
+    p_agg.add_argument('--deadline', type=float, default=120.0)
+
     args = parser.parse_args(argv)
     try:
         storage_dir = args.storage_root
@@ -306,6 +317,22 @@ def main(argv: list[str] | None = None) -> int:
                     storage_dir=storage_dir,
                 )
                 _print(res, as_json=args.json, text=_format_consolidation(res))
+        elif args.command == 'aggregate':
+            from . import programmatic_read as pr
+            roots = [args.root, *args.extra_root]
+            if args.plan:
+                raw_plan = json.loads(Path(args.plan).read_text(encoding='utf-8'))
+                rep = pr.run_programmatic_plan(roots, raw_plan)
+            else:
+                rep = pr.aggregate_dense_evidence(
+                    roots,
+                    args.query,
+                    max_subqueries=args.max_subqueries,
+                    max_depth=args.max_depth,
+                    max_read_bytes=args.max_read_bytes,
+                    deadline_seconds=args.deadline,
+                )
+            _print(rep, as_json=args.json, text=pr.render_report(rep))
         return 0
     except (ValueError, OSError, KeyError) as exc:
         if getattr(args, 'json', False):
