@@ -1,0 +1,7 @@
+# I2I-01 / I2I-02 / I2I-03 Scoped Incumbent N→N+1 Rotation Contract
+
+`relay/incumbent_rotation.py` implements a scoped, zero-auto-adoption N→N+1 incumbent transition contract composing existing `compute_plane.native_journal.custody_lock` primitives alongside `relay/native_product.py`:
+
+- **I2I-01 (`build_transition_spec` / `validate_transition_spec`, `tare.tools/i2i-transition-spec/1`):** pins `scope`, `incumbent_id`/`incumbent_sha256`, `candidate_id`/`candidate_sha256`, `expected_generation`, and bounded `canary_percent` (`1..50`), failing closed if `auto_adopt=True` or candidate matches incumbent.
+- **I2I-02 (`RotationLedger`, `tare.tools/i2i-rotation-state/1`):** durable atomic JSON state under `custody_lock` enforcing Compare-And-Swap (`I2I_CAS_CONFLICT`), `freeze()` / `unfreeze()`, idempotent retry replay (`replayed=True` on exact spec, `I2I_REPLAY_CONFLICT` on conflicting spec), and emergency `rollback()` allowed even while frozen (with optional auto-freeze and verifiable `tare.tools/i2i-rollback-receipt/1`).
+- **I2I-03 (`evaluate_shadow_canary`, `tare.tools/i2i-shadow-canary/1`):** read-only paired shadow qualification checking candidate hard vetoes, minimum paired sample count, error-rate regression, latency ratio, and optional quality delta to emit `KEEP_INCUMBENT | SHADOW_ONLY | CANARY_READY | ROLLBACK`. Promotion always requires a verified `CANARY_READY` receipt matching `spec_sha256` plus explicit `operator_confirmed=True`.

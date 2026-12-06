@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 482,
+  "total_modules": 483,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -4823,6 +4823,16 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 10387,
       "sha256": "28ee06705ba5fa90368ecd0d32b4d7356940ccd648f1ab605b98b2d4ed9e9305"
+    },
+    {
+      "name": "incumbent_rotation.py",
+      "path": "tare.tools.os/relay/incumbent_rotation.py",
+      "summary": "I2I-01/02/03 scoped incumbent N->N+1 rotation contract (TransitionSpec), CAS/freeze/idempotent/emergency-rollback RotationLedger under custody_lock, and paired shadow/canary qualification",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 24396,
+      "sha256": "e93a9d67b5921c2295a12a9cc4dfa6f1cccccbd6956e75cc8d33fef60ddc251b"
     }
   ]
 }
