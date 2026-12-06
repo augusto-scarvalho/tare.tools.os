@@ -175,3 +175,105 @@ def test_serve_nonstreaming_continuous_progress_still_cancels_on_disconnect(tmp_
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_serve_nonstreaming_cancels_only_targeted_client_turn_id_while_peer_completes(tmp_path: Path, monkeypatch) -> None:
+    started_a, started_b = threading.Event(), threading.Event()
+    release_b = threading.Event()
+
+    def simulated_run_turn(messages, emit, default_root=None, *, local_models=None, cancellation=None):
+        prompt = messages[-1]['content']
+        if prompt == 'call-a':
+            started_a.set()
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                if serve_agent._is_cancelled(cancellation):
+                    return '_tare: turn cancelled._'
+                time.sleep(0.02)
+            return 'a finished without cancel'
+        started_b.set()
+        assert release_b.wait(10.0)
+        assert not serve_agent._is_cancelled(cancellation)
+        return 'b completed cleanly'
+
+    monkeypatch.setattr(serve_agent, 'run_turn', simulated_run_turn)
+    server, port, admission = _start_serve(tmp_path, monkeypatch)
+    try:
+        results = {}
+
+        def send_nonstream(label, turn_id):
+            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=15)
+            body = json.dumps({'model': 'tare', 'messages': [{'role': 'user', 'content': label}], 'stream': False})
+            conn.request(
+                'POST', '/v1/chat/completions', body=body,
+                headers={'Content-Type': 'application/json', 'X-Tare-Turn-Id': turn_id},
+            )
+            res = conn.getresponse()
+            results[label] = {
+                'status': res.status,
+                'turn_id': res.getheader('X-Tare-Turn-Id'),
+                'body': json.loads(res.read().decode('utf-8')),
+            }
+            conn.close()
+
+        ta = threading.Thread(target=send_nonstream, args=('call-a', 'client-turn-a'), daemon=True)
+        tb = threading.Thread(target=send_nonstream, args=('call-b', 'client-turn-b'), daemon=True)
+        ta.start()
+        tb.start()
+        assert started_a.wait(5.0) and started_b.wait(5.0)
+        assert admission.snapshot()['active_turns'] == 2
+
+        # Duplicate active X-Tare-Turn-Id fails closed with 409 and does not cancel the live turn.
+        c_dup = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+        c_dup.request(
+            'POST', '/v1/chat/completions',
+            body=json.dumps({'model': 'tare', 'messages': [{'role': 'user', 'content': 'dup'}], 'stream': False}),
+            headers={'Content-Type': 'application/json', 'X-Tare-Turn-Id': 'client-turn-b'},
+        )
+        assert c_dup.getresponse().status == 409
+        c_dup.close()
+
+        # Invalid X-Tare-Turn-Id (whitespace) fails closed with 400.
+        c_bad = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+        c_bad.request(
+            'POST', '/v1/chat/completions',
+            body=json.dumps({'model': 'tare', 'messages': [{'role': 'user', 'content': 'bad'}], 'stream': False}),
+            headers={'Content-Type': 'application/json', 'X-Tare-Turn-Id': 'bad id with spaces'},
+        )
+        assert c_bad.getresponse().status == 400
+        c_bad.close()
+
+        # Cancel ONLY call-a while both non-streaming calls are still waiting.
+        c_cancel = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+        c_cancel.request(
+            'POST', '/control/cancel',
+            body=json.dumps({'turn_id': 'client-turn-a'}),
+            headers={'Content-Type': 'application/json'},
+        )
+        r_cancel = c_cancel.getresponse()
+        cancel_payload = json.loads(r_cancel.read().decode('utf-8'))
+        c_cancel.close()
+        assert r_cancel.status == 200
+        assert cancel_payload['cancelled'] == ['client-turn-a']
+
+        ta.join(5.0)
+        assert not ta.is_alive()
+        assert results['call-a']['status'] == 200
+        assert results['call-a']['turn_id'] == 'client-turn-a'
+        assert results['call-a']['body']['id'] == 'client-turn-a'
+        assert results['call-a']['body']['choices'][0]['finish_reason'] == 'cancelled'
+
+        # Peer call-b must still be running uncancelled and complete normally once released.
+        assert tb.is_alive()
+        release_b.set()
+        tb.join(5.0)
+        assert not tb.is_alive()
+        assert results['call-b']['status'] == 200
+        assert results['call-b']['turn_id'] == 'client-turn-b'
+        assert results['call-b']['body']['choices'][0]['finish_reason'] == 'stop'
+        assert results['call-b']['body']['choices'][0]['message']['content'] == 'b completed cleanly'
+        assert admission.snapshot()['active_turns'] == 0
+    finally:
+        release_b.set()
+        server.shutdown()
+        server.server_close()

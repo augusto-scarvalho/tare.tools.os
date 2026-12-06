@@ -211,9 +211,15 @@ def render_markdown(receipt: dict) -> str:
         f"- Progress preserved vs full restart: `{s['steps_saved']}/{s['full_restart_steps']}` steps saved (`{s['step_savings_pct']}%`)",
     ]
     if s['cost_saved_usd'] is not None:
-        lines.append(
-            f"- Estimated cost preserved: `${s['cost_saved_usd']:.4f}` / `${s['full_restart_cost_usd']:.4f}` "
-            f"(`{s['cost_savings_pct']}%`)"
-        )
+        if s['full_restart_cost_usd'] is not None and s['cost_savings_pct'] is not None:
+            lines.append(
+                f"- Estimated cost preserved: `${s['cost_saved_usd']:.4f}` / `${s['full_restart_cost_usd']:.4f}` "
+                f"(`{s['cost_savings_pct']}%`)"
+            )
+        else:
+            lines.append(
+                f"- Estimated cost preserved: `${s['cost_saved_usd']:.4f}` "
+                f"(cost coverage: `{s['cost_coverage']}`; full restart total and percentage unavailable)"
+            )
     lines.append(f"- Replan SHA-256: `{receipt['replan_sha256'][:16]}` (`authority_granted={receipt['authority_granted']}`)")
     return '\n'.join(lines)
