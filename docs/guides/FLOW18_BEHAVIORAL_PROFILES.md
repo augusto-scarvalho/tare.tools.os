@@ -290,3 +290,26 @@ backlog node. Private controller/native custody is capped at 64 MiB, each VT
 trace at 12 MiB; it is eligible for cleanup after 2026-11-18 once exact-head CI
 and the Git artifacts are verified and no recovery is active. Ordinary owner
 receipts and prompt-cache/session custody are not deleted by this change.
+
+## Live custody session projection (`project_custody_profiles`)
+
+`relay/behavioral_profiles.py` also provides a strictly read-only projection
+across saved `native-agent.json` session custody (`tare.tools/behavioral-custody-profiles/1`,
+`STEERS_ROUTING = False`, `authority_granted = False`, `storage_written = False`):
+
+```bash
+python -m relay.behavioral_profiles --format md --min-samples 5
+python -m relay.behavioral_profiles --role coordinator --format json
+```
+
+- Groups sessions by `(route, model, role)` with deterministic SHA-256 digest (`projection_sha256`).
+- Reports completion, blocked, cancelled, and interrupted rates, latency mean/median, tool error rate,
+  verifier pass rate, compaction count, prompt-cache read percentage, and joined route-level user refutations
+  from `relay/user_refutation.py`.
+- Enforces a sample-size confidence band (`OBSERVED` when `sessions >= min_samples`, otherwise `INSUFFICIENT_DATA`);
+  friction flags (`HIGH_BLOCKED_RATE`, `HIGH_TOOL_ERROR_RATE`, `LOW_CACHE_HIT`, `FREQUENT_REFUTATIONS`) are
+  emitted only for `OBSERVED` profiles.
+- Keeps `quality_status: "UNADJUDICATED"` unless explicit external `tare.tools/quality-adjudication/1` records
+  (with `session_id` or `work_id`, `verdict in {PASS, FAIL, PARTIAL, ABSTAIN}`, `adjudicator`, and 64-hex
+  `evidence_sha256`) are supplied via `--adjudications` / `adjudications=...`; ordinary completions are never
+  treated as adjudicated quality.

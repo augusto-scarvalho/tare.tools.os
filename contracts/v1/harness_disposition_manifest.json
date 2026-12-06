@@ -2071,8 +2071,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 25736,
-      "sha256": "e42306c5c1406b48a1ec5ee0375938820731a5f48ab50ceb7f2ffb568853718e"
+      "size_bytes": 51773,
+      "sha256": "a58730ce840cb7a953291171968b35a9d0b1b20bc78ef4b504338b37208f6bb4"
     },
     {
       "name": "blocker_rubric.py",
