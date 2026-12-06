@@ -427,3 +427,145 @@ def test_bad_saved_audits_do_not_hide_good_archive_or_work_evidence(tmp_path):
     assert result['work_audits']['status'] == 'unavailable'
     assert result['rows'] == before['rows']
     assert result['audit_evidence']['status'] == 'available'
+
+
+def _write_fake_session(root, name, *, route='route-a', model='model-a', role='implementer',
+                        statuses=('PROPOSED',), tool_ok=True, verify_ok=True, input_tok=1000, cache_tok=600):
+    sdir = root / 'agent-sessions' / name
+    sdir.mkdir(parents=True, exist_ok=True)
+    sid = f'sess-{name}'
+    state = {
+        'session_id': sid,
+        'config': {'role': role},
+        'deployment': {'id': route, 'model': model, 'native_profile': {'model': model}},
+        'invocations': [
+            {'id': f'inv-{i}', 'status': st, 'started_at': 100.0 + i * 10, 'ended_at': 105.0 + i * 10,
+             'observation_failures': 0}
+            for i, st in enumerate(statuses)
+        ],
+    }
+    (sdir / 'native-agent.json').write_text(json.dumps(state), encoding='utf-8')
+    j_rows = [
+        {'event': {'kind': 'model_requested'}},
+        {'event': {'kind': 'effect_requested', 'effect_id': 'e1', 'tool_call': {'name': 'read'}}},
+        {'event': {'kind': 'effect_returned', 'effect_id': 'e1', 'result': {'ok': tool_ok}}},
+        {'event': {'kind': 'effect_requested', 'effect_id': 'e2', 'tool_call': {'name': 'verify'}}},
+        {'event': {'kind': 'effect_returned', 'effect_id': 'e2', 'result': {'ok': verify_ok}}},
+        {'event': {'kind': 'context_activated'}},
+    ]
+    (sdir / 'journal.jsonl').write_text('\n'.join(json.dumps(r) for r in j_rows) + '\n', encoding='utf-8')
+    obs = {'event': {'purpose': 'model', 'usage': {
+        'prompt_tokens': input_tok, 'prompt_tokens_details': {'cached_tokens': cache_tok},
+    }}}
+    (sdir / 'observations.jsonl').write_text(json.dumps(obs) + '\n', encoding='utf-8')
+    return sid
+
+
+def test_project_custody_profiles_read_only_confidence_and_adjudications(tmp_path):
+    from relay import behavioral_profiles as bp
+
+    sids = []
+    for i in range(5):
+        sids.append(_write_fake_session(
+            tmp_path, f'a{i}', route='route-a', model='m-a', role='implementer',
+            statuses=('PROPOSED', 'BLOCKED') if i < 2 else ('PROPOSED',),
+            tool_ok=(i != 0), verify_ok=True, input_tok=20000, cache_tok=2000,
+        ))
+    _write_fake_session(tmp_path, 'b0', route='route-b', model='m-b', role='auditor', statuses=('PROPOSED',))
+    # Malformed session file must be counted in skipped_unreadable without crashing.
+    bad = tmp_path / 'agent-sessions' / 'corrupt'
+    bad.mkdir(parents=True)
+    (bad / 'native-agent.json').write_text('{not valid json', encoding='utf-8')
+
+    before_files = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob('*'))
+    rep = bp.project_custody_profiles(storage=tmp_path, min_samples=5)
+    after_files = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob('*'))
+
+    assert before_files == after_files
+    assert rep['schema'] == bp.CUSTODY_PROJECTION_SCHEMA
+    assert rep['authority_granted'] is False
+    assert rep['steers_routing'] is False
+    assert rep['storage_written'] is False
+    assert rep['sessions_scanned'] == 6
+    assert rep['skipped_unreadable'] == 1
+    assert rep['observed_profile_count'] == 1
+
+    by_route = {p['route']: p for p in rep['profiles']}
+    pa, pb = by_route['route-a'], by_route['route-b']
+    assert pa['confidence_band'] == 'OBSERVED'
+    assert pa['quality_status'] == 'UNADJUDICATED'
+    assert pa['adjudicated_quality'] is None
+    assert pa['cache_read_pct'] == 10.0
+    assert 'LOW_CACHE_HIT' in pa['friction_flags']
+    assert pa['verify_pass_rate'] == 1.0
+    assert pb['confidence_band'] == 'INSUFFICIENT_DATA'
+    assert pb['friction_flags'] == []
+
+    # Determinism check
+    rep2 = bp.project_custody_profiles(storage=tmp_path, min_samples=5)
+    assert rep['projection_sha256'] == rep2['projection_sha256']
+
+    # Fail-closed validation of explicit quality adjudications
+    with pytest.raises(ValueError, match='evidence_sha256_required'):
+        bp.project_custody_profiles(storage=tmp_path, adjudications=[{
+            'schema': bp.ADJUDICATION_SCHEMA, 'session_id': sids[0],
+            'verdict': 'PASS', 'adjudicator': 'human', 'evidence_sha256': 'short',
+        }])
+
+    adjs = [
+        {'schema': bp.ADJUDICATION_SCHEMA, 'session_id': sid, 'verdict': 'PASS' if i < 4 else 'FAIL',
+         'adjudicator': 'owner', 'evidence_sha256': 'a' * 64}
+        for i, sid in enumerate(sids)
+    ]
+    rep_adj = bp.project_custody_profiles(storage=tmp_path, role='implementer', min_samples=5, adjudications=adjs)
+    assert len(rep_adj['profiles']) == 1
+    p0 = rep_adj['profiles'][0]
+    assert p0['quality_status'] == 'ADJUDICATED'
+    assert p0['adjudicated_quality']['count'] == 5
+    assert p0['adjudicated_quality']['pass_rate'] == 0.8
+
+    md = bp.render_custody_profiles_markdown(rep_adj)
+    assert 'route-a' in md and 'ADJUDICATED' in md and 'steers_routing=False' in md
+
+
+def test_project_custody_profiles_regression_fixes(tmp_path):
+    from relay import behavioral_profiles as bp
+
+    # 1. Anthropic cache_creation_input_tokens and Codex cached_input_tokens included accurately.
+    assert bp._extract_usage_tokens({
+        'input_tokens': 100, 'cache_read_input_tokens': 100, 'cache_creation_input_tokens': 800,
+    }) == (1000, 100)
+    assert bp._extract_usage_tokens({
+        'input_tokens': 1000, 'cached_input_tokens': 750,
+    }) == (1000, 750)
+
+    # 2. Unknown verifier outcome is NOT counted as a pass; deduplicated adjudications with both session_id & work_id;
+    #    bounded per-session refutations counted properly.
+    sdir = tmp_path / 'agent-sessions' / 's1'
+    sdir.mkdir(parents=True)
+    (sdir / 'native-agent.json').write_text(json.dumps({
+        'session_id': 'sid-1', 'work_id': 'w-1', 'config': {'role': 'implementer'},
+        'deployment': {'id': 'r1', 'model': 'm1'},
+        'invocations': [{'id': 'i1', 'status': 'PROPOSED', 'started_at': 1, 'ended_at': 2}],
+    }), encoding='utf-8')
+    (sdir / 'journal.jsonl').write_text('\n'.join([
+        json.dumps({'event': {'kind': 'effect_requested', 'effect_id': 'v1', 'tool_call': {'name': 'verify'}}}),
+        json.dumps({'event': {'kind': 'effect_returned', 'effect_id': 'v1', 'result': {'status': 'unknown'}}}),
+    ]) + '\n', encoding='utf-8')
+    (sdir / 'user-refutations.json').write_text(json.dumps({
+        'schema': 'tare.tools/user-refutations/1',
+        'records': [
+            {'source': 'turn_refuted', 'turn_sha256': 't1', 'prior_reply_sha256': 'p1'},
+            {'source': 'turn_refuted', 'turn_sha256': 't2', 'prior_reply_sha256': 'p2'},
+            {'source': 'turn_refuted', 'turn_sha256': 't3', 'prior_reply_sha256': 'p3'},
+        ],
+    }), encoding='utf-8')
+
+    one_adj = {'schema': bp.ADJUDICATION_SCHEMA, 'session_id': 'sid-1', 'work_id': 'w-1',
+               'verdict': 'PASS', 'adjudicator': 'owner', 'evidence_sha256': 'b' * 64}
+    rep = bp.project_custody_profiles(storage=tmp_path, min_samples=1, adjudications=[one_adj])
+    p = rep['profiles'][0]
+    assert p['verify_calls'] == 1 and p['verify_pass_rate'] == 0.0
+    assert p['adjudicated_quality']['count'] == 1  # never double-counted via session_id + work_id
+    assert p['user_refutations'] == 3 and 'FREQUENT_REFUTATIONS' in p['friction_flags']
+    assert p['signal_coverage'] == 'complete'
