@@ -649,3 +649,64 @@ def test_the_panel_lists_common_texts_and_variables_first_and_creates_them(tmp_p
             assert guidance.load()['variables'] == {}
             await pilot.press('escape')
     asyncio.run(scenario())
+
+
+def test_real_guidance_reading_records_spend_and_surfaces_usage_rows(monkeypatch):
+    from relay import provider_spend
+    recorded = []
+    monkeypatch.setattr(provider_spend, 'record_receipt', lambda dep, rec: (recorded.append((dep, rec)), 1)[1])
+    real = real_reading()
+    real['cli://claude']['usage'] = {'input_tokens': 120, 'output_tokens': 4, 'total_cost_usd': 0.00042}
+    stored = read_as(monkeypatch, reading(), real=real)
+    assert len(recorded) == 1
+    assert recorded[0][1]['attempt_id'] == 'guidance-real:cli://claude:2.1.322'
+    assert stored['cli://claude']['real']['spend_recorded'] is True
+    rows = guidance.usage_rows()
+    assert len(rows) == 1
+    assert rows[0]['id'] == 'guidance-real-cli://claude'
+    assert 'in=120, out=4' in rows[0]['body']
+    assert 'Recorded in provider-spend.jsonl: yes' in rows[0]['body']
+
+
+def test_strict_guidance_session_lineage_detects_drift_and_gates_resume(setup, monkeypatch):
+    config, custody, _ = setup
+    config['strict_guidance'] = True
+    read_as(monkeypatch, reading())
+    dep = deployment()
+    client = Client(steps=steps())
+    res1 = native_agent.run_session(config, dep, custody, 'Inspect a.py', client=client, local_counter=client)
+    assert res1['status'] == 'PROPOSED'
+    assert res1['guidance_lineage']['strict_profile'] is True
+    initial_sha = res1['guidance_lineage']['initial']['snapshot_sha256']
+    assert initial_sha
+
+    # Resume with unchanged guidance succeeds and records drifted=False.
+    empty = Client(steps=[])
+    res2 = native_agent.run_session(None, None, custody, resume=True, client=empty, local_counter=empty)
+    assert res2['guidance_lineage']['resumes'][-1]['drifted'] is False
+
+    # Mutate /guidance role text -> strict resume refuses fail-closed unless approve_guidance_drift=True!
+    guidance.save(IMPLEMENTER, 'Updated strict implementer role text.')
+    with pytest.raises(ValueError, match='strict_guidance_lineage_drifted'):
+        native_agent.run_session(None, None, custody, resume=True, client=empty, local_counter=empty)
+
+    # Explicitly approving drift allows resume and records stale_snapshot_reused=True + approved=True honestly.
+    res3 = native_agent.run_session(None, None, custody, resume=True, client=empty, local_counter=empty,
+                                    approve_guidance_drift=True)
+    last_resume = res3['guidance_lineage']['resumes'][-1]
+    assert last_resume['drifted'] is True
+    assert 'role_capsule' in last_resume['drift_kinds']
+    assert last_resume['stale_snapshot_reused'] is True
+    assert last_resume['approved'] is True
+
+    # Legacy pre-lineage session must fail closed under TARE_STRICT_GUIDANCE=1 unless approved.
+    state_file = custody / 'native-agent.json'
+    legacy_state = json.loads(state_file.read_text(encoding='utf-8'))
+    legacy_state.pop('guidance_lineage', None)
+    state_file.write_text(json.dumps(legacy_state), encoding='utf-8')
+    monkeypatch.setenv('TARE_STRICT_GUIDANCE', '1')
+    with pytest.raises(ValueError, match='strict_guidance_lineage_missing'):
+        native_agent.run_session(None, None, custody, resume=True, client=empty, local_counter=empty)
+    migrated = native_agent.run_session(None, None, custody, resume=True, client=empty, local_counter=empty,
+                                        approve_guidance_drift=True)
+    assert migrated['guidance_lineage']['migrated_on_resume'] is True

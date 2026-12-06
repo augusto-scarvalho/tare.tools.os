@@ -8,6 +8,7 @@
     "protocol": "openai-chat",
     "model": "z-ai/glm-5.3-flash",
     "endpoint": "https://openrouter.ai/api/v1",
+    "session_parameter": "session_id",
     "context_window": 1048576,
     "output_tokens": 16384,
     "parameters_json": "{\"reasoning\":{\"effort\":\"high\"},\"provider\":{\"only\":[\"z-ai/fp8\"],\"order\":[\"z-ai/fp8\"],\"require_parameters\":true,\"allow_fallbacks\":false,\"data_collection\":\"deny\",\"quantizations\":[\"fp8\"]},\"transforms\":[]}",

@@ -8,6 +8,7 @@
     "protocol": "openai-responses",
     "model": "x-ai/grok-4.7",
     "endpoint": "https://openrouter.ai/api/v1",
+    "session_parameter": "session_id",
     "context_window": 500000,
     "output_tokens": 16384,
     "parameters_json": "{\"reasoning\":{\"effort\":\"high\"},\"provider\":{\"only\":[\"xai/zdr\"],\"order\":[\"xai/zdr\"],\"require_parameters\":true,\"allow_fallbacks\":false,\"data_collection\":\"deny\"},\"transforms\":[]}",

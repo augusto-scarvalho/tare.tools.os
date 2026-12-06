@@ -171,9 +171,11 @@ def session_streaming(state, deployment, root):
     return any('stream_status' in call for call in answered[-1])
 
 
-def inference_client(deployment, profile, *, credential, metadata_only=False, context_guidance=False, **transport):
+def inference_client(deployment, profile, *, credential, metadata_only=False, context_guidance=False,
+                     strict_guidance=None, **transport):
     """Compose inference/auth only; the caller retains all agent execution. `context_guidance`: the call carries the
-    common text Context, so a vendor CLI may leave out the blocks it stands for (/guidance)."""
+    common text Context, so a vendor CLI may leave out the blocks it stands for (/guidance). `strict_guidance`: enforce
+    fail-closed Claude mod verification and Codex HTTP-only transport gating (defaults to `guidance.strict_mode()`)."""
     if not metadata_only:
         from .execution_scope import require
         require(deployment)
@@ -190,16 +192,18 @@ def inference_client(deployment, profile, *, credential, metadata_only=False, co
         from compute_plane.native_cli import VendorCliClient
         from compute_plane.vendor_cli_sandbox import resolve_sandbox_mode
         from .cli_qualification import Store  # each machine probes a new CLI release once, not each session
-        from .guidance import vendor_choices  # the owner's choices about what this CLI adds on its own (/guidance)
+        from .guidance import strict_mode, vendor_choices  # the owner's choices about what this CLI adds on its own (/guidance)
         from .native_limits import SILENCE_SECONDS, streams
         # A CLI that shows life while it works is judged by its silence, with no total of its own when the limits
         # resolved none; the others keep their total (native_limits.streams).
         cli_transport = dict(transport)
         if 'sandbox_mode' not in cli_transport:
             cli_transport['sandbox_mode'] = resolve_sandbox_mode()
+        strict = strict_mode() if strict_guidance is None else bool(strict_guidance)
         return VendorCliClient(profile.endpoint, **deployment['native_cli'], qualification=Store(profile.endpoint),
                                vendor_guidance=vendor_choices(profile.endpoint,
                                                               context=context_guidance),
+                               strict_vendor_guidance=strict,
                                silence_seconds=SILENCE_SECONDS if streams(deployment) else None,
                                **cli_transport)
     from compute_plane.native_models import NativeHttpClient

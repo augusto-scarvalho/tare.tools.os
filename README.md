@@ -97,7 +97,7 @@ tare.tools.os/
 ├── docs/                                     # Guides, decisions (ADRs) and specifications
 ├── node/                                     # GPU node service: model gateway, shared GPU lease (Linux)
 ├── satellites/
-│   ├── tare.tools.kernel/        (@ 9f65b52) # Execution boundaries, journals, terminal sessions
+│   ├── tare.tools.kernel/        (@ c5a3477) # Execution boundaries, journals, terminal sessions
 │   ├── tare.tools.agent-runtime/ (@ f5e9b39) # Bounded agent loop
 │   ├── tare.tools.specgraph/     (@ 485f6f3) # Project specification and code graph
 │   ├── tare.tools.backlog-graph/ (@ 1488178) # Task graph with compare-and-swap updates

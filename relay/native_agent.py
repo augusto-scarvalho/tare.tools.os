@@ -82,8 +82,10 @@ def configuration(value):
             'schema', 'role', 'repositories', 'writable', 'verifiers', 'index_states',
             'context_policy', 'specgraph_edit_context', 'typed_output', 'input_artifacts', 'capabilities', 'terminal', 'project_graph',
             'folder_access', 'instruction_repositories', 'command_protection', 'command_context', 'command_runtimes', 'project_admission', 'shared_context', 'advisory_notes', 'delegated_verifiers',
-            'same_family_audit', 'managed_skills', 'auto_skills', 'guidance_technique', 'agent_signals', 'image_inspection', 'file_confinement'}):
+            'same_family_audit', 'managed_skills', 'auto_skills', 'guidance_technique', 'agent_signals', 'image_inspection', 'file_confinement', 'strict_guidance'}):
         raise ValueError('explicit_native_agent_configuration_required')
+    if 'strict_guidance' in value and type(value['strict_guidance']) is not bool:
+        raise ValueError('native_agent_strict_guidance_boolean_required')
     if 'file_confinement' in value:
         fc_val = value['file_confinement']
         if not (fc_val is None or type(fc_val) is bool or fc_val in ('auto', 'windows-mxc', 'windows-lpac', 'linux-bwrap')):
@@ -330,7 +332,7 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                 active_time_budget=None,active_call_budget=None,recheck_candidate=False,retry_delivery=False,repair_plan=False,
                 unlimited_resources=(), model_recovery_call_limit=None, folder_consent_request=None,
                 raw_user_reply=None, invocation_limits=None, parent_clock=None,
-                inherited_managed_skills=None):
+                inherited_managed_skills=None, approve_guidance_drift=False):
     from compute_plane.native_capabilities import NativeCapabilities
     from compute_plane.native_models import NativeHttpClient, NativeModelAdapter
     from compute_plane.native_project_context import NativeProjectContext
@@ -351,6 +353,8 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
         follow_up = raw_user_reply
     if type(recover_plan_source) is not bool:
         raise ValueError('native_plan_recovery_requires_boolean')
+    if type(approve_guidance_drift) is not bool:
+        raise ValueError('native_agent_approve_guidance_drift_boolean_required')
     if resume and inherited_managed_skills is not None:
         raise ValueError('inherited_managed_skills applies only to new sessions.')
     if type(retry_delivery) is not bool or type(repair_plan) is not bool or sum((bool(retry_delivery),bool(repair_plan),bool(recheck_candidate)))>1:
@@ -664,6 +668,20 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                     instruction = state['instruction'] = instruction + fill(
                         capsule['instruction_append'], guidance_values(owner=owned, model_id=deployment.get(
                             'native_profile', {}).get('model'), model_name=deployment.get('model')))
+            from .guidance import session_snapshot as guidance_session_snapshot, strict_mode as guidance_strict_mode
+            _strict_guidance = bool(config.get('strict_guidance')) or guidance_strict_mode()
+            state['guidance_lineage'] = {
+                'schema': 'tare.tools/guidance-lineage/1',
+                'strict_profile': _strict_guidance,
+                'initial': guidance_session_snapshot(
+                    deployment,
+                    capsule=state.get('prompt_capsule'),
+                    common=state.get('common_guidance', []),
+                    variables=state.get('guidance_variables', {}),
+                ),
+                'compactions': [],
+                'resumes': [],
+            }
             if accept_messages:
                 state['messages_enabled'] = True
             if accept_attachments or attachments or attachment_files:
@@ -788,6 +806,74 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                 parent['continued_to'] = str(root)
                 save_json(Path(continuation['source'])/'native-agent.json', parent)
         if resume:
+            from .guidance import (
+                check_lineage_drift,
+                common_texts as current_common_texts,
+                load as current_saved_guidance,
+                session_snapshot as guidance_session_snapshot,
+                strict_mode as guidance_strict_mode,
+            )
+            lineage = state.get('guidance_lineage')
+            strict_active = bool((lineage or {}).get('strict_profile') or config.get('strict_guidance') or guidance_strict_mode())
+            kind = ('conversation' if state.get('conversation')
+                    else 'leaf' if state.get('exploration_leaf') or state.get('delegated_leaf')
+                    else 'session')
+            cur_capsule = prompt_capsule(deployment, state.get('conversation_role', config['role']), kind)
+            cur_common = current_common_texts()
+            cur_vars = current_saved_guidance().get('variables') or {}
+            cur_snap = guidance_session_snapshot(
+                deployment, capsule=cur_capsule, common=cur_common, variables=cur_vars,
+                context=any(t.get('id') == 'context' for t in state.get('common_guidance', ())),
+            )
+            if not isinstance(lineage, dict) or not isinstance(lineage.get('initial'), dict):
+                if strict_active and not approve_guidance_drift:
+                    raise ValueError(
+                        'strict_guidance_lineage_missing: saved session predates guidance_lineage; '
+                        'pass approve_guidance_drift=True or start a new session.'
+                    )
+                if strict_active and approve_guidance_drift:
+                    lineage = state['guidance_lineage'] = {
+                        'schema': 'tare.tools/guidance-lineage/1',
+                        'strict_profile': True,
+                        'migrated_on_resume': True,
+                        'initial': cur_snap,
+                        'compactions': [],
+                        'resumes': [],
+                    }
+            if isinstance(lineage, dict) and isinstance(lineage.get('initial'), dict):
+                drift = check_lineage_drift(lineage['initial'], cur_snap)
+                if strict_active and drift['drifted'] and not approve_guidance_drift:
+                    raise ValueError(
+                        'strict_guidance_lineage_drifted: '
+                        + ', '.join(drift['drift_kinds'])
+                        + ' changed since session start; pass approve_guidance_drift=True or start a new session.'
+                    )
+                seen_compactions = {c.get('journal_index') for c in lineage.get('compactions') or () if isinstance(c, dict)}
+                try:
+                    j_records = NativeJournal(root/'journal.jsonl').snapshot().records
+                except (OSError, ValueError):
+                    j_records = ()
+                for j_idx, rec in enumerate(j_records):
+                    if rec.event().get('kind') == 'context_summary_recorded' and j_idx not in seen_compactions:
+                        # Unrecorded historical compactions from pre-lineage runs are never attributed to cur_snap.
+                        lineage.setdefault('compactions', []).append({
+                            'journal_index': j_idx,
+                            'snapshot_sha256': None,
+                            'attribution': 'legacy_unattributed',
+                            'approved': bool(approve_guidance_drift),
+                        })
+                resume_entry = {
+                    'invocation_id': invocation_id,
+                    'current_snapshot_sha256': cur_snap['snapshot_sha256'],
+                    'drifted': drift['drifted'],
+                    'drift_kinds': drift['drift_kinds'],
+                    'stale_snapshot_reused': bool(drift['drifted']),
+                    'approved': bool(approve_guidance_drift) or not drift['drifted'],
+                }
+                lineage.setdefault('resumes', []).append(resume_entry)
+                lineage['_active_snapshot_sha256'] = cur_snap['snapshot_sha256']
+                lineage['_active_drifted'] = drift['drifted']
+                lineage['_active_approved'] = bool(approve_guidance_drift) or not drift['drifted']
             from .worker_wait import resume_clock
             resume_clock(root, state, follow_up or ('Retry saved delivery' if host_retry else None),
                          started_utc, message_id=message_id)
@@ -1043,8 +1129,12 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
             if client is None:
                 # A session that carries Context lets its CLI leave out the blocks Context stands for; other calls
                 # keep them (guidance.vendor_choices).
+                from .guidance import strict_mode as guidance_strict_mode
+                _strict = bool((state.get('guidance_lineage') or {}).get('strict_profile')
+                               or config.get('strict_guidance') or guidance_strict_mode())
                 client = inference_client(deployment, profile, credential=credential, context_guidance=any(
-                    text['id'] == 'context' for text in state.get('common_guidance', ())), **http_options)
+                    text['id'] == 'context' for text in state.get('common_guidance', ())),
+                    strict_guidance=_strict, **http_options)
             if local_counter is None and deployment.get('native_counter_endpoint'):
                 from .challenger import client_headers
                 headers = client_headers(deployment)
@@ -1472,6 +1562,24 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                 owner_interrupted=owner_interrupted, invocations=state['invocations'], custody_lock_held=True)
             if recovery:
                 result['model_recovery'] = recovery
+            if state.get('guidance_lineage'):
+                lineage_end = state['guidance_lineage']
+                active_sha = (lineage_end.pop('_active_snapshot_sha256', None)
+                              or (lineage_end.get('initial') or {}).get('snapshot_sha256'))
+                active_drifted = bool(lineage_end.pop('_active_drifted', False))
+                active_approved = bool(lineage_end.pop('_active_approved', True))
+                seen_comp = {c.get('journal_index') for c in lineage_end.get('compactions') or () if isinstance(c, dict)}
+                for j_idx, rec in enumerate(journal.snapshot().records):
+                    if rec.event().get('kind') == 'context_summary_recorded' and j_idx not in seen_comp:
+                        lineage_end.setdefault('compactions', []).append({
+                            'journal_index': j_idx,
+                            'invocation_id': invocation_id,
+                            'snapshot_sha256': active_sha,
+                            'drifted': active_drifted,
+                            'approved': active_approved,
+                        })
+                save_json(path, state)
+                result['guidance_lineage'] = deepcopy(lineage_end)
             result['tool_activity'] = journal.presentation()
             if (root/'source-recovery.json').exists():
                 recovery = read_json(root/'source-recovery.json', 65536)

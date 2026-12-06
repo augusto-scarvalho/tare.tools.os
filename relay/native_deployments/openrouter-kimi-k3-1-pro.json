@@ -8,6 +8,7 @@
     "protocol": "openai-chat",
     "model": "moonshotai/kimi-k3.1-pro",
     "endpoint": "https://openrouter.ai/api/v1",
+    "session_parameter": "session_id",
     "context_window": 1048576,
     "output_tokens": 16384,
     "parameters_json": "{\"reasoning\":{\"effort\":\"high\"},\"provider\":{\"only\":[\"moonshotai/mxfp4\"],\"order\":[\"moonshotai/mxfp4\"],\"require_parameters\":true,\"allow_fallbacks\":false,\"data_collection\":\"deny\",\"quantizations\":[\"mxfp4\"]},\"transforms\":[]}",
