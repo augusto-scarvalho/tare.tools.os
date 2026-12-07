@@ -201,6 +201,35 @@ def test_the_resident_local_judge_is_asked_only_while_loaded_and_idle(tmp_path, 
         assert turn_engine.local_judge() is None  # generating, another model, or not NInfer: never wait or load
     assert turn_engine.jev_shadow('fix a typo', {'source': 'serve'}) is None
 
+    # Multi-GPU gateway: current_model is on gpu0, while LOCAL_JUDGE is resident & idle on gpu1.
+    status.clear()
+    status.update({
+        'current_model': 'swift27b',
+        'backend_load': {'admitted': 1},
+        'resident_slots': {
+            'gpu0': {'model': 'swift27b', 'gpus': ['gpu0'], 'healthy': True, 'backend_load': {'admitted': 1}},
+            'gpu1': {'model': 'qwen38-gsq', 'gpus': ['gpu1'], 'healthy': True, 'backend_load': {'admitted': 0}},
+        },
+        'gpu_coordination': {
+            'enabled': True, 'multi_gpu': True,
+            'gpus': {
+                'gpu0': {'enabled': True, 'held': False, 'owner': None, 'queue': []},
+                'gpu1': {'enabled': True, 'held': False, 'owner': None, 'queue': []},
+            },
+        },
+    })
+    assert turn_engine.local_judge() == 'http://gateway.test:8080/v1/chat/completions'
+    # Image job waiting on gpu1 disqualifies the judge on gpu1.
+    status['gpu_coordination']['gpus']['gpu1']['queue'] = [{'kind': 'image'}]
+    assert turn_engine.local_judge() is None
+    # Unhealthy or active slot also disqualifies.
+    status['gpu_coordination']['gpus']['gpu1']['queue'] = []
+    status['resident_slots']['gpu1']['healthy'] = False
+    assert turn_engine.local_judge() is None
+    status['resident_slots']['gpu1']['healthy'] = True
+    status['resident_slots']['gpu1']['backend_load'] = {'admitted': 1}
+    assert turn_engine.local_judge() is None
+
 
 def test_a_tui_session_with_commands_is_audited_on_project_snapshots(tmp_path):
     from types import SimpleNamespace

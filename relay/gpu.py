@@ -21,22 +21,41 @@ def status(origin):
         return json.load(response)
 
 
-def describe(value):
-    lease = value.get('gpu_coordination') or {}
-    if not lease.get('enabled'):
-        return 'GPU coordination is off on this gateway.'
+def _describe_one(lease, model=None, prefix=''):
     owner = lease.get('owner') or {}
-    lines = [f"GPU {'held by ' + str(owner.get('kind') or 'unknown') if lease.get('held') else 'free'}"
+    lines = [f"{prefix}GPU {'held by ' + str(owner.get('kind') or 'unknown') if lease.get('held') else 'free'}"
              + (f" ({owner['reason']})" if owner.get('reason') else '')
-             + (f"; model loaded: {value['current_model']}" if value.get('current_model') else '')]
-    reserved = lease.get('reservation')
-    if isinstance(reserved, dict):
-        lines.append(f"  reserved for {reserved.get('name')} by {reserved.get('holder')}: only its requests use it")
+             + (f"; model loaded: {model}" if model else '')]
     for ticket in lease.get('queue') or []:
         lines.append(f"  waiting: {ticket.get('kind')}" + (f" ({ticket['reason']})" if ticket.get('reason') else ''))
     eta = lease.get('eta_seconds')
     if type(eta) in (int, float) and eta >= 0:
         lines.append(f'  text gets it in about {round(eta / 60) or 1} min')
+    return lines
+
+
+def describe(value):
+    lease = value.get('gpu_coordination') or {}
+    if not lease.get('enabled'):
+        return 'GPU coordination is off on this gateway.'
+    if lease.get('multi_gpu') and isinstance(lease.get('gpus'), dict):
+        slots = value.get('resident_slots') if isinstance(value.get('resident_slots'), dict) else {}
+        lines = []
+        for gpu_id in sorted(lease['gpus']):
+            gpu_state = lease['gpus'][gpu_id]
+            if not isinstance(gpu_state, dict):
+                continue
+            slot = slots.get(gpu_id) if isinstance(slots.get(gpu_id), dict) else None
+            model = slot.get('model') if slot else None
+            lines.extend(_describe_one(gpu_state, model=model, prefix=f'[{gpu_id}] '))
+        reserved = lease.get('reservation')
+        if isinstance(reserved, dict):
+            lines.append(f"  reserved for {reserved.get('name')} by {reserved.get('holder')}: only its requests use it")
+        return '\n'.join(lines) if lines else 'GPU free'
+    lines = _describe_one(lease, model=value.get('current_model'))
+    reserved = lease.get('reservation')
+    if isinstance(reserved, dict):
+        lines.insert(1, f"  reserved for {reserved.get('name')} by {reserved.get('holder')}: only its requests use it")
     return '\n'.join(lines)
 
 

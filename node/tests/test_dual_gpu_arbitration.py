@@ -901,3 +901,39 @@ with SharedGpuLease({str(l0)!r}).hold("image", "comfy-concurrent") as r:
             with contextlib.suppress(Exception):
                 img_proc.terminate()
                 img_proc.wait(timeout=2)
+
+
+def test_multi_gpu_status_payload_exposes_model_gpus_and_aliases(tmp_path: Path) -> None:
+    lease = MultiGpuLease(
+        {"gpu0": tmp_path / "gpu-0.lock", "gpu1": tmp_path / "gpu-1.lock"},
+        default_gpu="gpu1",
+        image_gpu="gpu1",
+    )
+    catalog = {
+        "fleet": {"default_model": "model-b"},
+        "aliases": {"default": "model-b", "fast": "model-a"},
+        "models": {
+            "model-a": {"runtime": {"gpus": ["gpu0"], "args": []}},
+            "model-b": {"runtime": {"gpus": ["gpu1"], "args": []}},
+            "model-dual": {"runtime": {"gpus": ["gpu0", "gpu1"], "args": []}},
+            "model-implicit": {"runtime": {"args": []}},
+        },
+    }
+    rt = gw.FleetRuntime(
+        catalog,
+        backend_host="127.0.0.1",
+        backend_port=18080,
+        state_dir=tmp_path,
+        load_timeout=10,
+        stop_timeout=5,
+        gpu_lease=lease,
+    )
+    payload = rt.status()
+    assert payload["model_gpus"] == {
+        "model-a": ["gpu0"],
+        "model-b": ["gpu1"],
+        "model-dual": ["gpu0", "gpu1"],
+        "model-implicit": ["gpu1"],
+        "default": ["gpu1"],
+        "fast": ["gpu0"],
+    }
