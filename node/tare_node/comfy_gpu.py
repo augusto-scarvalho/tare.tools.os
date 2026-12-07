@@ -9,6 +9,7 @@ import functools
 import gc
 import json
 import re
+import sys
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
@@ -81,11 +82,8 @@ def yield_text_backends(gateway, receipt):
 
 def _clear_all_cuda_devices() -> None:
     """Synchronize and empty allocator caches on every active CUDA device after a multi-GPU job."""
-    try:
-        import torch
-    except ImportError:
-        return
-    if not torch.cuda.is_available():
+    torch = sys.modules.get('torch')
+    if torch is None or not hasattr(torch, 'cuda') or not torch.cuda.is_available():
         return
     count = torch.cuda.device_count()
     if count <= 1:
