@@ -311,10 +311,25 @@ def local_gpu_command(text, chat):
     return reply + '._\n\n', rest
 
 
+def _gpu_state_busy(gpu_state):
+    """Inspect one GPU lease status dict; returns 'BUSY', 'FREE', or 'INVALID'."""
+    if not isinstance(gpu_state, dict):
+        return 'INVALID'
+    owners = [gpu_state.get('owner') or {}] if gpu_state.get('held') else []
+    queue = gpu_state.get('queue') or []
+    if not isinstance(queue, list) or any(not isinstance(o, dict) for o in owners + queue):
+        return 'INVALID'
+    if any(o.get('kind') in {'image', 'heavy', 'training', 'benchmark'} for o in owners + queue):
+        return 'BUSY'
+    return 'FREE'
+
+
 def local_gpu_busy(deployment):
     """Why a local route cannot take text now, or None. An image job (ComfyUI, `gpu run`, `gpu hold`) holding or
-    waiting for the shared GPU makes the gateway refuse text with 503 gpu_busy; text behind text just queues. A
-    gateway without /v1/fleet/status (Ollama, LM Studio: 404) has no lease to wait for."""
+    waiting for the target GPU makes the gateway refuse text with 503 gpu_busy; text behind text just queues. On a
+    multi-GPU gateway, only the GPU(s) required by this deployment's model are checked, so disjoint models stay
+    available while another GPU runs image or heavy work. A gateway without /v1/fleet/status (Ollama, LM Studio: 404)
+    has no lease to wait for."""
     from .challenger import local
     if not local(deployment):
         return None
@@ -340,11 +355,38 @@ def local_gpu_busy(deployment):
     if isinstance(reserved, dict) and reserved.get('id') != os.environ.get('TARE_GPU_RESERVATION_ID'):
         return Unavailable(f"{GPU_RESERVED} for {reserved.get('name')} by {reserved.get('holder')}",
                            'GPU_RESERVED')  # not ours: next route now
-    owners = [lease.get('owner') or {}] if lease.get('held') else []
-    queue = lease.get('queue') or []
-    if not isinstance(queue, list) or any(not isinstance(o, dict) for o in owners + queue):
+    if lease.get('multi_gpu') is True and isinstance(lease.get('gpus'), dict):
+        gpus_map = lease['gpus']
+        model_gpus = status.get('model_gpus')
+        if isinstance(model_gpus, dict):
+            model_name = (deployment.get('native_profile') or {}).get('model')
+            resolved = None
+            if isinstance(model_name, str) and model_name in model_gpus:
+                resolved = model_gpus[model_name]
+            elif model_name in (None, '', 'default'):
+                default_model = status.get('default_model')
+                if isinstance(default_model, str) and default_model in model_gpus:
+                    resolved = model_gpus[default_model]
+            if resolved is not None:
+                if (not isinstance(resolved, list) or not resolved
+                        or any(not isinstance(g, str) or g not in gpus_map for g in resolved)):
+                    return Unavailable('local model gateway status invalid', 'RESOURCE_OBSERVATION_INVALID')
+                target_gpus = resolved
+            else:
+                target_gpus = sorted(gpus_map)  # fail-safe: check every GPU for unmapped models
+            if not target_gpus:
+                return Unavailable('local model gateway status invalid', 'RESOURCE_OBSERVATION_INVALID')
+            for gpu_id in target_gpus:
+                verdict = _gpu_state_busy(gpus_map.get(gpu_id))
+                if verdict == 'INVALID':
+                    return Unavailable('local model gateway status invalid', 'RESOURCE_OBSERVATION_INVALID')
+                if verdict == 'BUSY':
+                    return Unavailable(GPU_BUSY, 'GPU_BUSY')
+            return None
+    verdict = _gpu_state_busy(lease)
+    if verdict == 'INVALID':
         return Unavailable('local model gateway status invalid', 'RESOURCE_OBSERVATION_INVALID')
-    if any(o.get('kind') in {'image', 'heavy', 'training', 'benchmark'} for o in owners + queue):
+    if verdict == 'BUSY':
         return Unavailable(GPU_BUSY, 'GPU_BUSY')
     return None
 
@@ -752,6 +794,29 @@ def local_judge():
         with urlopen(base + '/v1/fleet/status', timeout=0.5) as reply:  # a reachable gateway answers in < 0.1 s
             status = json.load(reply)
     except (OSError, ValueError):
+        return None
+    if not isinstance(status, dict):
+        return None
+    lease = status.get('gpu_coordination')
+    if isinstance(lease, dict):
+        reserved = lease.get('reservation')
+        if isinstance(reserved, dict) and reserved.get('id') != os.environ.get('TARE_GPU_RESERVATION_ID'):
+            return None
+    slots = status.get('resident_slots')
+    if isinstance(slots, dict):
+        gpus_map = lease.get('gpus') if isinstance(lease, dict) and isinstance(lease.get('gpus'), dict) else None
+        for gpu_id, slot in slots.items():
+            if not isinstance(slot, dict) or slot.get('model') != LOCAL_JUDGE:
+                continue
+            if slot.get('healthy') is False:
+                continue
+            load = slot.get('backend_load')
+            if not isinstance(load, dict) or load.get('admitted') != 0:
+                continue
+            slot_gpus = slot.get('gpus') if isinstance(slot.get('gpus'), list) and slot.get('gpus') else [gpu_id]
+            if gpus_map is not None and any(_gpu_state_busy(gpus_map.get(g)) != 'FREE' for g in slot_gpus):
+                continue
+            return base + '/v1/chat/completions'
         return None
     load = status.get('backend_load')
     if status.get('current_model') != LOCAL_JUDGE or not isinstance(load, dict) or load.get('admitted') != 0:

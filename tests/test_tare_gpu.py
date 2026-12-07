@@ -125,3 +125,77 @@ def test_only_the_reservations_process_shows_its_secret_and_others_skip_the_rese
     from relay.serve_agent import gpu_cause
     assert gpu_cause({'reason': 'gpu_reserved', 'retry_after': 5400}) == (
         'local GPU reserved by another holder, back in about 1 h 30 min')
+
+
+def test_multi_gpu_describe_and_per_model_busy_routing(monkeypatch):
+    import io
+    from relay import turn_engine
+
+    status = {
+        'current_model': 'swift27b',
+        'default_model': 'qwen38-gsq',
+        'model_gpus': {
+            'swift27b': ['gpu0'],
+            'gemma-vision': ['gpu0'],
+            'qwen38-gsq': ['gpu1'],
+            'default': ['gpu1'],
+            'dual-model': ['gpu0', 'gpu1'],
+        },
+        'resident_slots': {
+            'gpu0': {'model': 'swift27b', 'gpus': ['gpu0'], 'healthy': True, 'backend_load': {'admitted': 0}},
+            'gpu1': None,
+        },
+        'gpu_coordination': {
+            'enabled': True,
+            'multi_gpu': True,
+            'default_gpu': 'gpu1',
+            'held': True,
+            'owner': {'kind': 'image', 'reason': 'comfy-job', 'nonce': 'secret-nonce'},
+            'queue': [],
+            'gpus': {
+                'gpu0': {'enabled': True, 'held': False, 'owner': None, 'queue': [], 'eta_seconds': None},
+                'gpu1': {
+                    'enabled': True, 'held': True,
+                    'owner': {'kind': 'image', 'reason': 'comfy-job', 'nonce': 'secret-nonce'},
+                    'queue': [{'kind': 'text'}], 'eta_seconds': 125,
+                },
+            },
+        },
+    }
+    text = gpu.describe(status)
+    assert 'secret-nonce' not in text
+    assert text.splitlines() == [
+        '[gpu0] GPU free; model loaded: swift27b',
+        '[gpu1] GPU held by image (comfy-job)',
+        '  waiting: text',
+        '  text gets it in about 2 min',
+    ]
+
+    monkeypatch.setattr('relay.challenger.local', lambda deployment: True)
+    monkeypatch.delenv('TARE_GPU_RESERVATION_ID', raising=False)
+    monkeypatch.setattr('urllib.request.urlopen', lambda url, timeout: io.StringIO(json.dumps(status)))
+
+    dep = lambda model: {'native_profile': {'endpoint': 'http://127.0.0.1:8080/v1', 'model': model}}
+    # ComfyUI holds gpu1 only: gpu0 models stay FREE, gpu1 & dual-GPU models are BUSY.
+    assert turn_engine.local_gpu_busy(dep('swift27b')) is None
+    assert turn_engine.local_gpu_busy(dep('gemma-vision')) is None
+    assert turn_engine.local_gpu_busy(dep('qwen38-gsq')) == turn_engine.GPU_BUSY
+    assert turn_engine.local_gpu_busy(dep('default')) == turn_engine.GPU_BUSY
+    assert turn_engine.local_gpu_busy(dep('dual-model')) == turn_engine.GPU_BUSY
+    # Unknown model on multi-GPU gateway fails safe when any GPU is held by image work.
+    assert turn_engine.local_gpu_busy(dep('unmapped-model')) == turn_engine.GPU_BUSY
+
+    # Flip: heavy job holds gpu0 only, gpu1 (default_gpu) is FREE -> catches false-free bug on gpu0!
+    status['gpu_coordination']['held'] = False
+    status['gpu_coordination']['owner'] = None
+    status['gpu_coordination']['gpus']['gpu1'] = {'enabled': True, 'held': False, 'owner': None, 'queue': []}
+    status['gpu_coordination']['gpus']['gpu0'] = {
+        'enabled': True, 'held': True, 'owner': {'kind': 'heavy', 'reason': 'bench'}, 'queue': [],
+    }
+    assert turn_engine.local_gpu_busy(dep('swift27b')) == turn_engine.GPU_BUSY
+    assert turn_engine.local_gpu_busy(dep('dual-model')) == turn_engine.GPU_BUSY
+    assert turn_engine.local_gpu_busy(dep('qwen38-gsq')) is None
+
+    # Malformed model_gpus entry fails closed.
+    status['model_gpus']['bad'] = ['gpu99']
+    assert turn_engine.local_gpu_busy(dep('bad')).diagnostic['code'] == 'RESOURCE_OBSERVATION_INVALID'

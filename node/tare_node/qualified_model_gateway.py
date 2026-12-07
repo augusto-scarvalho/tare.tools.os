@@ -753,6 +753,18 @@ class FleetRuntime:
         }
         if resident_slots is not None:
             payload["resident_slots"] = resident_slots
+            cfg = self.config
+            model_gpus: dict[str, list[str]] = {}
+            for mid, card in sorted((cfg.get("models") or {}).items()):
+                declared = (card.get("runtime") or {}).get("gpus") if isinstance(card, dict) else None
+                try:
+                    model_gpus[mid] = list(self.gpu_lease.resolve_gpus(declared))  # type: ignore[union-attr]
+                except ValueError:
+                    continue
+            for alias, target_mid in sorted((cfg.get("aliases") or {}).items()):
+                if target_mid in model_gpus:
+                    model_gpus[alias] = list(model_gpus[target_mid])
+            payload["model_gpus"] = model_gpus
         return payload
 
 
