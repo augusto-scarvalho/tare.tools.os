@@ -114,3 +114,71 @@ def test_completed_history_is_imported_once_after_successful_bind(installation):
     assert not snapshot.exists()
     assert json.loads(snapshot.with_suffix('.imported.json').read_text())['prior-job']['outputs']['saved']
     assert events[-1]=='listening'
+
+
+def test_bootstrap_multi_gpu_acquires_all_locks_on_startup_and_yields_each(installation, monkeypatch, tmp_path):
+    root, _, events, _ = installation
+    yielded = []
+
+    class FakeMultiLease:
+        def __init__(self, locks, *, default_gpu=None, image_gpu=None, timeout=600):
+            self.leases = locks
+            self.image_gpu = image_gpu or sorted(locks)[0]
+            self.path = locks[self.image_gpu]
+
+        @contextmanager
+        def hold(self, kind, request_id, *, gpus='all', cancelled=None):
+            assert gpus == 'all'
+            events.append(('acquired', sorted(self.leases)))
+            try:
+                yield {
+                    'gpus': sorted(self.leases),
+                    'nonces': {g: f'nonce-{g}' for g in self.leases},
+                }
+            finally:
+                events.append(('released', sorted(self.leases)))
+
+        def status(self):
+            return {'enabled': True, 'path': str(self.path), 'multi_gpu': True}
+
+    monkeypatch.setattr(bootstrap, 'MultiGpuLease', FakeMultiLease)
+    monkeypatch.setattr(
+        bootstrap,
+        'yield_text_backend',
+        lambda gw, nonce, *, gpu_id=None: yielded.append((gpu_id, nonce)),
+    )
+    monkeypatch.delenv('CUDA_VISIBLE_DEVICES', raising=False)
+    monkeypatch.delenv('CUDA_DEVICE_ORDER', raising=False)
+    argv = [
+        '--comfy-root', str(root),
+        '--gpu-locks', f"gpu0={tmp_path/'gpu-0.lock'},gpu1={tmp_path/'gpu-1.lock'}",
+        '--primary-gpu', 'gpu1',
+        '--source-manifest', str(tmp_path/'sources.json'),
+        '--', '--port', '8188',
+    ]
+    bootstrap.main(argv)
+    import os as _os
+    assert _os.environ['CUDA_VISIBLE_DEVICES'] == '1,0'
+    assert _os.environ['CUDA_DEVICE_ORDER'] == 'PCI_BUS_ID'
+    assert yielded == [('gpu0', 'nonce-gpu0'), ('gpu1', 'nonce-gpu1')]
+    assert events == [
+        ('acquired', ['gpu0', 'gpu1']),
+        'cleanup',
+        ('released', ['gpu0', 'gpu1']),
+        'listening',
+    ]
+
+
+def test_configure_multi_gpu_cuda_env_validates_primary_mapping():
+    env = {}
+    bootstrap.configure_multi_gpu_cuda_env(['gpu0', 'gpu1'], 'gpu1', env)
+    assert env == {'CUDA_VISIBLE_DEVICES': '1,0', 'CUDA_DEVICE_ORDER': 'PCI_BUS_ID'}
+
+    # Explicit mismatched numeric CUDA_VISIBLE_DEVICES must fail closed.
+    with pytest.raises(ValueError, match='not primary GPU'):
+        bootstrap.configure_multi_gpu_cuda_env(['gpu0', 'gpu1'], 'gpu1', {'CUDA_VISIBLE_DEVICES': '0,1'})
+
+    # Explicit UUID list is preserved and gets PCI_BUS_ID.
+    uuid_env = {'CUDA_VISIBLE_DEVICES': 'GPU-3090-UUID,GPU-5070-UUID'}
+    bootstrap.configure_multi_gpu_cuda_env(['gpu0', 'gpu1'], 'gpu1', uuid_env)
+    assert uuid_env == {'CUDA_VISIBLE_DEVICES': 'GPU-3090-UUID,GPU-5070-UUID', 'CUDA_DEVICE_ORDER': 'PCI_BUS_ID'}
