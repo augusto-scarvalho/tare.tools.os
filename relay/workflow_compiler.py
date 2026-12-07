@@ -477,6 +477,7 @@ def main(argv=None):
                 route=args.route,
                 min_model_class=min_model_class,
                 role='implementer',
+                require_multimodal=proc.procedure_requires_multimodal(spec),
             )
             model_name = (deployment.get('native_profile') or {}).get('model')
             plan_fn, review_fn = proc.make_model_hooks(

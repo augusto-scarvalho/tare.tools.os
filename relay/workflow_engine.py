@@ -957,7 +957,10 @@ def _execute_skill_node(node: dict[str, Any], *, state: dict[str, Any], workspac
             contract_status = skill_meta['contract_status']
             min_model_class = skill_meta.get('min_model_class')
         route_name, deployment = proc.resolve_procedure_deployment(
-            route=spec.get('route'), min_model_class=min_model_class, role='implementer'
+            route=spec.get('route'),
+            min_model_class=min_model_class,
+            role='implementer',
+            require_multimodal=proc.procedure_requires_multimodal(proc_spec),
         )
         model_name = (deployment.get('native_profile') or {}).get('model')
         plan_fn, review_fn = proc.make_model_hooks(deployment, procedure_id=proc_spec['procedure_id'], role='implementer')

@@ -3403,13 +3403,63 @@ def _extract_json_object(raw_text: str) -> dict:
     raise ValueError('PROCEDURE_MODEL_JSON_INVALID: no JSON object found in model output')
 
 
+def procedure_requires_multimodal(spec: dict) -> bool:
+    """Return True when a procedure spec inspects image artifacts (requiring multimodal CLI endpoints)."""
+    if not isinstance(spec, dict):
+        return True
+    if spec.get('mode', DEFAULT_MODE) != 'read_only_investigation':
+        return True
+    steps = spec.get('steps') or {}
+    if not isinstance(steps, dict):
+        return True
+    obs = steps.get('observe') or {}
+    rev = steps.get('review') or {}
+    if isinstance(obs, dict) and (obs.get('capture_artifact') is not None or obs.get('artifact_filename')):
+        return True
+    if isinstance(rev, dict) and rev.get('multimodal'):
+        return True
+    return False
+
+
+def _endpoint_supported(endpoint, *, require_multimodal: bool) -> bool:
+    if endpoint in _MULTIMODAL_CLI_ENDPOINTS:
+        return True
+    if not require_multimodal and isinstance(endpoint, str) and endpoint.startswith(('http://', 'https://')):
+        return True
+    return False
+
+
+def _meets_procedure_class_floor(dep: dict, floor_rank: int) -> tuple[bool, str]:
+    if floor_rank < 0:
+        return True, ''
+    from . import challenger
+    from . import model_signals
+
+    info = model_signals.klass(dep)
+    tier = (info or {}).get('class')
+    tier_rank = model_signals.ORDER.index(tier) if tier in model_signals.ORDER else -1
+    if tier_rank >= floor_rank:
+        return True, tier or ''
+    # Match tare auto's first floor: unclassed local routes are admitted at 'cheap' (rank 0),
+    # while still failing closed for 'middling' and 'frontier'.
+    if floor_rank == 0 and tier is None and challenger.local(dep):
+        return True, 'local'
+    return False, tier or 'unknown'
+
+
 def resolve_procedure_deployment(
     *,
     route: str | None = None,
     min_model_class: str | None = None,
     role: str = 'implementer',
+    require_multimodal: bool = True,
 ) -> tuple[str, dict]:
-    """Resolve an admitted CLI deployment via tare's existing routing policy and min_model_class floor."""
+    """Resolve an admitted deployment via tare's existing routing policy and min_model_class floor.
+
+    Multimodal edit/visual procedures require a multimodal CLI endpoint (`cli://codex`, `cli://claude`,
+    or `cli://agy`). Text-only `read_only_investigation` procedures (`require_multimodal=False`) also
+    accept HTTP(S) deployments such as local model gateways.
+    """
     from .execution_scope import admit
     from . import model_signals
     from . import native_routes
@@ -3423,20 +3473,21 @@ def resolve_procedure_deployment(
             raise ValueError(f'PROCEDURE_ROUTE_UNAVAILABLE: {route} ({why or "unavailable"})')
         admit(dep, role)
         endpoint = (dep.get('native_profile') or {}).get('endpoint')
-        if endpoint not in _MULTIMODAL_CLI_ENDPOINTS:
-            raise ValueError(
-                f'PROCEDURE_ROUTE_UNSUPPORTED_ENDPOINT: {route} uses {endpoint!r}; '
-                'requires a multimodal CLI route (cli://codex, cli://claude, or cli://agy)'
+        if not _endpoint_supported(endpoint, require_multimodal=require_multimodal):
+            need = (
+                'a multimodal CLI route (cli://codex, cli://claude, or cli://agy)'
+                if require_multimodal
+                else 'a CLI (cli://codex, cli://claude, cli://agy) or HTTP(S) route'
             )
-        if floor_rank >= 0:
-            info = model_signals.klass(dep)
-            tier = (info or {}).get('class')
-            tier_rank = model_signals.ORDER.index(tier) if tier in model_signals.ORDER else -1
-            if tier_rank < floor_rank:
-                raise ValueError(
-                    f'PROCEDURE_ROUTE_BELOW_MIN_MODEL_CLASS: {route} has tier={tier or "unknown"} '
-                    f'< required {min_model_class}'
-                )
+            raise ValueError(
+                f'PROCEDURE_ROUTE_UNSUPPORTED_ENDPOINT: {route} uses {endpoint!r}; requires {need}'
+            )
+        ok_floor, tier_label = _meets_procedure_class_floor(dep, floor_rank)
+        if not ok_floor:
+            raise ValueError(
+                f'PROCEDURE_ROUTE_BELOW_MIN_MODEL_CLASS: {route} has tier={tier_label} '
+                f'< required {min_model_class}'
+            )
         return route, dep
 
     deployments, selection = native_routes.ranked(role)
@@ -3449,23 +3500,21 @@ def resolve_procedure_deployment(
     for dep in deployments:
         endpoint = (dep.get('native_profile') or {}).get('endpoint')
         name = catalog_by_id.get(dep.get('id'), dep.get('id', '?'))
-        if endpoint not in _MULTIMODAL_CLI_ENDPOINTS:
+        if not _endpoint_supported(endpoint, require_multimodal=require_multimodal):
             failures.append(f'{name}: endpoint={endpoint}')
             continue
-        if floor_rank >= 0:
-            info = model_signals.klass(dep)
-            tier = (info or {}).get('class')
-            tier_rank = model_signals.ORDER.index(tier) if tier in model_signals.ORDER else -1
-            if tier_rank < floor_rank:
-                failures.append(f'{name}: tier={tier or "unknown"} < {min_model_class}')
-                continue
+        ok_floor, tier_label = _meets_procedure_class_floor(dep, floor_rank)
+        if not ok_floor:
+            failures.append(f'{name}: tier={tier_label} < {min_model_class}')
+            continue
         try:
             admit(dep, role)
         except ValueError as exc:
             failures.append(f'{name}: {exc}')
             continue
         return name, dep
-    detail = '; '.join(failures[:5]) if failures else 'no eligible multimodal CLI routes configured'
+    empty_msg = 'no eligible multimodal CLI routes configured' if require_multimodal else 'no eligible procedure routes configured'
+    detail = '; '.join(failures[:5]) if failures else empty_msg
     raise ValueError(f'PROCEDURE_NO_ELIGIBLE_ROUTE: {detail}')
 
 
@@ -3586,10 +3635,39 @@ def make_model_hooks(
     timeout_s: int = 240,
     see_fn: Callable | None = None,
 ) -> tuple[Callable[[dict], dict], Callable[[dict], dict]]:
-    """Build live plan_fn and review_fn callbacks backed by turn_engine.see()."""
+    """Build live plan_fn and review_fn callbacks backed by turn_engine.see() or tool-free HTTP generate_text()."""
     if see_fn is None:
-        from . import turn_engine
-        see_fn = turn_engine.see
+        endpoint = (deployment.get('native_profile') or {}).get('endpoint')
+        if isinstance(endpoint, str) and endpoint.startswith(('http://', 'https://')):
+            def _http_text_see(dep, prompt, imgs, *, timeout=timeout_s, system='', role=role):
+                if imgs:
+                    raise ValueError(
+                        'PROCEDURE_ROUTE_UNSUPPORTED_MULTIMODAL: HTTP text route cannot inspect image artifacts'
+                    )
+                from .execution_scope import admit
+                from .native_generation import generate_text, vault_secret
+
+                admit(dep, role)
+                model_id = (dep.get('native_profile') or {}).get('model')
+                if not model_id:
+                    raise ValueError('PROCEDURE_MODEL_MISSING: deployment is missing native_profile.model')
+                ok, answer, receipt = generate_text(
+                    dep,
+                    model_id,
+                    prompt,
+                    timeout,
+                    system=system,
+                    credential_resolver=vault_secret,
+                )
+                if not ok:
+                    failure = (receipt or {}).get('failure_class') if isinstance(receipt, dict) else None
+                    raise RuntimeError(f'HTTP text generation failed: {failure or "UNKNOWN"}')
+                return answer
+
+            see_fn = _http_text_see
+        else:
+            from . import turn_engine
+            see_fn = turn_engine.see
 
     def _collect_existing(*candidates) -> list[Path]:
         out: list[Path] = []

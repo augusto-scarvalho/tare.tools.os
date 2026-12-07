@@ -4191,8 +4191,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 177603,
-      "sha256": "11caebcfa80ada120fd7ea81431e87c147ccb91e035d313dbd199c862ea9d958"
+      "size_bytes": 181035,
+      "sha256": "f7751f1cf80195885b2a9bac27d69fa5c46a46d107d80ab8d2d86a835a7f4960"
     },
     {
       "name": "skill_procedure_deriver.py",
@@ -4701,8 +4701,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 30348,
-      "sha256": "e4d9a87c45a8146b066aee8de78838bfb2f7180b6f480645610c3a474b518419"
+      "size_bytes": 30425,
+      "sha256": "48045709f0da2315789638522ccdf4cd5ca5f7fe328fbb3197eabf9904c0020b"
     },
     {
       "name": "workflow_engine.py",
@@ -4711,8 +4711,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 73123,
-      "sha256": "337cf4da60b0772d404623ff1a00ebf881d1ecf0b84218c782896da3a773adf8"
+      "size_bytes": 73226,
+      "sha256": "1db4286aa83cadb7278f73dc83b03ab3b5ac956de3bb175b9b06741208948fda"
     },
     {
       "name": "workflow_ir.py",
