@@ -93,6 +93,7 @@ TEXT_YIELDS_TO_IMAGE_SECONDS = 5.0
 # request, once an image job has waited IMAGE_MAX_WAIT_SECONDS (--image-max-wait).
 TEXT_IDLE_GRACE_SECONDS = 20.0
 IMAGE_MAX_WAIT_SECONDS = 300.0
+NUMERIC_GPU_RE = re.compile(r"^(?:gpu)?([0-9]+)$")
 
 
 class FleetRuntime:
@@ -264,6 +265,37 @@ class FleetRuntime:
         finally:
             self.request_lock.release()
 
+    def _backend_environment(
+        self, model_id: str, card: dict[str, Any], assigned_gpus: list[str] | None
+    ) -> dict[str, str]:
+        card_env = {str(k): str(v) for k, v in (card["runtime"].get("environment") or {}).items()}
+        environment = os.environ.copy()
+        environment.update(card_env)
+        if assigned_gpus is not None:
+            if "CUDA_VISIBLE_DEVICES" not in card_env:
+                indices = []
+                for gpu_id in assigned_gpus:
+                    match = NUMERIC_GPU_RE.fullmatch(gpu_id)
+                    if match is None:
+                        raise FleetConfigError(
+                            f"{model_id}: multi-GPU lock {assigned_gpus} requires "
+                            f"runtime.environment.CUDA_VISIBLE_DEVICES or numeric gpuN ids"
+                        )
+                    indices.append(match.group(1))
+                if card_env.get("CUDA_DEVICE_ORDER") not in (None, "PCI_BUS_ID"):
+                    raise FleetConfigError(
+                        f"{model_id}: derived multi-GPU CUDA_VISIBLE_DEVICES requires CUDA_DEVICE_ORDER=PCI_BUS_ID"
+                    )
+                environment["CUDA_VISIBLE_DEVICES"] = ",".join(indices)
+                environment["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+            elif "CUDA_DEVICE_ORDER" not in card_env:
+                environment["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+        elif "CUDA_VISIBLE_DEVICES" in environment and "CUDA_DEVICE_ORDER" not in environment:
+            environment["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+        environment.pop("GGML_CUDA_REGISTER_HOST", None)
+        environment.pop("GGML_SCHED_PREFETCH_EXPERTS", None)
+        return environment
+
     def ensure_model(self, requested: str | None) -> tuple[str, float]:
         model_id, card = resolve_model(self.config, requested)
         requested_name = requested or model_id
@@ -271,6 +303,8 @@ class FleetRuntime:
             self.requested_name = requested_name
             return model_id, 0.0
 
+        assigned_gpus = self.gpus_for_model(model_id)
+        environment = self._backend_environment(model_id, card, assigned_gpus)
         self.stop_backend()
         wait_until_bindable(self.backend_host, self.backend_port,
                             reuse_address=backend_kind(card) in {'ninfer', 'strata'})
@@ -279,12 +313,6 @@ class FleetRuntime:
         command = build_backend_command(
             model_id, card, host=self.backend_host, port=self.backend_port
         )
-        environment = os.environ.copy()
-        environment.update({str(k): str(v) for k, v in card["runtime"]["environment"].items()})
-        if "CUDA_VISIBLE_DEVICES" in environment and "CUDA_DEVICE_ORDER" not in environment:
-            environment["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
-        environment.pop("GGML_CUDA_REGISTER_HOST", None)
-        environment.pop("GGML_SCHED_PREFETCH_EXPERTS", None)
         LOG.info("loading %s: %s", model_id, " ".join(command))
         started = time.monotonic()
         log_handle = log_path.open("ab", buffering=0)
@@ -301,13 +329,14 @@ class FleetRuntime:
         self.last_used = time.monotonic()
         self.model_id = model_id
         self.requested_name = requested_name
-        self.resident_gpus = tuple(self.gpus_for_model(model_id) or ())
+        self.resident_gpus = tuple(assigned_gpus or ())
 
         deadline = started + self.load_timeout
         while time.monotonic() < deadline:
             if process.poll() is not None:
                 self.process = None
                 self.model_id = None
+                self.resident_gpus = ()
                 tail = ""
                 with contextlib.suppress(Exception):
                     tail = "\n".join(log_path.read_text(errors="replace").splitlines()[-40:])
