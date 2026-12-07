@@ -18,11 +18,12 @@ from tare_node.comfy_gpu import ComfyCoordinator, release_models, yield_text_bac
 from tare_node.gpu_lease import MultiGpuLease, SharedGpuLease, parse_gpu_locks
 
 _NUMERIC_GPU_RE = re.compile(r'^(?:gpu)?([0-9]+)$')
+_UUID_GPU_RE = re.compile(r'^(?:GPU-[0-9A-Za-z-]+|MIG-(?:GPU-)?[0-9A-Za-z-]+(?:/[0-9]+/[0-9]+)?)$')
 _STARTUP_QUARANTINE = []
 
 
 def configure_multi_gpu_cuda_env(gpu_ids, primary_gpu, env=None):
-    """Ensure ComfyUI's cuda:0 maps to `primary_gpu` under PCI_BUS_ID before torch/ComfyUI import."""
+    """Ensure ComfyUI's visible CUDA devices stay strictly within the locked GPUs with `primary_gpu` at cuda:0."""
     target = os.environ if env is None else env
     ordered = [primary_gpu, *[g for g in gpu_ids if g != primary_gpu]]
     parsed = []
@@ -40,17 +41,42 @@ def configure_multi_gpu_cuda_env(gpu_ids, primary_gpu, env=None):
         target['CUDA_VISIBLE_DEVICES'] = ','.join(parsed)
         target['CUDA_DEVICE_ORDER'] = 'PCI_BUS_ID'
         return
-    tokens = [item.strip() for item in explicit.split(',') if item.strip()]
-    if not tokens:
-        raise ValueError('CUDA_VISIBLE_DEVICES must not be empty in multi-GPU ComfyUI mode')
-    if parsed[0] is not None and tokens[0].isdigit():
+    raw_tokens = [item.strip() for item in explicit.split(',')]
+    if not explicit.strip() or any(not tok for tok in raw_tokens):
+        raise ValueError(
+            'CUDA_VISIBLE_DEVICES must be a non-empty comma-separated device list in multi-GPU ComfyUI mode'
+        )
+    if len(set(raw_tokens)) != len(raw_tokens):
+        raise ValueError(f'CUDA_VISIBLE_DEVICES={explicit!r} contains duplicate GPU entries')
+    if len(raw_tokens) > len(ordered):
+        raise ValueError(
+            f'CUDA_VISIBLE_DEVICES={explicit!r} exposes {len(raw_tokens)} GPUs, '
+            f'exceeding the {len(ordered)} locked GPUs {list(ordered)}'
+        )
+    if all(tok.isdigit() for tok in raw_tokens):
         if target.get('CUDA_DEVICE_ORDER') not in (None, 'PCI_BUS_ID'):
             raise ValueError('numeric CUDA_VISIBLE_DEVICES in multi-GPU ComfyUI requires CUDA_DEVICE_ORDER=PCI_BUS_ID')
-        if tokens[0] != parsed[0]:
+        if any(idx is None for idx in parsed):
             raise ValueError(
-                f'CUDA_VISIBLE_DEVICES={explicit!r} maps cuda:0 to GPU {tokens[0]}, '
+                f'numeric CUDA_VISIBLE_DEVICES={explicit!r} requires numeric gpuN lock ids, got {list(gpu_ids)}'
+            )
+        if raw_tokens[0] != parsed[0]:
+            raise ValueError(
+                f'CUDA_VISIBLE_DEVICES={explicit!r} maps cuda:0 to GPU {raw_tokens[0]}, '
                 f'not primary GPU {primary_gpu!r} (index {parsed[0]})'
             )
+        allowed = set(parsed)
+        unexpected = [tok for tok in raw_tokens if tok not in allowed]
+        if unexpected:
+            raise ValueError(
+                f'CUDA_VISIBLE_DEVICES={explicit!r} exposes unlocked GPU(s) {unexpected}; '
+                f'locked GPUs are {list(ordered)} (indices {parsed})'
+            )
+    elif not all(_UUID_GPU_RE.fullmatch(tok) for tok in raw_tokens):
+        raise ValueError(
+            f'CUDA_VISIBLE_DEVICES={explicit!r} must list either numeric PCI_BUS_ID indices '
+            f'or GPU-/MIG- UUIDs in multi-GPU ComfyUI mode'
+        )
     target.setdefault('CUDA_DEVICE_ORDER', 'PCI_BUS_ID')
 
 class AfterImport(importlib.abc.MetaPathFinder):

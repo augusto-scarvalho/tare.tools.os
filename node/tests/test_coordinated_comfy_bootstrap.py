@@ -174,11 +174,83 @@ def test_configure_multi_gpu_cuda_env_validates_primary_mapping():
     bootstrap.configure_multi_gpu_cuda_env(['gpu0', 'gpu1'], 'gpu1', env)
     assert env == {'CUDA_VISIBLE_DEVICES': '1,0', 'CUDA_DEVICE_ORDER': 'PCI_BUS_ID'}
 
-    # Explicit mismatched numeric CUDA_VISIBLE_DEVICES must fail closed.
+    # Explicit matching numeric list (including valid subset starting at primary) is accepted.
+    subset_env = {'CUDA_VISIBLE_DEVICES': '1'}
+    bootstrap.configure_multi_gpu_cuda_env(['gpu0', 'gpu1'], 'gpu1', subset_env)
+    assert subset_env == {'CUDA_VISIBLE_DEVICES': '1', 'CUDA_DEVICE_ORDER': 'PCI_BUS_ID'}
+
+    # Explicit mismatched primary GPU must fail closed.
     with pytest.raises(ValueError, match='not primary GPU'):
         bootstrap.configure_multi_gpu_cuda_env(['gpu0', 'gpu1'], 'gpu1', {'CUDA_VISIBLE_DEVICES': '0,1'})
 
-    # Explicit UUID list is preserved and gets PCI_BUS_ID.
-    uuid_env = {'CUDA_VISIBLE_DEVICES': 'GPU-3090-UUID,GPU-5070-UUID'}
+    # Explicit mask exposing any unlocked secondary GPU (e.g. 0,2 with locks gpu0,gpu1) must fail closed.
+    with pytest.raises(ValueError, match='exposes unlocked GPU'):
+        bootstrap.configure_multi_gpu_cuda_env(['gpu0', 'gpu1'], 'gpu0', {'CUDA_VISIBLE_DEVICES': '0,2'})
+    with pytest.raises(ValueError, match='exposes unlocked GPU'):
+        bootstrap.configure_multi_gpu_cuda_env(['gpu0', 'gpu1'], 'gpu1', {'CUDA_VISIBLE_DEVICES': '1,2'})
+
+    # More visible GPUs than locks, duplicates, trailing/empty tokens, mixed tokens, or wrong device order fail closed.
+    with pytest.raises(ValueError, match='exceeding'):
+        bootstrap.configure_multi_gpu_cuda_env(['gpu0', 'gpu1'], 'gpu0', {'CUDA_VISIBLE_DEVICES': '0,1,2'})
+    with pytest.raises(ValueError, match='duplicate'):
+        bootstrap.configure_multi_gpu_cuda_env(['gpu0', 'gpu1'], 'gpu0', {'CUDA_VISIBLE_DEVICES': '0,0'})
+    with pytest.raises(ValueError, match='non-empty comma-separated'):
+        bootstrap.configure_multi_gpu_cuda_env(['gpu0', 'gpu1'], 'gpu0', {'CUDA_VISIBLE_DEVICES': '0,'})
+    with pytest.raises(ValueError, match='either numeric PCI_BUS_ID indices or GPU-/MIG- UUIDs'):
+        bootstrap.configure_multi_gpu_cuda_env(['gpu0', 'gpu1'], 'gpu0', {'CUDA_VISIBLE_DEVICES': '0,GPU-abc'})
+    with pytest.raises(ValueError, match='exceeding'):
+        bootstrap.configure_multi_gpu_cuda_env(
+            ['gpu0', 'gpu1'], 'gpu1', {'CUDA_VISIBLE_DEVICES': 'GPU-a,GPU-b,GPU-c'},
+        )
+    with pytest.raises(ValueError, match='PCI_BUS_ID'):
+        bootstrap.configure_multi_gpu_cuda_env(
+            ['gpu0', 'gpu1'], 'gpu0', {'CUDA_VISIBLE_DEVICES': '0,1', 'CUDA_DEVICE_ORDER': 'FASTEST_FIRST'},
+        )
+    with pytest.raises(ValueError, match='requires numeric gpuN lock ids'):
+        bootstrap.configure_multi_gpu_cuda_env(['alpha', 'beta'], 'alpha', {'CUDA_VISIBLE_DEVICES': '0,1'})
+
+    # Explicit UUID list (including MIG-GPU-<uuid>/<gi>/<ci>) matching lock count is preserved and gets PCI_BUS_ID.
+    uuid_env = {'CUDA_VISIBLE_DEVICES': 'GPU-primary-UUID,GPU-secondary-UUID'}
     bootstrap.configure_multi_gpu_cuda_env(['gpu0', 'gpu1'], 'gpu1', uuid_env)
-    assert uuid_env == {'CUDA_VISIBLE_DEVICES': 'GPU-3090-UUID,GPU-5070-UUID', 'CUDA_DEVICE_ORDER': 'PCI_BUS_ID'}
+    assert uuid_env == {'CUDA_VISIBLE_DEVICES': 'GPU-primary-UUID,GPU-secondary-UUID', 'CUDA_DEVICE_ORDER': 'PCI_BUS_ID'}
+    mig_env = {'CUDA_VISIBLE_DEVICES': 'MIG-GPU-1234abcd-5678/0/0,MIG-GPU-90ef1234-5678/1/0'}
+    bootstrap.configure_multi_gpu_cuda_env(['gpu0', 'gpu1'], 'gpu0', mig_env)
+    assert mig_env == {
+        'CUDA_VISIBLE_DEVICES': 'MIG-GPU-1234abcd-5678/0/0,MIG-GPU-90ef1234-5678/1/0',
+        'CUDA_DEVICE_ORDER': 'PCI_BUS_ID',
+    }
+
+
+def test_bootstrap_rejects_unlocked_secondary_cuda_mask_before_starting_comfy(installation, monkeypatch, tmp_path):
+    root, _, events, _ = installation
+
+    class FakeMultiLease:
+        def __init__(self, locks, *, default_gpu=None, image_gpu=None, timeout=600):
+            self.leases = locks
+            self.image_gpu = image_gpu or sorted(locks)[0]
+            self.path = locks[self.image_gpu]
+
+        @contextmanager
+        def hold(self, kind, request_id, *, gpus='all', cancelled=None):
+            events.append(('acquired', sorted(self.leases)))
+            try:
+                yield {'gpus': sorted(self.leases), 'nonces': {g: f'n-{g}' for g in self.leases}}
+            finally:
+                events.append(('released', sorted(self.leases)))
+
+        def status(self):
+            return {'enabled': True, 'path': str(self.path), 'multi_gpu': True}
+
+    monkeypatch.setattr(bootstrap, 'MultiGpuLease', FakeMultiLease)
+    monkeypatch.setenv('CUDA_VISIBLE_DEVICES', '0,2')
+    monkeypatch.delenv('CUDA_DEVICE_ORDER', raising=False)
+    argv = [
+        '--comfy-root', str(root),
+        '--gpu-locks', f"gpu0={tmp_path/'gpu-0.lock'},gpu1={tmp_path/'gpu-1.lock'}",
+        '--primary-gpu', 'gpu0',
+        '--source-manifest', str(tmp_path/'sources.json'),
+        '--', '--port', '8188',
+    ]
+    with pytest.raises(ValueError, match='exposes unlocked GPU'):
+        bootstrap.main(argv)
+    assert events == []

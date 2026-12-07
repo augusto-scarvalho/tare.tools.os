@@ -1,8 +1,8 @@
 # Shared GPU for text and image generation
 
-One GPU serves text models, image jobs and training. The model gateway listens on port 8080 and ComfyUI on 8188;
-both coordinate GPU use for **browser jobs and API image jobs** alike, and training takes the same lease. This is
-serving integration, not a model-quality promotion.
+One or more GPUs on the node serve text models, image jobs and training. The model gateway listens on port 8080 and
+ComfyUI on 8188; both coordinate GPU use for **browser jobs and API image jobs** alike, and training takes the same
+lease. This is serving integration, not a model-quality promotion.
 
 ## Execution contract
 
@@ -230,6 +230,134 @@ completed image. Preserve its returned `id`:
 An uncertain submission reports its attempted ID so callers can inspect it
 without blindly submitting the work twice. Missing history after a backend
 restart is `UNKNOWN`; this is not a durable ComfyUI job database.
+
+## Multi-GPU nodes
+
+A node with two or more GPUs — homogeneous or mixed-capacity (for example, pairing a higher-VRAM GPU with a secondary
+GPU) — replaces the single `--gpu-lock` file with a comma-separated map of per-GPU lock files:
+
+```text
+--gpu-locks gpu0=/path/to/gpu-0.lock,gpu1=/path/to/gpu-1.lock
+```
+
+Add as many entries (`gpu0`, `gpu1`, `gpu2`, ...) as the host has GPUs you want `tare-node` to coordinate. Every GPU
+identifier owns an independent Linux `flock` file and queue. Whenever any workload needs more than one GPU at once,
+`MultiGpuLease` acquires those locks in canonical identifier order and unwinds atomically if any lock fails, times out,
+or is cancelled, preventing lock-order deadlocks.
+
+### Device ordering and `CUDA_VISIBLE_DEVICES` isolation
+
+Numeric lock identifiers (`gpu0`, `gpu1`, `gpu2`, ...) map to NVIDIA `PCI_BUS_ID` indices (`0`, `1`, `2`, ...):
+
+- **Gateway backends (`tare-node-gateway`):** When a model card omits `runtime.environment.CUDA_VISIBLE_DEVICES`, the
+  gateway derives `CUDA_VISIBLE_DEVICES` from the model's assigned `gpuN` lock IDs and forces
+  `CUDA_DEVICE_ORDER=PCI_BUS_ID`, overriding any inherited service environment. Non-numeric lock IDs without an explicit
+  device mask, or a card that sets a conflicting `CUDA_DEVICE_ORDER`, fail closed with `FleetConfigError` before
+  stopping any resident model.
+- **Managed ComfyUI (`tare-node-comfy`):** When `CUDA_VISIBLE_DEVICES` is unset, the launcher derives it under
+  `CUDA_DEVICE_ORDER=PCI_BUS_ID` with `--primary-gpu` placed first (`cuda:0`) followed by the remaining locked GPUs
+  (`cuda:1`, `cuda:2`, ...). When `CUDA_VISIBLE_DEVICES` is set explicitly in the service environment, the launcher
+  validates it before acquiring locks or starting ComfyUI:
+  - Numeric lists must use `PCI_BUS_ID`, place `--primary-gpu` at `cuda:0`, contain no duplicates, and expose **only**
+    GPUs covered by `--gpu-locks` (for example, `CUDA_VISIBLE_DEVICES=0,2` with locks `gpu0,gpu1` is rejected before
+    ComfyUI starts).
+  - Explicit NVIDIA device UUID lists (`GPU-...` / `MIG-...`) are also accepted when you want PCI-independent binding;
+    the launcher enforces uniqueness, format, and that the exposed device count does not exceed the number of locked
+    GPUs. Keep the UUID list ordered so the primary GPU comes first (`cuda:0`) and every listed UUID belongs to the
+    locked set.
+
+### Concurrent text inference on the gateway
+
+Pass `--gpu-locks`, `--default-gpu <id>`, and `--image-gpu <id>` to `tare-node-gateway`:
+
+- **One resident backend slot per disjoint GPU set:** Each GPU gets its own resident slot and loopback port
+  (`--backend-port`, `--backend-port + 1`, ...). Models assigned to different GPUs stay resident and serve concurrent
+  requests in parallel without unloading each other.
+- **Per-model GPU placement:** Models without `runtime.gpus` run on `--default-gpu`. A catalog override or custom fleet
+  entry (`~/.config/tare-node/fleet.json`) may pin a model to a specific GPU (`"runtime": {"gpus": ["gpu1"]}`) or span
+  multiple GPUs (`"runtime": {"gpus": ["gpu0", "gpu1"]}`). Loading a multi-GPU model stops only overlapping slots and
+  acquires their locks in canonical order; idle unload and selective `/internal/gpu/yield` likewise evict only the
+  targeted GPU(s).
+
+### Managed ComfyUI: primary GPU + secondary offload
+
+Core ComfyUI executes on `cuda:0` and natively offloads overflow only to host RAM. On a multi-GPU node, you can
+dedicate one GPU as ComfyUI's primary device (`cuda:0`) while letting oversized workflows (such as large video or
+diffusion models exceeding one GPU's VRAM) spill weights or auxiliary encoders onto secondary GPU(s) (`cuda:1+`)
+without interfering with text models during ordinary single-GPU runs:
+
+1. **Match `--primary-gpu` to the gateway's `--image-gpu`:** Pass `--gpu-locks ... --primary-gpu <id>` to
+   `tare-node-comfy` and `--image-gpu <id>` to `tare-node-gateway` so `/tare/gpu/status` advertises the primary lock
+   path expected by the gateway's coordinator check.
+2. **Workflow-aware lease acquisition:** Before each ComfyUI job starts, `ComfyCoordinator` inspects the prompt graph:
+   - **Standard single-GPU workflows** lock and yield **only `--primary-gpu`**. Resident text models on all other GPUs
+     keep serving uninterrupted, and post-job cleanup does not initialize CUDA contexts on untouched secondary GPUs.
+   - **Multi-GPU / offload workflows** — detected by multi-GPU loader node class names (`*MultiGPU`, `*DisTorch*`,
+     `*DeviceOverride*`, `*OverrideDevice*`, `*DeviceSelector*`) or any input referencing `cuda:1` and above (and
+     fail-safe on malformed non-object prompts) — atomically lock and yield **all configured GPUs** in canonical order.
+     After execution, cleanup synchronizes and empties PyTorch CUDA allocator caches on every active device before
+     releasing all locks.
+3. **Configuring oversized workflows in the ComfyUI UI:** Install a multi-GPU offload custom node pack (such as
+   `ComfyUI-MultiGPU` / `DisTorch2`) into ComfyUI's `custom_nodes/` directory, then structure heavy workflows as:
+   - **Auxiliary models on a secondary GPU (`cuda:1`):** Load text encoders (CLIP/T5/etc.) and VAE with multi-GPU
+     loaders pinned to `device = cuda:1`, and prefer tiled VAE decoding for long videos or high resolutions.
+   - **Main diffusion / UNET model split across GPUs and host RAM:** Use a DisTorch2 diffusion loader (`UNETLoader` /
+     GGUF variant) with `compute_device = cuda:0` (your primary ComfyUI GPU), and choose either:
+     - *Simple overflow mode:* set `donor_device = cuda:1` and `virtual_vram_gb` to the amount of secondary VRAM you
+       want to borrow.
+     - *Explicit per-device budget mode:* set `virtual_vram_gb = 0.0` and
+       `expert_mode_allocations = cuda:0,<primary_budget>;cuda:1,<secondary_budget>;cpu,*`, sizing each budget below
+       that GPU's physical VRAM to leave activation headroom, with host RAM (`cpu,*`) as final spillover.
+
+Because those nodes appear in the prompt graph, `tare-node-comfy` automatically upgrades the job to an all-GPU lease
+and returns every GPU cleanly when the run finishes.
+
+### Multi-GPU `gpu` CLI and systemd drop-in templates
+
+Export `TARE_GPU_LOCKS` in the node user's shell environment (or pass `--gpu-locks` directly) so `gpu` commands target
+individual or multiple GPUs:
+
+```bash
+export TARE_GPU_LOCKS="gpu0=$HOME/.local/state/tare-qualified-models/gpu-0.lock,gpu1=$HOME/.local/state/tare-qualified-models/gpu-1.lock"
+
+gpu status                                              # per-GPU holder, queue, and ETA
+gpu run --gpu gpu0 --task bench -- ./run_bench.sh       # lock and yield only gpu0
+gpu run --gpu gpu0,gpu1 --task train -- ./train_ddp.sh  # lock and yield gpu0 + gpu1 atomically
+gpu run --gpu all --task full-eval -- ./eval.sh         # lock and yield every configured GPU
+gpu hold --gpu gpu1 --reason "debug workflow" 30m       # interactive hold on gpu1 only
+```
+
+Example systemd drop-ins for a multi-GPU node (replace `<user>`, `<comfy-root>`, `<gpu-ids>`, and optional UUIDs with
+your host's layout; omit `CUDA_VISIBLE_DEVICES` in `comfyui.service` to let `tare-node-comfy` derive the `PCI_BUS_ID`
+order automatically from numeric `gpuN` lock IDs):
+
+```ini
+# /etc/systemd/system/llm-inference.service.d/override.conf
+[Service]
+ExecStart=
+ExecStart=/home/<user>/.venvs/tare-node/bin/tare-node-gateway \
+  --host 0.0.0.0 --port 8080 --backend-port 18080 \
+  --state-dir /home/<user>/.local/state/tare-qualified-models \
+  --gpu-locks gpu0=/home/<user>/.local/state/tare-qualified-models/gpu-0.lock,gpu1=/home/<user>/.local/state/tare-qualified-models/gpu-1.lock \
+  --default-gpu gpu0 \
+  --image-gpu gpu1 \
+  --comfy-url http://127.0.0.1:8188
+```
+
+```ini
+# /etc/systemd/system/comfyui.service.d/override.conf
+[Service]
+Environment="CUDA_DEVICE_ORDER=PCI_BUS_ID"
+# Optional explicit UUID binding (ordered with --primary-gpu first as cuda:0):
+# Environment="CUDA_VISIBLE_DEVICES=<primary-gpu-uuid>,<secondary-gpu-uuid>"
+ExecStart=
+ExecStart=/home/<user>/.venvs/comfyui/bin/tare-node-comfy \
+  --comfy-root <comfy-root> \
+  --gpu-locks gpu0=/home/<user>/.local/state/tare-qualified-models/gpu-0.lock,gpu1=/home/<user>/.local/state/tare-qualified-models/gpu-1.lock \
+  --primary-gpu gpu1 \
+  --source-manifest /home/<user>/.local/share/tare-qualified-models/comfy_sources.json \
+  -- --listen 0.0.0.0 --port 8188 --preview-method auto
+```
 
 ## Deployment and checks
 
