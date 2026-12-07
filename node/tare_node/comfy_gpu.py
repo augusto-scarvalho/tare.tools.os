@@ -12,14 +12,15 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 
-def yield_text_backend(gateway, nonce):
+def yield_text_backend(gateway, nonce, *, gpu_id=None):
     parsed = urlsplit(gateway)
     if (parsed.scheme != 'http' or parsed.hostname not in {'127.0.0.1', '::1'}
             or parsed.username or parsed.password or parsed.path not in {'', '/'}
             or parsed.query or parsed.fragment):
         raise ValueError('GPU coordination requires a loopback HTTP gateway.')
+    body = {'nonce': nonce} if gpu_id is None else {'nonce': nonce, 'gpu_id': gpu_id}
     request = Request(gateway.rstrip('/') + '/internal/gpu/yield',
-                      data=json.dumps({'nonce': nonce}).encode(),
+                      data=json.dumps(body).encode(),
                       headers={'Content-Type': 'application/json'})
     with urlopen(request, timeout=110) as response:
         raw = response.read(4097)

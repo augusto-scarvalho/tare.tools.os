@@ -22,7 +22,7 @@ import time
 from uuid import uuid4
 
 from tare_node.comfy_gpu import yield_text_backend
-from tare_node.gpu_lease import SharedGpuLease, TRAINING_STATE_DIR
+from tare_node.gpu_lease import MultiGpuLease, SharedGpuLease, TRAINING_STATE_DIR, parse_gpu_locks
 
 LEASE_CONTEXT = 'TARE_GPU_TRAINING_LEASE'
 # Running jobs (active-<pid>.json) and finished task durations (runs.jsonl) live here.
@@ -32,11 +32,14 @@ IDLE_WATTS = float(os.environ.get('TARE_GPU_IDLE_WATTS') or 80)
 IDLE_WINDOW, SAMPLE_EVERY, LATE_FACTOR = 600.0, 30.0, 1.5
 
 
-def inherited_lease(lock_path=None, gateway=None):
+def inherited_lease(lock_path=None, gateway=None, required_paths=None):
     """Reuse only a live image lease held by an ancestor supervising this job.
 
-    An environment flag alone is not authority. Verify the kernel lock, nonce,
+    An environment flag alone is not authority. Verify the kernel lock(s), nonce(s),
     owner PID and ancestry before allowing a nested command to skip acquisition.
+    Supports both single-GPU {'path','gateway','pid','nonce'} and multi-GPU
+    {'locks':{path:nonce},'gateway','pid'} parent contexts, and refuses when a
+    nested command requests a GPU lock not held by its supervising ancestor.
     """
     raw = os.environ.get(LEASE_CONTEXT)
     if raw is None:
@@ -45,13 +48,38 @@ def inherited_lease(lock_path=None, gateway=None):
         if len(raw) > 4096:
             raise ValueError()
         context = json.loads(raw)
-        if (not isinstance(context, dict) or set(context) != {'path', 'gateway', 'pid', 'nonce'}
-                or type(context['pid']) is not int or context['pid'] <= 1
-                or not isinstance(context['path'], str) or not Path(context['path']).is_absolute()
-                or not isinstance(context['gateway'], str) or not isinstance(context['nonce'], str)):
+        if not isinstance(context, dict):
             raise ValueError()
-        if (lock_path is not None and Path(lock_path).resolve() != Path(context['path']).resolve()
-                or gateway is not None and gateway.rstrip('/') != context['gateway'].rstrip('/')):
+        keys = set(context)
+        if keys == {'path', 'gateway', 'pid', 'nonce'}:
+            if (not isinstance(context['path'], str) or not Path(context['path']).is_absolute()
+                    or not isinstance(context['nonce'], str) or not context['nonce']):
+                raise ValueError()
+            held_map = {Path(context['path']).resolve(): context['nonce']}
+        elif keys == {'locks', 'gateway', 'pid'}:
+            raw_locks = context['locks']
+            if not isinstance(raw_locks, dict) or not raw_locks:
+                raise ValueError()
+            held_map = {}
+            for p_str, nonce in raw_locks.items():
+                if (not isinstance(p_str, str) or not Path(p_str).is_absolute()
+                        or not isinstance(nonce, str) or not nonce):
+                    raise ValueError()
+                held_map[Path(p_str).resolve()] = nonce
+        else:
+            raise ValueError()
+        if (type(context['pid']) is not int or context['pid'] <= 1
+                or not isinstance(context['gateway'], str)):
+            raise ValueError()
+        if gateway is not None and gateway.rstrip('/') != context['gateway'].rstrip('/'):
+            raise ValueError()
+        needed: set[Path] = set()
+        if lock_path is not None:
+            needed.add(Path(lock_path).resolve())
+        if required_paths is not None:
+            for req_p in required_paths:
+                needed.add(Path(req_p).resolve())
+        if needed and not needed.issubset(held_map):
             raise ValueError()
         parent = os.getppid()
         for _ in range(256):
@@ -63,12 +91,13 @@ def inherited_lease(lock_path=None, gateway=None):
             parent = int(stat.rsplit(')', 1)[1].split()[1])
         else:
             raise ValueError()
-        lease = SharedGpuLease(context['path'])
-        status = lease.status()
-        owner = status.get('owner') or {}
-        if (not status.get('held') or owner.get('pid') != context['pid']
-                or owner.get('kind') != 'image' or not lease.validate_image_lease(context['nonce'])):
-            raise ValueError()
+        for held_path, held_nonce in held_map.items():
+            lease = SharedGpuLease(held_path)
+            status = lease.status()
+            owner = status.get('owner') or {}
+            if (not status.get('held') or owner.get('pid') != context['pid']
+                    or owner.get('kind') != 'image' or not lease.validate_image_lease(held_nonce)):
+                raise ValueError()
         return context
     except (OSError, ValueError, TypeError, KeyError):
         raise ValueError('Inherited GPU lease is invalid or no longer held; refusing unprotected execution.') from None
@@ -124,16 +153,23 @@ def record(task, seconds, code, log=None):
                                   'finished_at': time.time()}) + '\n')
 
 
-def gpu_sample():
+def gpu_sample(gpu_index: int | None = None):
     """(watts, utilization %) from nvidia-smi, or None when it cannot tell. On WSL the tool lives in
     /usr/lib/wsl/lib, which a login shell has on PATH and a systemd service does not: the gateway found no
-    nvidia-smi there and kept no power reading."""
+    nvidia-smi there and kept no power reading. When gpu_index is given, reads that PCI-ordered GPU row;
+    when None on multi-GPU hosts, sums watts and takes max utilization."""
     try:
         tool = shutil.which('nvidia-smi') or '/usr/lib/wsl/lib/nvidia-smi'
         out = subprocess.run([tool, '--query-gpu=power.draw,utilization.gpu', '--format=csv,noheader,nounits'],
                              capture_output=True, text=True, timeout=5, check=True).stdout
-        watts, util = (float(x) for x in out.splitlines()[0].split(','))
-        return watts, util
+        rows = [line for line in out.splitlines() if line.strip()]
+        if not rows:
+            return None
+        if gpu_index is not None:
+            watts, util = (float(x) for x in rows[gpu_index].split(','))
+            return watts, util
+        parsed = [tuple(float(x) for x in row.split(',')) for row in rows]
+        return sum(w for w, _ in parsed), max(u for _, u in parsed)
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return None
 
@@ -374,6 +410,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--gateway', help='gateway URL (default: local serving gateway, or verified parent lease)')
     parser.add_argument('--gpu-lock', type=Path, help='lock file (default: serving lock, or verified parent lease)')
+    parser.add_argument('--gpu-locks', default=os.environ.get('TARE_GPU_LOCKS'),
+                        help='multi-GPU lock map gpu0=/path/0.lock,gpu1=/path/1.lock (or env TARE_GPU_LOCKS)')
+    parser.add_argument('--gpu', default=None,
+                        help='target GPU id(s) with --gpu-locks (e.g. gpu0, gpu1, 0, 1, 0,1, or all)')
     parser.add_argument('--check-inherited', action='store_true',
                         help='check a supervising parent lease without acquiring the GPU; exit 1 when absent')
     parser.add_argument('--gpu-wait', type=positive_seconds, default=3600,
@@ -411,7 +451,18 @@ def main(argv=None):
     job = {'task': args.task, 'reason': reason, 'kill_after': args.kill_after,
            'idle_release': args.idle_release, 'interactive': args.interactive}
     try:
-        inherited = inherited_lease(args.gpu_lock, args.gateway)
+        required_paths = None
+        if args.gpu_locks and args.gpu_lock is None:
+            _locks_map = parse_gpu_locks(args.gpu_locks)
+            _multi_check = MultiGpuLease(_locks_map, timeout=args.gpu_wait)
+            _raw_gpus = [part.strip() for part in (args.gpu or 'all').split(',') if part.strip()]
+            _norm_gpus = [
+                (f'gpu{g}' if g.isdigit() and f'gpu{g}' in _locks_map else g)
+                for g in _raw_gpus
+            ]
+            _target_check = _multi_check.resolve_gpus('all' if _norm_gpus == ['all'] else _norm_gpus)
+            required_paths = [_locks_map[g] for g in _target_check]
+        inherited = inherited_lease(args.gpu_lock, args.gateway, required_paths=required_paths)
         if args.check_inherited:
             return 0 if inherited else 1
         if inherited:
@@ -423,9 +474,45 @@ def main(argv=None):
             subreaper(True)
             return supervise(command, pending_signals, args.stop_grace, job=job)
         args.gateway = args.gateway or 'http://127.0.0.1:8080'
-        args.gpu_lock = args.gpu_lock or Path.home()/'.local/state/tare-qualified-models/gpu.lock'
         was_subreaper = subreaper()
         subreaper(True)
+        if args.gpu_locks and args.gpu_lock is None:
+            locks_map = parse_gpu_locks(args.gpu_locks)
+            multi = MultiGpuLease(locks_map, timeout=args.gpu_wait)
+            raw_gpus = [part.strip() for part in (args.gpu or 'all').split(',') if part.strip()]
+            normalized_gpus = [
+                (f'gpu{g}' if g.isdigit() and f'gpu{g}' in locks_map else g)
+                for g in raw_gpus
+            ]
+            target_gpus = multi.resolve_gpus('all' if normalized_gpus == ['all'] else normalized_gpus)
+            report('waiting', request_id=request_id, timeout_seconds=args.gpu_wait, gpus=target_gpus)
+            with multi.hold('image', request_id, gpus=target_gpus, cancelled=lambda: bool(pending_signals),
+                            reason=reason,
+                            expected_seconds=estimate(job['task']) if job.get('task') else None) as receipt:
+                report('acquired', request_id=request_id, gpus=target_gpus)
+                for gid in target_gpus:
+                    yield_text_backend(args.gateway, receipt['nonces'][gid], gpu_id=gid)
+                report('text_backend_released', request_id=request_id, gpus=target_gpus)
+                if pending_signals:
+                    return 128 + pending_signals[0]
+                child_env = {**os.environ, 'CUDA_DEVICE_ORDER': os.environ.get('CUDA_DEVICE_ORDER', 'PCI_BUS_ID')}
+                if len(target_gpus) == 1:
+                    context = {'path': str(Path(receipt['paths'][target_gpus[0]]).resolve()), 'gateway': args.gateway,
+                               'pid': os.getpid(), 'nonce': receipt['nonces'][target_gpus[0]]}
+                else:
+                    context = {
+                        'locks': {
+                            str(Path(receipt['paths'][gid]).resolve()): receipt['nonces'][gid]
+                            for gid in target_gpus
+                        },
+                        'gateway': args.gateway,
+                        'pid': os.getpid(),
+                    }
+                child_env[LEASE_CONTEXT] = json.dumps(context)
+                code = supervise(command, pending_signals, args.stop_grace, env=child_env, job=job)
+            report('lease_released', request_id=request_id, exit_code=code, gpus=target_gpus)
+            return code
+        args.gpu_lock = args.gpu_lock or Path.home()/'.local/state/tare-qualified-models/gpu.lock'
         lease = SharedGpuLease(args.gpu_lock, timeout=args.gpu_wait)
         report('waiting', request_id=request_id, timeout_seconds=args.gpu_wait, lock=str(args.gpu_lock))
         with lease.hold('image', request_id, cancelled=lambda: bool(pending_signals), reason=reason,

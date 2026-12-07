@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 
@@ -19,6 +20,7 @@ CATALOG = DEFAULT_REGISTRY = PACKAGE_ROOT / "config" / "qualified_model_fleet.js
 FLEET_FILE = Path.home() / ".config" / "tare-node" / "fleet.json"
 FLEET_SHAPE = '{"default": id, "models": [catalog ids], "custom": {id: card}, "off": [catalog ids turned off]}'
 BACKEND_BINARIES = {"llama": "/llama-server", "ninfer": "/ninfer-serve", "strata": "/python"}
+GPU_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 # NInfer 0.6.1 rejects these inside chat_template_kwargs but reads them at top level.
 NINFER_TOP_LEVEL_TEMPLATE_KWARGS = ("enable_thinking", "reasoning_effort", "preserve_thinking")
 
@@ -238,6 +240,12 @@ def validate_registry(data: dict[str, Any]) -> None:
         idle = runtime.get("idle_unload_seconds")
         if idle is not None and (type(idle) is not int or idle < 60):
             raise FleetConfigError(f"{model_id}: runtime.idle_unload_seconds must be an integer >= 60")
+        gpus = runtime.get("gpus")
+        if gpus is not None:
+            if (not isinstance(gpus, list) or not gpus
+                    or any(not isinstance(g, str) or not GPU_ID_RE.fullmatch(g) or g == "all" for g in gpus)
+                    or len(set(gpus)) != len(gpus)):
+                raise FleetConfigError(f"{model_id}: runtime.gpus must be a non-empty list of unique GPU identifiers")
 
 
 def resolve_model(data: dict[str, Any], requested: str | None) -> tuple[str, dict[str, Any]]:
@@ -344,4 +352,6 @@ def public_card(model_id: str, card: dict[str, Any]) -> dict[str, Any]:
     }
     if card.get("example_overrides"):
         result["example_overrides"] = card["example_overrides"]
+    if card.get("runtime", {}).get("gpus"):
+        result["gpus"] = list(card["runtime"]["gpus"])
     return result

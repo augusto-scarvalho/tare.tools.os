@@ -54,7 +54,7 @@ from tare_node.qualified_fleet import (  # noqa: E402
 from tare_node.fleet_count import (  # noqa: E402
     BINDING_FIELD, BindingMismatch, check_binding, count_request, effective_profile,
 )
-from tare_node.gpu_lease import GpuBusy, SharedGpuLease, eta_seconds  # noqa: E402
+from tare_node.gpu_lease import GpuBusy, MultiGpuLease, SharedGpuLease, eta_seconds, parse_gpu_locks  # noqa: E402
 from tare_node.gpu_lease_run import PowerLog, gpu_sample  # noqa: E402
 from tare_node.comfy_routes import (  # noqa: E402
     ComfyBackendError,
@@ -106,8 +106,11 @@ class FleetRuntime:
         load_timeout: float,
         stop_timeout: float,
         gpu_lock: Path | str | None = None,
+        gpu_locks: dict[str, Path | str] | None = None,
+        default_gpu: str | None = None,
+        image_gpu: str | None = None,
         route_timeout: float = 60.0,
-        gpu_lease: SharedGpuLease | None = None,
+        gpu_lease: SharedGpuLease | MultiGpuLease | None = None,
         comfy_url: str | None = None,
         image_routes_path: Path | str | None = None,
         text_idle_grace: float = TEXT_IDLE_GRACE_SECONDS,
@@ -128,6 +131,10 @@ class FleetRuntime:
         self.route_timeout = route_timeout
         if gpu_lease is not None:
             self.gpu_lease = gpu_lease
+        elif gpu_locks:
+            self.gpu_lease = MultiGpuLease(
+                gpu_locks, default_gpu=default_gpu, image_gpu=image_gpu, timeout=route_timeout
+            )
         elif gpu_lock is not None:
             self.gpu_lease = SharedGpuLease(Path(gpu_lock), timeout=route_timeout)
         else:
@@ -136,6 +143,7 @@ class FleetRuntime:
         self.process: subprocess.Popen[bytes] | None = None
         self.model_id: str | None = None
         self.requested_name: str | None = None
+        self.resident_gpus: tuple[str, ...] = ()
         self.last_switch_seconds: float | None = None
         self.last_error: str | None = None
         self.last_used = time.monotonic()
@@ -146,6 +154,18 @@ class FleetRuntime:
         else:
             self.comfy_url = None
             self.image_routes = None
+
+    def gpus_for_model(self, model_id: str | None) -> list[str] | None:
+        if not isinstance(self.gpu_lease, MultiGpuLease):
+            return None
+        card = self.config["models"].get(model_id) if model_id else None
+        declared = (card.get("runtime") or {}).get("gpus") if isinstance(card, dict) else None
+        return self.gpu_lease.resolve_gpus(declared)
+
+    def image_gpu_lease(self) -> SharedGpuLease:
+        if isinstance(self.gpu_lease, MultiGpuLease):
+            return self.gpu_lease.image_lease()
+        return self.gpu_lease
 
     def backend_url(self, path: str) -> str:
         return f"http://{self.backend_host}:{self.backend_port}{path}"
@@ -197,6 +217,7 @@ class FleetRuntime:
             self.process = None
             self.model_id = None
             self.requested_name = None
+            self.resident_gpus = ()
             return
         LOG.info("stopping backend pid=%s", process.pid)
         try:
@@ -223,6 +244,7 @@ class FleetRuntime:
         self.process = None
         self.model_id = None
         self.requested_name = None
+        self.resident_gpus = ()
 
     def unload_if_idle(self) -> bool:
         """Stop a resident backend whose card sets idle_unload_seconds once it has been idle that long."""
@@ -259,6 +281,8 @@ class FleetRuntime:
         )
         environment = os.environ.copy()
         environment.update({str(k): str(v) for k, v in card["runtime"]["environment"].items()})
+        if "CUDA_VISIBLE_DEVICES" in environment and "CUDA_DEVICE_ORDER" not in environment:
+            environment["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
         environment.pop("GGML_CUDA_REGISTER_HOST", None)
         environment.pop("GGML_SCHED_PREFETCH_EXPERTS", None)
         LOG.info("loading %s: %s", model_id, " ".join(command))
@@ -277,6 +301,7 @@ class FleetRuntime:
         self.last_used = time.monotonic()
         self.model_id = model_id
         self.requested_name = requested_name
+        self.resident_gpus = tuple(self.gpus_for_model(model_id) or ())
 
         deadline = started + self.load_timeout
         while time.monotonic() < deadline:
@@ -303,10 +328,15 @@ class FleetRuntime:
         coord = lease.status() if lease is not None else {"enabled": False}
         if coord.get("enabled"):
             coord["eta_seconds"] = eta_seconds(coord)  # contract gpu-lease/1: until text gets the GPU
+            if isinstance(coord.get("gpus"), dict):
+                for gpu_state in coord["gpus"].values():
+                    if isinstance(gpu_state, dict) and gpu_state.get("enabled"):
+                        gpu_state["eta_seconds"] = eta_seconds(gpu_state)
         return {
             "status": "ok",
             "role": "qualified-model-gateway",
             "current_model": self.model_id,
+            "resident_gpus": list(self.resident_gpus),
             "requested_name": self.requested_name,
             "backend_healthy": self.backend_health(),
             "backend_load": self.backend_load(),
@@ -396,12 +426,17 @@ def send_json(handler: BaseHTTPRequestHandler, status: int, payload: Any, header
 MAX_RETRY_AFTER = 24 * 3600  # the kernel's ceiling too (compute_plane/native_http_worker.py)
 
 
-def gpu_refusal(lease, kind: str, message: str, model: Any, eta: float | None = None) -> tuple[dict, dict]:
+def gpu_refusal(lease, kind: str, message: str, model: Any, eta: float | None = None,
+                *, gpus: list[str] | None = None) -> tuple[dict, dict]:
     """A text request refused for the GPU (contract gpu-lease/1): the body and the Retry-After header, both from the
     node's estimate of when text gets the GPU (or `eta`, a reservation's time left), as it is (5 s to 24 h: a 12-hour
     training run says so, it does not claim 10 minutes), 60 s without one."""
     if eta is None:
-        eta = eta_seconds(lease.status()) if lease is not None and lease.is_enabled else None
+        if lease is not None and lease.is_enabled:
+            state = lease.status_for(gpus) if isinstance(lease, MultiGpuLease) else lease.status()
+            eta = eta_seconds(state)
+        else:
+            eta = None
     seconds = min(MAX_RETRY_AFTER, max(5, round(eta))) if eta else 60
     return ({"error": {"message": message, "type": kind, "model": model, "retry_after_seconds": seconds}},
             {"Retry-After": str(seconds)})
@@ -938,23 +973,54 @@ class Handler(BaseHTTPRequestHandler):
                 send_json(self, 400, {"error": {"message": "body must be a JSON object"}})
                 return
 
-            if (not isinstance(payload, dict) or set(payload.keys()) != {"nonce"}
-                    or not isinstance(payload.get("nonce"), str) or not payload["nonce"]):
-                send_json(self, 400, {"error": {"message": "yield request must contain strictly {'nonce': '<string>'}", "type": "invalid_request"}})
+            allowed_keys = {"nonce", "gpu_id"}
+            if (not isinstance(payload, dict) or "nonce" not in payload
+                    or not set(payload.keys()).issubset(allowed_keys)
+                    or not isinstance(payload.get("nonce"), str) or not payload["nonce"]
+                    or ("gpu_id" in payload and (not isinstance(payload["gpu_id"], str) or not payload["gpu_id"]))):
+                send_json(self, 400, {"error": {"message": "yield request must contain {'nonce': '<string>'} (and optional 'gpu_id')", "type": "invalid_request"}})
                 return
 
-            if not lease.validate_image_lease(payload["nonce"]):
-                send_json(self, 403, {"error": {"message": "invalid or unheld image lease proof", "type": "invalid_lease_proof"}})
-                return
+            req_gpu_id = payload.get("gpu_id")
+            if isinstance(lease, MultiGpuLease):
+                yield_gpu = lease.find_image_lease_gpu(payload["nonce"], gpu_id=req_gpu_id)
+                if yield_gpu is None:
+                    send_json(self, 403, {"error": {"message": "invalid or unheld image lease proof", "type": "invalid_lease_proof"}})
+                    return
+            else:
+                if req_gpu_id is not None:
+                    send_json(self, 400, {"error": {"message": "gpu_id is only supported with multi-GPU leases", "type": "invalid_request"}})
+                    return
+                yield_gpu = None
+                if not lease.validate_image_lease(payload["nonce"]):
+                    send_json(self, 403, {"error": {"message": "invalid or unheld image lease proof", "type": "invalid_lease_proof"}})
+                    return
 
             with RUNTIME.request_lock:
                 try:
                     # The holder may have exited while this handler waited.
-                    if not lease.validate_image_lease(payload["nonce"]):
-                        send_json(self, 403, {"error": {"message": "image lease is no longer held"}})
-                        return
+                    if isinstance(lease, MultiGpuLease):
+                        if lease.find_image_lease_gpu(payload["nonce"], gpu_id=yield_gpu) != yield_gpu:
+                            send_json(self, 403, {"error": {"message": "image lease is no longer held"}})
+                            return
+                        if (RUNTIME.process is not None and RUNTIME.process.poll() is None
+                                and RUNTIME.resident_gpus and yield_gpu not in RUNTIME.resident_gpus):
+                            send_json(self, 200, {
+                                "status": "released",
+                                "backend_pid": None,
+                                "gpu_id": yield_gpu,
+                                "preserved_gpus": list(RUNTIME.resident_gpus),
+                            })
+                            return
+                    else:
+                        if not lease.validate_image_lease(payload["nonce"]):
+                            send_json(self, 403, {"error": {"message": "image lease is no longer held"}})
+                            return
                     RUNTIME.stop_backend()
-                    send_json(self, 200, {"status": "released", "backend_pid": None})
+                    resp_body: dict[str, Any] = {"status": "released", "backend_pid": None}
+                    if yield_gpu is not None:
+                        resp_body["gpu_id"] = yield_gpu
+                    send_json(self, 200, resp_body)
                 except Exception as exc:
                     RUNTIME.last_error = str(exc)
                     send_json(self, 503, {"error": {"message": str(exc), "type": "backend_stop_failed"}})
@@ -983,7 +1049,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             content_type = self.headers.get("Content-Type", "")
             filename = self.headers.get("X-Tare-Filename")
-            lease = getattr(RUNTIME, "gpu_lease", None)
+            lease = RUNTIME.image_gpu_lease() if hasattr(RUNTIME, "image_gpu_lease") else getattr(RUNTIME, "gpu_lease", None)
             try:
                 uploaded = upload_image_input(
                     comfy_url, lease, raw_bytes, content_type=content_type, filename=filename
@@ -1028,7 +1094,7 @@ class Handler(BaseHTTPRequestHandler):
                 send_json(self, 400, {"error": {"message": str(exc), "type": "invalid_json"}})
                 return
 
-            lease = getattr(RUNTIME, "gpu_lease", None)
+            lease = RUNTIME.image_gpu_lease() if hasattr(RUNTIME, "image_gpu_lease") else getattr(RUNTIME, "gpu_lease", None)
             try:
                 job_id, status = submit_image_job(comfy_url, lease, image_routes, payload)
                 send_json(self, 200, {
@@ -1135,6 +1201,14 @@ class Handler(BaseHTTPRequestHandler):
                                               requested, eta=reserved["hard"] - time.monotonic()))
             return
 
+        target_gpus = None
+        if hasattr(RUNTIME, "gpus_for_model"):
+            try:
+                target_gpus = RUNTIME.gpus_for_model(model_id)
+            except ValueError as exc:
+                send_json(self, 400, {"error": {"message": str(exc), "type": "invalid_gpu_assignment"}})
+                return
+
         try:
             # Text gives way to an image job within seconds; callers escalate instead of queueing.
             # The idle grace keeps the GPU between the calls of one turn (0 when the runtime sets none;
@@ -1142,11 +1216,16 @@ class Handler(BaseHTTPRequestHandler):
             grace = 0.0 if resident_pid is not None else getattr(RUNTIME, "text_idle_grace", 0.0)
             caller = {"address": self.client_address[0], "model": model_id,
                       "client": (self.headers.get("User-Agent") or "unknown")[:120]}
+            hold_kwargs: dict[str, Any] = {
+                "reason": model_id,
+                "yield_to_image": None if holder else TEXT_YIELDS_TO_IMAGE_SECONDS,
+                "linger": grace,
+                "image_max_wait": None if holder else getattr(RUNTIME, "image_max_wait", IMAGE_MAX_WAIT_SECONDS),
+            }
+            if isinstance(lease, MultiGpuLease):
+                hold_kwargs["gpus"] = target_gpus
             with TEXT_QUEUE.turn(0 if resident_pid is not None else length, route_timeout, caller) as waited, \
-                    lease.hold("text", request_id, timeout=max(.001, route_timeout - waited), reason=model_id,
-                               yield_to_image=None if holder else TEXT_YIELDS_TO_IMAGE_SECONDS, linger=grace,
-                               image_max_wait=None if holder else getattr(RUNTIME, "image_max_wait",
-                                                                          IMAGE_MAX_WAIT_SECONDS)):
+                    lease.hold("text", request_id, timeout=max(.001, route_timeout - waited), **hold_kwargs):
                 with RUNTIME.request_lock:
                     try:
                         if resident_pid is not None and (not lease.is_enabled
@@ -1211,14 +1290,16 @@ class Handler(BaseHTTPRequestHandler):
         except GpuBusy:
             LOG.info("GPU busy with an image job; text request for model=%s refused", requested)
             send_json(self, 503, *gpu_refusal(lease, "gpu_busy", "GPU busy with an image job; retry elsewhere or later",
-                                              requested))
+                                              requested, gpus=target_gpus))
         except TimeoutError as exc:
             LOG.warning("GPU lease timeout for model=%s: %s", requested, exc)
             send_json(self, 503, *gpu_refusal(lease, "gpu_lease_timeout",
-                                              f"timed out waiting for GPU lease ({route_timeout:.0f}s)", requested))
+                                              f"timed out waiting for GPU lease ({route_timeout:.0f}s)", requested,
+                                              gpus=target_gpus))
         except InterruptedError as exc:
             LOG.warning("GPU lease cancelled for model=%s: %s", requested, exc)
-            send_json(self, 503, *gpu_refusal(lease, "gpu_lease_cancelled", "GPU lease acquisition cancelled", requested))
+            send_json(self, 503, *gpu_refusal(lease, "gpu_lease_cancelled", "GPU lease acquisition cancelled",
+                                              requested, gpus=target_gpus))
 
 
 def port_is_free(host: str, port: int) -> bool:
@@ -1263,6 +1344,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--load-timeout", type=float, default=600)
     parser.add_argument("--stop-timeout", type=float, default=90)
     parser.add_argument("--gpu-lock", default=None, help="path to cross-process shared GPU lock file")
+    parser.add_argument("--gpu-locks", default=None,
+                        help="multi-GPU lock map 'gpu0=/path/gpu-0.lock,gpu1=/path/gpu-1.lock'")
+    parser.add_argument("--default-gpu", default=None,
+                        help="default GPU id for text models without runtime.gpus (with --gpu-locks)")
+    parser.add_argument("--image-gpu", default=None,
+                        help="GPU id coordinating managed ComfyUI image jobs (with --gpu-locks)")
     parser.add_argument("--route-timeout", type=float, default=60.0, help="seconds to wait for GPU lease")
     parser.add_argument("--text-idle-grace", type=float, default=TEXT_IDLE_GRACE_SECONDS,
                         help="seconds text keeps the GPU after a request, so back-to-back calls are never split "
@@ -1291,6 +1378,7 @@ def main(argv: list[str] | None = None) -> int:
     if not port_is_free(args.backend_host, args.backend_port):
         raise SystemExit(f"backend port {args.backend_port} is already occupied")
 
+    gpu_locks_map = parse_gpu_locks(args.gpu_locks) if args.gpu_locks else None
     global RUNTIME
     RUNTIME = FleetRuntime(
         config,
@@ -1299,7 +1387,10 @@ def main(argv: list[str] | None = None) -> int:
         state_dir=Path(args.state_dir),
         load_timeout=args.load_timeout,
         stop_timeout=args.stop_timeout,
-        gpu_lock=args.gpu_lock,
+        gpu_lock=None if gpu_locks_map else args.gpu_lock,
+        gpu_locks=gpu_locks_map,
+        default_gpu=args.default_gpu,
+        image_gpu=args.image_gpu,
         route_timeout=args.route_timeout,
         comfy_url=args.comfy_url,
         image_routes_path=args.image_routes,
@@ -1311,7 +1402,11 @@ def main(argv: list[str] | None = None) -> int:
         preload = args.preload if args.preload in config["models"] or args.preload in config["aliases"] else None
         if preload is None:
             LOG.warning("--preload %s is not in the fleet; preloading the default", args.preload)
-        with RUNTIME.gpu_lease.hold("text", "preload", timeout=args.load_timeout):
+        preload_id, _ = resolve_model(config, preload)
+        preload_kwargs: dict[str, Any] = {"timeout": args.load_timeout}
+        if isinstance(RUNTIME.gpu_lease, MultiGpuLease):
+            preload_kwargs["gpus"] = RUNTIME.gpus_for_model(preload_id)
+        with RUNTIME.gpu_lease.hold("text", "preload", **preload_kwargs):
             with RUNTIME.request_lock:
                 RUNTIME.ensure_model(preload)
 
