@@ -322,3 +322,78 @@ def test_deriver_derives_and_adopts_read_only_investigation_skill(tmp_path: Path
     assert result['probe']['status'] == 'COMPATIBLE'
     loaded = proc.load_procedure_spec('readonly-inspector', 'inspector.query/v1', storage_root=storage)
     assert loaded['mode'] == 'read_only_investigation'
+
+
+def test_read_only_procedure_accepts_local_http_route_and_uses_generate_text(tmp_path: Path, monkeypatch) -> None:
+    ro_spec = proc.validate_procedure_spec(_make_readonly_spec())
+    assert proc.procedure_requires_multimodal(ro_spec) is False
+    assert proc.procedure_requires_multimodal({'mode': 'edit_target', 'steps': {}}) is True
+
+    # Validated read_only_investigation spec with observe.capture_artifact MUST still require multimodal CLI!
+    for cap_multimodal in (True, False):
+        ro_with_img = _make_readonly_spec()
+        ro_with_img['steps']['observe']['capture_artifact'] = {
+            'filename': 'baseline.png',
+            'argv': ['observe', '--target', '{target_file}', '--work', '{work_dir}', '--out', '{artifact_path}'],
+            'multimodal': cap_multimodal,
+        }
+        validated_img_spec = proc.validate_procedure_spec(ro_with_img)
+        assert proc.procedure_requires_multimodal(validated_img_spec) is True
+
+    local_dep = {
+        'id': 'fleet-swift27b',
+        'native_profile': {'endpoint': 'http://127.0.0.1:8080/v1', 'model': 'swift27b'},
+    }
+    monkeypatch.setattr('relay.turn_engine.available', lambda route: (local_dep, None) if route == 'swift27b' else (None, 'missing'))
+    monkeypatch.setattr('relay.execution_scope.admit', lambda dep, role: None)
+    monkeypatch.setattr('relay.challenger.local', lambda dep: dep.get('id') == 'fleet-swift27b')
+    monkeypatch.setattr('relay.model_signals.klass', lambda dep: None)
+
+    # Multimodal procedures still reject HTTP endpoints fail-closed.
+    with pytest.raises(ValueError, match='PROCEDURE_ROUTE_UNSUPPORTED_ENDPOINT'):
+        proc.resolve_procedure_deployment(route='swift27b', min_model_class='cheap', require_multimodal=True)
+
+    # Text-only read_only_investigation accepts unclassed local HTTP routes at the 'cheap' floor...
+    rname, dep = proc.resolve_procedure_deployment(route='swift27b', min_model_class='cheap', require_multimodal=False)
+    assert rname == 'swift27b' and dep is local_dep
+
+    # ...while still failing closed when a higher floor ('middling'/'frontier') is required.
+    with pytest.raises(ValueError, match='PROCEDURE_ROUTE_BELOW_MIN_MODEL_CLASS'):
+        proc.resolve_procedure_deployment(route='swift27b', min_model_class='middling', require_multimodal=False)
+
+    # make_model_hooks uses tool-free native_generation.generate_text for HTTP routes and refuses image artifacts.
+    calls = []
+
+    def fake_gen(d, model_id, prompt, timeout, **kw):
+        calls.append((d['id'], model_id, kw.get('system')))
+        return True, '{"action":"finish","summary":"grounded local http"}', {'status': 'ok'}
+
+    monkeypatch.setattr('relay.native_generation.generate_text', fake_gen)
+    plan_fn, review_fn = proc.make_model_hooks(local_dep, procedure_id='inspector.query/v1')
+    out = plan_fn({
+        'mode': 'read_only_investigation',
+        'procedure_id': 'inspector.query/v1',
+        'target_file': 'sample.bin',
+        'revision': 1,
+        'max_revisions': 2,
+        'prompt': 'inspect header',
+        'observe_output': '{}',
+        'plan_spec': ro_spec['steps']['plan'],
+    })
+    assert out == {'action': 'finish', 'summary': 'grounded local http'}
+    assert calls and calls[0][:2] == ('fleet-swift27b', 'swift27b')
+
+    img = tmp_path / 'shot.png'
+    img.write_bytes(b'\x89PNG\r\n\x1a\n')
+    with pytest.raises(ValueError, match='PROCEDURE_ROUTE_UNSUPPORTED_MULTIMODAL'):
+        review_fn({
+            'mode': 'edit_target',
+            'procedure_id': 'inspector.query/v1',
+            'target_file': 'sample.bin',
+            'revision': 1,
+            'max_revisions': 2,
+            'prompt': 'check image',
+            'multimodal': True,
+            'baseline_artifact': str(img),
+            'review_spec': ro_spec['steps']['review'],
+        })
