@@ -23,10 +23,43 @@ BACKEND_BINARIES = {"llama": "/llama-server", "ninfer": "/ninfer-serve", "strata
 GPU_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 # NInfer 0.6.1 rejects these inside chat_template_kwargs but reads them at top level.
 NINFER_TOP_LEVEL_TEMPLATE_KWARGS = ("enable_thinking", "reasoning_effort", "preserve_thinking")
+ALLOWED_DEFAULT_REQUEST_PARAMS = frozenset({
+    "temperature", "top_p", "top_k", "min_p", "presence_penalty",
+    "frequency_penalty", "repetition_penalty", "repeat_penalty",
+    "enable_thinking", "reasoning_effort", "preserve_thinking",
+    "chat_template_kwargs",
+})
 
 
 def backend_kind(card: dict[str, Any]) -> str:
     return card["runtime"].get("kind", "llama")
+
+
+def apply_default_request_params(card: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    """Merge card runtime.default_request_params into a request payload without overriding client-supplied keys."""
+    defaults = (card.get("runtime") or {}).get("default_request_params")
+    if not isinstance(defaults, dict) or not defaults:
+        return payload
+    result = dict(payload)
+    for key, value in defaults.items():
+        if key == "chat_template_kwargs" and isinstance(value, dict):
+            existing = result.get("chat_template_kwargs")
+            merged = dict(value)
+            if isinstance(existing, dict):
+                merged.update(existing)
+            # Do not re-inject a template thinking control the client already set at top level.
+            for top_key in NINFER_TOP_LEVEL_TEMPLATE_KWARGS:
+                if top_key in result and (not isinstance(existing, dict) or top_key not in existing):
+                    merged.pop(top_key, None)
+            if merged:
+                result["chat_template_kwargs"] = merged
+        elif key not in result:
+            # Also skip top-level thinking defaults when client set the same key under chat_template_kwargs.
+            existing_ctk = result.get("chat_template_kwargs")
+            if key in NINFER_TOP_LEVEL_TEMPLATE_KWARGS and isinstance(existing_ctk, dict) and key in existing_ctk:
+                continue
+            result[key] = value
+    return result
 
 
 def ninfer_chat_request(payload: dict[str, Any]) -> dict[str, Any]:
@@ -246,6 +279,18 @@ def validate_registry(data: dict[str, Any]) -> None:
                     or any(not isinstance(g, str) or not GPU_ID_RE.fullmatch(g) or g == "all" for g in gpus)
                     or len(set(gpus)) != len(gpus)):
                 raise FleetConfigError(f"{model_id}: runtime.gpus must be a non-empty list of unique GPU identifiers")
+        defaults = runtime.get("default_request_params")
+        if defaults is not None:
+            if not isinstance(defaults, dict):
+                raise FleetConfigError(f"{model_id}: runtime.default_request_params must be an object")
+            bad = sorted(k for k in defaults if k not in ALLOWED_DEFAULT_REQUEST_PARAMS)
+            if bad:
+                raise FleetConfigError(
+                    f"{model_id}: runtime.default_request_params contains disallowed key(s): {', '.join(bad)}"
+                )
+            ctk = defaults.get("chat_template_kwargs")
+            if ctk is not None and not isinstance(ctk, dict):
+                raise FleetConfigError(f"{model_id}: runtime.default_request_params.chat_template_kwargs must be an object")
 
 
 def resolve_model(data: dict[str, Any], requested: str | None) -> tuple[str, dict[str, Any]]:

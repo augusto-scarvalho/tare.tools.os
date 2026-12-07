@@ -38,6 +38,7 @@ from tare_node.qualified_fleet import (  # noqa: E402
     CATALOG,
     FLEET_FILE,
     FleetConfigError,
+    apply_default_request_params,
     arrived,
     compose,
     owner_fleet,
@@ -1670,6 +1671,8 @@ class Handler(BaseHTTPRequestHandler):
             if backend_kind(card) != 'llama' and (path in FLEET_POST or BINDING_FIELD in payload):
                 # Fleet counting/binding read llama.cpp /props, /apply-template and /tokenize.
                 raise ValueError(f'fleet_count_unavailable_for_{backend_kind(card)}_backend')
+            if path in {"/v1/chat/completions", "/v1/completions"}:
+                payload = apply_default_request_params(card, payload)
             if backend_kind(card) == 'ninfer' and path == '/v1/chat/completions':
                 payload = ninfer_chat_request(payload)
         except (ValueError, AttributeError) as exc:
@@ -1783,7 +1786,12 @@ class Handler(BaseHTTPRequestHandler):
                         if path == '/v1/fleet/count':
                             if set(payload) != {'model', 'request'} or binding is not None:
                                 raise ValueError('fleet_count_envelope_invalid')
-                            value = count_request(slot_runtime, requested, payload['request'], operations)
+                            counted_req = (
+                                apply_default_request_params(card, payload['request'])
+                                if isinstance(payload.get('request'), dict)
+                                else payload['request']
+                            )
+                            value = count_request(slot_runtime, requested, counted_req, operations)
                             send_json(self, 200, value)
                             return
                         if path == '/v1/fleet/profile':

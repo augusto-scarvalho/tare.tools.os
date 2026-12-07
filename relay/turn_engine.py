@@ -358,6 +358,8 @@ def local_gpu_busy(deployment):
     if lease.get('multi_gpu') is True and isinstance(lease.get('gpus'), dict):
         gpus_map = lease['gpus']
         model_gpus = status.get('model_gpus')
+        if model_gpus is not None and not isinstance(model_gpus, dict):
+            return Unavailable('local model gateway status invalid', 'RESOURCE_OBSERVATION_INVALID')
         if isinstance(model_gpus, dict):
             model_name = (deployment.get('native_profile') or {}).get('model')
             resolved = None
@@ -374,15 +376,19 @@ def local_gpu_busy(deployment):
                 target_gpus = resolved
             else:
                 target_gpus = sorted(gpus_map)  # fail-safe: check every GPU for unmapped models
-            if not target_gpus:
+        else:
+            # Rolling-upgrade multi-GPU gateway exposing `gpus` without `model_gpus`:
+            # fail safe by checking every GPU instead of only the default-GPU summary.
+            target_gpus = sorted(gpus_map)
+        if not target_gpus:
+            return Unavailable('local model gateway status invalid', 'RESOURCE_OBSERVATION_INVALID')
+        for gpu_id in target_gpus:
+            verdict = _gpu_state_busy(gpus_map.get(gpu_id))
+            if verdict == 'INVALID':
                 return Unavailable('local model gateway status invalid', 'RESOURCE_OBSERVATION_INVALID')
-            for gpu_id in target_gpus:
-                verdict = _gpu_state_busy(gpus_map.get(gpu_id))
-                if verdict == 'INVALID':
-                    return Unavailable('local model gateway status invalid', 'RESOURCE_OBSERVATION_INVALID')
-                if verdict == 'BUSY':
-                    return Unavailable(GPU_BUSY, 'GPU_BUSY')
-            return None
+            if verdict == 'BUSY':
+                return Unavailable(GPU_BUSY, 'GPU_BUSY')
+        return None
     verdict = _gpu_state_busy(lease)
     if verdict == 'INVALID':
         return Unavailable('local model gateway status invalid', 'RESOURCE_OBSERVATION_INVALID')
