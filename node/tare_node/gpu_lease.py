@@ -14,11 +14,12 @@ import logging
 import math
 import os
 from pathlib import Path
+import re
 import secrets
 import stat
 import threading
 import time
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Sequence
 
 LOG = logging.getLogger(__name__)
 # Supervised GPU jobs (`gpu run`, `gpu hold`) describe themselves here: active-<pid>.json, runs.jsonl.
@@ -389,6 +390,20 @@ class SharedGpuLease:
             self._reservation = None
             raise
 
+    def drop_linger(self, wait: float = 2.0) -> bool:
+        """Immediately release any lingering idle text flock held by this lease object."""
+        if self._thread_lock.acquire(timeout=wait):
+            try:
+                lingering = self._linger
+                if lingering is not None:
+                    self._linger = None
+                    with contextlib.suppress(Exception):
+                        self._close_held(_get_fcntl(), lingering["fd"])
+                    return True
+            finally:
+                self._thread_lock.release()
+        return False
+
     def end_reservation(self, reservation_id: str, wait: float = 2.0) -> bool:
         """End the reservation now: its idle grace releases the GPU at once, or, when a request is running on
         it, that request keeps only its own grace when it ends. False when it is not the current one."""
@@ -591,3 +606,262 @@ class SharedGpuLease:
         finally:
             if fd is not None:
                 os.close(fd)
+
+
+GPU_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+
+
+def parse_gpu_locks(spec: str) -> dict[str, Path]:
+    """Parse 'gpu0=/path/gpu-0.lock,gpu1=/path/gpu-1.lock' into an ordered GPU->Path mapping."""
+    if not isinstance(spec, str) or not spec.strip():
+        raise ValueError("gpu_locks spec must be a non-empty comma-separated gpu_id=path list")
+    parsed: dict[str, Path] = {}
+    seen_paths: set[Path] = set()
+    for raw_item in spec.split(","):
+        item = raw_item.strip()
+        if not item:
+            continue
+        if "=" not in item:
+            raise ValueError(f"Invalid gpu_locks entry {item!r} (expected gpu_id=/path/to/lock)")
+        gpu_id, raw_path = (part.strip() for part in item.split("=", 1))
+        if not GPU_ID_RE.fullmatch(gpu_id) or gpu_id == "all":
+            raise ValueError(f"Invalid GPU identifier: {gpu_id!r}")
+        if not raw_path:
+            raise ValueError(f"Empty lock path for GPU {gpu_id!r}")
+        if gpu_id in parsed:
+            raise ValueError(f"Duplicate GPU identifier in gpu_locks: {gpu_id!r}")
+        path = Path(raw_path).expanduser()
+        resolved = path.resolve(strict=False)
+        if resolved in seen_paths:
+            raise ValueError(f"Duplicate lock path in gpu_locks: {path}")
+        seen_paths.add(resolved)
+        parsed[gpu_id] = path
+    if not parsed:
+        raise ValueError("gpu_locks must name at least one GPU")
+    return dict(sorted(parsed.items()))
+
+
+class MultiGpuLease:
+    """Deadlock-free cross-process coordinator over multiple named GPUs.
+
+    Each GPU has its own independent SharedGpuLease flock file. Multi-GPU requests
+    always acquire locks in strict canonical GPU ID order (e.g. gpu0 -> gpu1) via
+    ExitStack, guaranteeing atomic unwind on timeout/GpuBusy/cancel and zero deadlocks.
+    """
+
+    def __init__(
+        self,
+        locks: dict[str, Path | str],
+        *,
+        default_gpu: str | None = None,
+        image_gpu: str | None = None,
+        timeout: float = 60.0,
+    ) -> None:
+        if not isinstance(locks, dict) or not locks:
+            raise ValueError("MultiGpuLease requires a non-empty mapping of gpu_id -> lock_path")
+        self.timeout: float = float(timeout)
+        if not math.isfinite(self.timeout) or self.timeout <= 0:
+            raise ValueError("GPU wait timeout must be finite and positive")
+        ordered: dict[str, SharedGpuLease] = {}
+        seen_paths: set[Path] = set()
+        for gpu_id in sorted(locks):
+            if not isinstance(gpu_id, str) or not GPU_ID_RE.fullmatch(gpu_id) or gpu_id == "all":
+                raise ValueError(f"Invalid GPU identifier: {gpu_id!r}")
+            lock_path = Path(locks[gpu_id])
+            resolved = lock_path.resolve(strict=False)
+            if resolved in seen_paths:
+                raise ValueError(f"Duplicate lock path for GPU {gpu_id!r}: {lock_path}")
+            seen_paths.add(resolved)
+            ordered[gpu_id] = SharedGpuLease(lock_path, timeout=self.timeout)
+        self.leases: dict[str, SharedGpuLease] = ordered
+        self.gpu_ids: tuple[str, ...] = tuple(ordered)
+        self.default_gpu: str = default_gpu if default_gpu is not None else self.gpu_ids[0]
+        if self.default_gpu not in self.leases:
+            raise ValueError(f"default_gpu {self.default_gpu!r} is not in {list(self.leases)}")
+        self.image_gpu: str = image_gpu if image_gpu is not None else self.gpu_ids[0]
+        if self.image_gpu not in self.leases:
+            raise ValueError(f"image_gpu {self.image_gpu!r} is not in {list(self.leases)}")
+
+    @property
+    def is_enabled(self) -> bool:
+        return bool(self.leases)
+
+    @property
+    def path(self) -> Path:
+        p = self.leases[self.default_gpu].path
+        assert p is not None
+        return p
+
+    def lease_for(self, gpu_id: str) -> SharedGpuLease:
+        if gpu_id not in self.leases:
+            raise ValueError(f"Unknown GPU identifier {gpu_id!r}; configured: {list(self.leases)}")
+        return self.leases[gpu_id]
+
+    def image_lease(self) -> SharedGpuLease:
+        return self.leases[self.image_gpu]
+
+    def resolve_gpus(self, gpus: Sequence[str] | str | None = None) -> list[str]:
+        if gpus is None:
+            return [self.default_gpu]
+        if isinstance(gpus, str):
+            raw = [gpus]
+        else:
+            raw = list(gpus)
+        if not raw:
+            raise ValueError("gpus must not be empty")
+        if raw == ["all"] or "all" in raw:
+            if len(raw) != 1:
+                raise ValueError("cannot combine 'all' with explicit GPU ids")
+            return list(self.gpu_ids)
+        wanted: set[str] = set()
+        for gid in raw:
+            if not isinstance(gid, str) or gid not in self.leases:
+                raise ValueError(f"Unknown GPU identifier {gid!r}; configured: {list(self.leases)}")
+            wanted.add(gid)
+        # Strict canonical order prevents AB/BA deadlocks across concurrent multi-GPU callers.
+        return [gid for gid in self.gpu_ids if gid in wanted]
+
+    @contextlib.contextmanager
+    def hold(
+        self,
+        kind: str,
+        request_id: str,
+        *,
+        gpus: Sequence[str] | str | None = None,
+        timeout: float | None = None,
+        cancelled: Callable[[], bool] | None = None,
+        reason: str = "",
+        yield_to_image: float | None = None,
+        linger: float = 0.0,
+        image_max_wait: float | None = None,
+        expected_seconds: float | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        target = self.resolve_gpus(gpus)
+        effective_timeout = self.timeout if timeout is None else float(timeout)
+        if not math.isfinite(effective_timeout) or effective_timeout <= 0:
+            raise ValueError("GPU wait timeout must be finite and positive")
+        deadline = time.monotonic() + effective_timeout
+        with contextlib.ExitStack() as stack:
+            receipts: dict[str, dict[str, Any]] = {}
+            acquired_order: list[str] = []
+            try:
+                for gid in target:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError(f"Timed out waiting for GPU lease ({effective_timeout}s)")
+                    rec = stack.enter_context(
+                        self.leases[gid].hold(
+                            kind,
+                            request_id,
+                            timeout=remaining,
+                            cancelled=cancelled,
+                            reason=reason,
+                            yield_to_image=yield_to_image,
+                            linger=linger,
+                            image_max_wait=image_max_wait,
+                            expected_seconds=expected_seconds,
+                        )
+                    )
+                    assert rec is not None
+                    receipts[gid] = rec
+                    acquired_order.append(gid)
+            except BaseException:
+                # Unwind any acquired component locks and drop any idle linger they started so a
+                # failed multi-GPU acquisition never leaves a partial lock held.
+                stack.close()
+                for gid in reversed(acquired_order):
+                    with contextlib.suppress(Exception):
+                        self.leases[gid].drop_linger()
+                raise
+            first = receipts[target[0]]
+            yield {
+                "kind": kind,
+                "request_id": request_id,
+                "reason": reason,
+                "pid": first["pid"],
+                "acquired_at": first["acquired_at"],
+                "nonce": first["nonce"],
+                "path": first["path"],
+                "gpus": target,
+                "nonces": {gid: r["nonce"] for gid, r in receipts.items()},
+                "paths": {gid: r["path"] for gid, r in receipts.items()},
+            }
+
+    def find_image_lease_gpu(self, nonce: str, *, gpu_id: str | None = None) -> str | None:
+        if gpu_id is not None:
+            if gpu_id not in self.leases:
+                return None
+            return gpu_id if self.leases[gpu_id].validate_image_lease(nonce) else None
+        for gid, lease in self.leases.items():
+            if lease.validate_image_lease(nonce):
+                return gid
+        return None
+
+    def validate_image_lease(self, nonce: str, *, gpu_id: str | None = None) -> bool:
+        return self.find_image_lease_gpu(nonce, gpu_id=gpu_id) is not None
+
+    def reserve(
+        self,
+        reservation_id: str,
+        seconds: float,
+        *,
+        wait: float,
+        reason: str = "",
+        gpus: Sequence[str] | str | None = None,
+    ) -> None:
+        target = self.resolve_gpus("all" if gpus is None else gpus)
+        for gid in target:
+            self.leases[gid]._reservation = reservation_id
+        try:
+            # Acquire every GPU simultaneously before releasing into linger so every component
+            # starts its `seconds` reservation lifetime together once all GPUs are held.
+            with self.hold("text", reservation_id, gpus=target, timeout=max(0.001, float(wait)),
+                           reason=reason, linger=seconds):
+                pass
+        except BaseException:
+            for gid in reversed(target):
+                with contextlib.suppress(Exception):
+                    self.leases[gid].end_reservation(reservation_id)
+                with contextlib.suppress(Exception):
+                    self.leases[gid].drop_linger()
+            raise
+
+    def end_reservation(self, reservation_id: str, wait: float = 2.0) -> bool:
+        ended = False
+        for gid in reversed(self.gpu_ids):
+            if self.leases[gid].end_reservation(reservation_id, wait=wait):
+                ended = True
+        return ended
+
+    def status_for(self, gpus: Sequence[str] | str | None = None) -> dict[str, Any]:
+        target = self.resolve_gpus(gpus)
+        if len(target) == 1:
+            return self.leases[target[0]].status()
+        per_gpu = {gid: self.leases[gid].status() for gid in target}
+        image_blockers = [
+            st for st in per_gpu.values()
+            if (st.get("owner") or {}).get("kind") == "image"
+            or any(t.get("kind") == "image" for t in (st.get("queue") or []))
+        ]
+        if image_blockers:
+            blocking = max(
+                image_blockers,
+                key=lambda st: (eta_seconds(st) is not None, eta_seconds(st) or 0),
+            )
+        else:
+            blocking = next(
+                (st for st in per_gpu.values() if st.get("held") or st.get("queue")),
+                per_gpu[target[0]],
+            )
+        return {**blocking, "multi_gpu": True, "gpus": per_gpu}
+
+    def status(self) -> dict[str, Any]:
+        per_gpu = {gid: lease.status() for gid, lease in self.leases.items()}
+        primary = per_gpu[self.default_gpu]
+        return {
+            **primary,
+            "multi_gpu": True,
+            "default_gpu": self.default_gpu,
+            "image_gpu": self.image_gpu,
+            "gpus": per_gpu,
+        }
