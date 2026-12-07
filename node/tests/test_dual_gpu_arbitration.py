@@ -158,6 +158,123 @@ def test_ensure_model_injects_pci_bus_id_when_cuda_visible_devices_set(tmp_path:
     assert captured["env"]["CUDA_DEVICE_ORDER"] == "PCI_BUS_ID"
 
 
+def test_ensure_model_masks_unmasked_card_and_overrides_service_cuda_env(tmp_path: Path, monkeypatch) -> None:
+    cat = _sample_dual_catalog(tmp_path)
+    cat["models"]["model-unmasked-gpu1"] = {
+        "artifact": {"path": cat["models"]["model-3090"]["artifact"]["path"]},
+        "runtime": {"kind": "llama", "binary": "/usr/bin/llama-server", "environment": {}, "args": [], "gpus": ["gpu1"]},
+    }
+    cat["models"]["model-default-no-env"] = {
+        "artifact": {"path": cat["models"]["model-3090"]["artifact"]["path"]},
+        "runtime": {"kind": "llama", "binary": "/usr/bin/llama-server", "args": []},
+    }
+    cat["models"]["model-unmasked-dual"] = {
+        "artifact": {"path": cat["models"]["model-dual"]["artifact"]["path"]},
+        "runtime": {
+            "kind": "llama", "binary": "/usr/bin/llama-server", "environment": {}, "args": [], "gpus": ["gpu1", "gpu0"],
+        },
+    }
+    multi = MultiGpuLease(
+        {"gpu0": tmp_path / "gpu-0.lock", "gpu1": tmp_path / "gpu-1.lock"},
+        default_gpu="gpu1",
+        image_gpu="gpu0",
+    )
+    rt = gw.FleetRuntime(
+        cat,
+        backend_host="127.0.0.1",
+        backend_port=18992,
+        state_dir=tmp_path / "state",
+        load_timeout=5.0,
+        stop_timeout=2.0,
+        gpu_lease=multi,
+    )
+    captured: list[dict[str, str]] = []
+
+    class FakeProc:
+        pid = 42425
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            pass
+
+    monkeypatch.setattr(gw, "wait_until_bindable", lambda *a, **k: None)
+    monkeypatch.setattr(gw.subprocess, "Popen", lambda cmd, **kw: (captured.append(kw["env"]), FakeProc())[1])
+    monkeypatch.setattr(rt, "backend_health", lambda timeout=2.0: True)
+    monkeypatch.setattr(rt, "_verify_identity", lambda mid, card: True)
+    monkeypatch.setattr(rt, "stop_backend", lambda: None)
+    # Service process itself has CUDA_VISIBLE_DEVICES=0 and FASTEST_FIRST: backend MUST NOT inherit them.
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "FASTEST_FIRST")
+
+    rt.ensure_model("model-unmasked-gpu1")
+    assert captured[-1]["CUDA_VISIBLE_DEVICES"] == "1"
+    assert captured[-1]["CUDA_DEVICE_ORDER"] == "PCI_BUS_ID"
+
+    rt.ensure_model("model-default-no-env")
+    assert captured[-1]["CUDA_VISIBLE_DEVICES"] == "1"
+    assert captured[-1]["CUDA_DEVICE_ORDER"] == "PCI_BUS_ID"
+
+    rt.ensure_model("model-unmasked-dual")
+    assert captured[-1]["CUDA_VISIBLE_DEVICES"] == "0,1"
+    assert captured[-1]["CUDA_DEVICE_ORDER"] == "PCI_BUS_ID"
+
+
+def test_ensure_model_refuses_non_numeric_multi_gpu_without_cuda_mask(tmp_path: Path, monkeypatch) -> None:
+    cat = _sample_dual_catalog(tmp_path)
+    cat["models"]["model-opaque"] = {
+        "artifact": {"path": cat["models"]["model-3090"]["artifact"]["path"]},
+        "runtime": {"kind": "llama", "binary": "/usr/bin/llama-server", "environment": {}, "args": [], "gpus": ["ampere"]},
+    }
+    multi = MultiGpuLease(
+        {"blackwell": tmp_path / "b.lock", "ampere": tmp_path / "a.lock"},
+        default_gpu="ampere",
+        image_gpu="blackwell",
+    )
+    rt = gw.FleetRuntime(
+        cat,
+        backend_host="127.0.0.1",
+        backend_port=18993,
+        state_dir=tmp_path / "state",
+        load_timeout=5.0,
+        stop_timeout=2.0,
+        gpu_lease=multi,
+    )
+    called = {"popen": False, "stopped": False}
+    monkeypatch.setattr(gw.subprocess, "Popen", lambda *a, **k: called.__setitem__("popen", True))
+    monkeypatch.setattr(rt, "stop_backend", lambda: called.__setitem__("stopped", True))
+
+    with pytest.raises(qualified_fleet.FleetConfigError, match="CUDA_VISIBLE_DEVICES"):
+        rt.ensure_model("model-opaque")
+    assert called == {"popen": False, "stopped": False}
+
+    # Conflicting card CUDA_DEVICE_ORDER=FASTEST_FIRST with a derived numeric mask must fail closed too.
+    cat["models"]["model-fastest"] = {
+        "artifact": {"path": cat["models"]["model-3090"]["artifact"]["path"]},
+        "runtime": {
+            "kind": "llama", "binary": "/usr/bin/llama-server",
+            "environment": {"CUDA_DEVICE_ORDER": "FASTEST_FIRST"}, "args": [], "gpus": ["gpu1"],
+        },
+    }
+    rt_num = gw.FleetRuntime(
+        cat,
+        backend_host="127.0.0.1",
+        backend_port=18994,
+        state_dir=tmp_path / "state2",
+        load_timeout=5.0,
+        stop_timeout=2.0,
+        gpu_lease=MultiGpuLease(
+            {"gpu0": tmp_path / "g0.lock", "gpu1": tmp_path / "g1.lock"},
+            default_gpu="gpu1",
+            image_gpu="gpu0",
+        ),
+    )
+    with pytest.raises(qualified_fleet.FleetConfigError, match="PCI_BUS_ID"):
+        rt_num.ensure_model("model-fastest")
+    assert called == {"popen": False, "stopped": False}
+
+
 def test_gpu_cli_multi_gpu_status_rendering(tmp_path: Path, capsys) -> None:
     locks = {"gpu0": tmp_path / "gpu-0.lock", "gpu1": tmp_path / "gpu-1.lock"}
     st = gpu_cli.status(gpu_locks=locks)
