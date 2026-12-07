@@ -7,15 +7,51 @@ import hashlib
 import importlib.abc
 import importlib.machinery
 import json
+import os
 from pathlib import Path
+import re
 import runpy
 import sys
 from uuid import uuid4
 
 from tare_node.comfy_gpu import ComfyCoordinator, release_models, yield_text_backend
-from tare_node.gpu_lease import SharedGpuLease
+from tare_node.gpu_lease import MultiGpuLease, SharedGpuLease, parse_gpu_locks
 
+_NUMERIC_GPU_RE = re.compile(r'^(?:gpu)?([0-9]+)$')
 _STARTUP_QUARANTINE = []
+
+
+def configure_multi_gpu_cuda_env(gpu_ids, primary_gpu, env=None):
+    """Ensure ComfyUI's cuda:0 maps to `primary_gpu` under PCI_BUS_ID before torch/ComfyUI import."""
+    target = os.environ if env is None else env
+    ordered = [primary_gpu, *[g for g in gpu_ids if g != primary_gpu]]
+    parsed = []
+    for gpu_id in ordered:
+        match = _NUMERIC_GPU_RE.fullmatch(gpu_id)
+        parsed.append(match.group(1) if match is not None else None)
+    explicit = target.get('CUDA_VISIBLE_DEVICES')
+    if explicit is None:
+        if any(idx is None for idx in parsed):
+            raise ValueError(
+                f'multi-GPU ComfyUI locks {list(gpu_ids)} require CUDA_VISIBLE_DEVICES or numeric gpuN ids'
+            )
+        if target.get('CUDA_DEVICE_ORDER') not in (None, 'PCI_BUS_ID'):
+            raise ValueError('derived multi-GPU CUDA_VISIBLE_DEVICES requires CUDA_DEVICE_ORDER=PCI_BUS_ID')
+        target['CUDA_VISIBLE_DEVICES'] = ','.join(parsed)
+        target['CUDA_DEVICE_ORDER'] = 'PCI_BUS_ID'
+        return
+    tokens = [item.strip() for item in explicit.split(',') if item.strip()]
+    if not tokens:
+        raise ValueError('CUDA_VISIBLE_DEVICES must not be empty in multi-GPU ComfyUI mode')
+    if parsed[0] is not None and tokens[0].isdigit():
+        if target.get('CUDA_DEVICE_ORDER') not in (None, 'PCI_BUS_ID'):
+            raise ValueError('numeric CUDA_VISIBLE_DEVICES in multi-GPU ComfyUI requires CUDA_DEVICE_ORDER=PCI_BUS_ID')
+        if tokens[0] != parsed[0]:
+            raise ValueError(
+                f'CUDA_VISIBLE_DEVICES={explicit!r} maps cuda:0 to GPU {tokens[0]}, '
+                f'not primary GPU {primary_gpu!r} (index {parsed[0]})'
+            )
+    target.setdefault('CUDA_DEVICE_ORDER', 'PCI_BUS_ID')
 
 class AfterImport(importlib.abc.MetaPathFinder):
     def __init__(self, root, callbacks):
@@ -58,12 +94,19 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--comfy-root', type=Path, required=True)
     parser.add_argument('--gateway', default='http://127.0.0.1:8080')
-    parser.add_argument('--gpu-lock', required=True)
+    lock_group = parser.add_mutually_exclusive_group(required=True)
+    lock_group.add_argument('--gpu-lock')
+    lock_group.add_argument('--gpu-locks',
+                            help="multi-GPU lock map 'gpu0=/path/gpu-0.lock,gpu1=/path/gpu-1.lock'")
+    parser.add_argument('--primary-gpu', default=None,
+                        help='primary GPU id for single-GPU ComfyUI jobs (with --gpu-locks)')
     parser.add_argument('--gpu-wait', type=float, default=600)
     parser.add_argument('--source-manifest', type=Path, required=True)
     parser.add_argument('--history-snapshot', type=Path)
     parser.add_argument('comfy_args', nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
+    if args.primary_gpu and not args.gpu_locks:
+        parser.error('--primary-gpu requires --gpu-locks')
     root = args.comfy_root.resolve(strict=True)
     verify_sources(root, args.source_manifest)
     history = None
@@ -74,13 +117,25 @@ def main(argv=None):
         history = json.loads(raw)
         if not isinstance(history, dict):
             raise ValueError('ComfyUI history snapshot must be an object.')
-    coordinator = ComfyCoordinator(SharedGpuLease(args.gpu_lock, timeout=args.gpu_wait), args.gateway)
-    startup = coordinator.lease.hold('image', 'comfy-startup-' + uuid4().hex)
+    if args.gpu_locks:
+        locks_map = parse_gpu_locks(args.gpu_locks)
+        lease = MultiGpuLease(locks_map, default_gpu=args.primary_gpu, image_gpu=args.primary_gpu,
+                              timeout=args.gpu_wait)
+        coordinator = ComfyCoordinator(lease, args.gateway, primary_gpu=args.primary_gpu)
+        configure_multi_gpu_cuda_env(list(lease.leases), coordinator.primary_gpu or lease.image_gpu)
+        startup = coordinator.lease.hold('image', 'comfy-startup-' + uuid4().hex, gpus='all')
+    else:
+        coordinator = ComfyCoordinator(SharedGpuLease(args.gpu_lock, timeout=args.gpu_wait), args.gateway)
+        startup = coordinator.lease.hold('image', 'comfy-startup-' + uuid4().hex)
     receipt = startup.__enter__()
     released = False
     hook = None
     try:
-        yield_text_backend(args.gateway, receipt['nonce'])
+        if isinstance(receipt, dict) and 'nonces' in receipt and 'gpus' in receipt:
+            for gpu_id in receipt['gpus']:
+                yield_text_backend(args.gateway, receipt['nonces'][gpu_id], gpu_id=gpu_id)
+        else:
+            yield_text_backend(args.gateway, receipt['nonce'])
 
         def install_execution(module):
             coordinator.install_executor(module, sys.modules['comfy.model_management'])
