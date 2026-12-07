@@ -1,9 +1,10 @@
 # The shared local GPU
 
-One GPU on the GPU node (`<gpu-node>`, reached over Tailscale) serves three kinds of work: the local text models,
-through the node's model gateway; image jobs (ComfyUI); and heavy jobs such as training, image batches and
-benchmarks. They take turns. The node keeps the lock and its queue; tare reads it, decides whether to wait or to go
-to another model, and records what happened.
+One or more GPUs on the GPU node (`<gpu-node>`, reached over Tailscale) serve three kinds of work: the local text
+models, through the node's model gateway; image jobs (ComfyUI); and heavy jobs such as training, image batches and
+benchmarks. On a single-GPU node they take turns; on a multi-GPU node each GPU has its own lock so disjoint workloads
+can run in parallel. The node keeps the lock(s) and queues; tare reads them, decides whether to wait or to go to
+another model, and records what happened.
 
 ## Who goes first
 
@@ -24,6 +25,24 @@ On the node (from another machine prefix `ssh <gpu-node> "wsl -e bash -lc '...'"
   `--kill-after 2h`.
 - `gpu hold --reason "<why>" 30m`: an interactive shell holding the GPU, the time is mandatory; leaving the shell
   returns it.
+
+## Multiple local GPUs
+
+When a node has two or more GPUs (identical or mixed-capacity), each GPU gets its own lock file (`--gpu-locks`):
+
+- **Concurrent text models:** The gateway keeps one resident backend slot per disjoint GPU set, so models assigned to
+  different GPUs serve requests simultaneously without evicting one another. A multi-GPU model spans its declared GPUs
+  and acquires their locks in canonical order.
+- **Scoped yields:** A `gpu run --gpu <id>` job or a standard single-GPU ComfyUI workflow locks and yields only its
+  target GPU, leaving local text models on every other GPU online.
+- **Automatic multi-GPU ComfyUI offload:** Managed ComfyUI assigns one chosen GPU as its primary device (`cuda:0`) and
+  can expose secondary GPU(s) (`cuda:1+`) for oversized diffusion or video workflows (for example via `ComfyUI-MultiGPU`
+  / `DisTorch2`). Ordinary workflows lock only the primary GPU; workflows referencing multi-GPU/offload nodes or
+  `cuda:1+` automatically lock and yield all configured GPUs atomically, then flush active CUDA caches and release
+  every lock on completion.
+
+See [`node/docs/SHARED_GPU.md#multi-gpu-nodes`](../../node/docs/SHARED_GPU.md#multi-gpu-nodes) for `--gpu-locks`,
+`CUDA_VISIBLE_DEVICES` rules, `gpu --gpu` usage, ComfyUI offload setup, and generic systemd drop-in templates.
 
 ## What tare does when the GPU is taken
 

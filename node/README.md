@@ -2,14 +2,15 @@
 
 The service that runs on a GPU node of tare.tools: the model gateway (`/v1/chat/completions`, `/v1/fleet/status`,
 image jobs), the shared GPU lease with its `gpu` command, and the ComfyUI hook that takes the same lease. Text models,
-image jobs and training take turns on one GPU; tare reads the node's status and refusals (contract `gpu-lease`,
-tare.tools.kernel `docs/GPU_LEASE_CONTRACT.md`) and decides where a request goes
-([`docs/guides/SHARED_GPU.md`](../docs/guides/SHARED_GPU.md)).
+image jobs and training take turns on a single-GPU node or coordinate per-GPU locks concurrently across two or more
+GPUs (including primary-plus-secondary ComfyUI offload); tare reads the node's status and refusals (contract
+`gpu-lease`, tare.tools.kernel `docs/GPU_LEASE_CONTRACT.md`) and decides where a request goes
+([`docs/guides/SHARED_GPU.md`](../docs/guides/SHARED_GPU.md), [`docs/SHARED_GPU.md`](docs/SHARED_GPU.md)).
 
 This folder is a Python package of its own (`tare-tools-node`, standard library only) inside tare.tools.os. `relay/`
 talks to a running node over HTTP and never imports it, and nothing here imports `relay/` or a satellite. A node is a
-Linux machine (or WSL2 on a Windows workstation) with systemd, an NVIDIA GPU, the inference servers named in the
-catalog and, optionally, ComfyUI. The service came from tare.tools.local-labs, which keeps the experiments and the
+Linux machine (or WSL2 on a Windows workstation) with systemd, one or more NVIDIA GPUs, the inference servers named in
+the catalog and, optionally, ComfyUI. The service came from tare.tools.local-labs, which keeps the experiments and the
 qualification evidence the catalog cites.
 
 ## Layout
