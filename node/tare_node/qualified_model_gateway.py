@@ -96,6 +96,43 @@ IMAGE_MAX_WAIT_SECONDS = 300.0
 NUMERIC_GPU_RE = re.compile(r"^(?:gpu)?([0-9]+)$")
 
 
+class BackendSlot:
+    """One resident backend child owning a disjoint subset of GPUs on a dedicated loopback port."""
+
+    def __init__(
+        self,
+        *,
+        gpus: tuple[str, ...],
+        port: int,
+        model_id: str,
+        requested_name: str,
+        process: subprocess.Popen[bytes],
+    ) -> None:
+        self.gpus = gpus
+        self.port = port
+        self.model_id = model_id
+        self.requested_name = requested_name
+        self.process = process
+        self.last_used = time.monotonic()
+        self.last_switch_seconds: float | None = None
+
+
+class _SlotRuntimeView:
+    """Per-request view of FleetRuntime bound to one slot's backend port (used by fleet_count)."""
+
+    def __init__(self, runtime: FleetRuntime, port: int) -> None:
+        self._runtime = runtime
+        self.config = runtime.config
+        self.backend_host = runtime.backend_host
+        self.backend_port = port
+
+    def backend_url(self, path: str) -> str:
+        return f"http://{self.backend_host}:{self.backend_port}{path}"
+
+    def ensure_model(self, requested: str | None) -> tuple[str, float]:
+        return self._runtime.ensure_model(requested)
+
+
 class FleetRuntime:
     def __init__(
         self,
@@ -141,6 +178,20 @@ class FleetRuntime:
         else:
             self.gpu_lease = SharedGpuLease(None, timeout=route_timeout)
         self.request_lock = threading.RLock()
+        self._state_lock = threading.Lock()
+        self._gpu_slots: dict[str, BackendSlot] = {}
+        if isinstance(self.gpu_lease, MultiGpuLease):
+            self._gpu_ids: tuple[str, ...] = tuple(self.gpu_lease.leases.keys())
+            self._gpu_ports: dict[str, int] = {
+                gpu_id: backend_port + idx for idx, gpu_id in enumerate(self._gpu_ids)
+            }
+            self._gpu_locks: dict[str, threading.RLock] = {
+                gpu_id: threading.RLock() for gpu_id in self._gpu_ids
+            }
+        else:
+            self._gpu_ids = ()
+            self._gpu_ports = {}
+            self._gpu_locks = {}
         self.process: subprocess.Popen[bytes] | None = None
         self.model_id: str | None = None
         self.requested_name: str | None = None
@@ -156,6 +207,10 @@ class FleetRuntime:
             self.comfy_url = None
             self.image_routes = None
 
+    @property
+    def is_multi_gpu(self) -> bool:
+        return isinstance(getattr(self, "gpu_lease", None), MultiGpuLease)
+
     def gpus_for_model(self, model_id: str | None) -> list[str] | None:
         if not isinstance(self.gpu_lease, MultiGpuLease):
             return None
@@ -163,30 +218,191 @@ class FleetRuntime:
         declared = (card.get("runtime") or {}).get("gpus") if isinstance(card, dict) else None
         return self.gpu_lease.resolve_gpus(declared)
 
+    def port_for_gpus(self, gpus: list[str] | tuple[str, ...] | None) -> int:
+        if not self.is_multi_gpu or not gpus:
+            return self.backend_port
+        canonical = self.gpu_lease.resolve_gpus(list(gpus))  # type: ignore[union-attr]
+        return self._gpu_ports[canonical[0]]
+
+    def view_for_gpus(self, gpus: list[str] | tuple[str, ...] | None) -> Any:
+        if not self.is_multi_gpu:
+            return self
+        return _SlotRuntimeView(self, self.port_for_gpus(gpus))
+
+    def slot_for_gpus(self, gpus: list[str] | tuple[str, ...] | None) -> BackendSlot | None:
+        if not self.is_multi_gpu or not gpus:
+            return None
+        target = tuple(self.gpu_lease.resolve_gpus(list(gpus)))  # type: ignore[union-attr]
+        with self._state_lock:
+            slot = self._gpu_slots.get(target[0])
+            if slot is not None and slot.gpus == target:
+                return slot
+            return None
+
+    def _primary_slot_locked(self) -> BackendSlot | None:
+        if not self._gpu_slots:
+            return None
+        if isinstance(self.gpu_lease, MultiGpuLease):
+            preferred = self._gpu_slots.get(self.gpu_lease.default_gpu)
+            if preferred is not None and preferred.process.poll() is None:
+                return preferred
+        live = [s for s in dict.fromkeys(self._gpu_slots.values()) if s.process.poll() is None]
+        if not live:
+            return None
+        return max(live, key=lambda s: s.last_used)
+
+    def _sync_primary_fields_locked(self) -> None:
+        primary = self._primary_slot_locked()
+        if primary is None:
+            self.process = None
+            self.model_id = None
+            self.requested_name = None
+            self.resident_gpus = ()
+            return
+        self.process = primary.process
+        self.model_id = primary.model_id
+        self.requested_name = primary.requested_name
+        self.last_used = primary.last_used
+        self.resident_gpus = tuple(
+            g for g in self._gpu_ids if g in self._gpu_slots and self._gpu_slots[g].process.poll() is None
+        )
+
+    def touch_gpus(self, gpus: list[str] | tuple[str, ...] | None) -> None:
+        now = time.monotonic()
+        with self._state_lock:
+            self.last_used = now
+            if self.is_multi_gpu and gpus:
+                slot = self._gpu_slots.get(gpus[0])
+                if slot is not None:
+                    slot.last_used = now
+
+    @contextlib.contextmanager
+    def hold_gpu_locks(
+        self,
+        gpus: list[str] | tuple[str, ...] | None = None,
+        *,
+        timeout: float | None = None,
+    ):
+        """Acquire per-GPU locks in canonical order covering `gpus` and any overlapping resident slot."""
+        if not self.is_multi_gpu:
+            if timeout is None:
+                self.request_lock.acquire()
+            elif not self.request_lock.acquire(timeout=timeout):
+                raise TimeoutError("timed out acquiring runtime request lock")
+            try:
+                yield
+            finally:
+                self.request_lock.release()
+            return
+
+        requested = (
+            self._gpu_ids
+            if gpus is None
+            else tuple(self.gpu_lease.resolve_gpus(list(gpus)))  # type: ignore[union-attr]
+        )
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            with self._state_lock:
+                needed = set(requested)
+                for g in list(needed):
+                    slot = self._gpu_slots.get(g)
+                    if slot is not None:
+                        needed.update(slot.gpus)
+            ordered = tuple(g for g in self._gpu_ids if g in needed)
+            acquired: list[threading.RLock] = []
+            try:
+                for g in ordered:
+                    lock = self._gpu_locks[g]
+                    if deadline is None:
+                        lock.acquire()
+                    else:
+                        rem = deadline - time.monotonic()
+                        if rem <= 0 or not lock.acquire(timeout=rem):
+                            raise TimeoutError("timed out acquiring GPU slot locks")
+                    acquired.append(lock)
+                with self._state_lock:
+                    extra: set[str] = set()
+                    for g in requested:
+                        slot = self._gpu_slots.get(g)
+                        if slot is not None:
+                            extra.update(slot.gpus)
+                if extra.issubset(needed):
+                    break
+            except BaseException:
+                for lock in reversed(acquired):
+                    lock.release()
+                raise
+            for lock in reversed(acquired):
+                lock.release()
+        try:
+            yield
+        finally:
+            for lock in reversed(acquired):
+                lock.release()
+
     def image_gpu_lease(self) -> SharedGpuLease:
         if isinstance(self.gpu_lease, MultiGpuLease):
             return self.gpu_lease.image_lease()
         return self.gpu_lease
 
-    def backend_url(self, path: str) -> str:
-        return f"http://{self.backend_host}:{self.backend_port}{path}"
+    def backend_url(self, path: str, *, port: int | None = None) -> str:
+        if port is None:
+            if self.is_multi_gpu:
+                with self._state_lock:
+                    primary = self._primary_slot_locked()
+                port = primary.port if primary is not None else self.backend_port
+            else:
+                port = self.backend_port
+        return f"http://{self.backend_host}:{port}{path}"
 
-    def backend_health(self, timeout: float = 2.0) -> bool:
-        process = self.process
+    def _probe_health(self, process: subprocess.Popen[bytes] | None, port: int, timeout: float = 2.0) -> bool:
         if process is None or process.poll() is not None:
             return False
         try:
-            with urllib_request.urlopen(self.backend_url("/health"), timeout=timeout) as response:
+            with urllib_request.urlopen(self.backend_url("/health", port=port), timeout=timeout) as response:
                 body = json.load(response)
             return response.status == 200 and body.get("status") == "ok"
         except Exception:
             return False
+
+    def slot_health(self, slot: BackendSlot, timeout: float = 2.0) -> bool:
+        if slot.process is None or slot.process.poll() is not None:
+            return False
+        if "backend_health" in self.__dict__:
+            return bool(self.backend_health(timeout=timeout))
+        return self._probe_health(slot.process, slot.port, timeout=timeout)
+
+    def backend_health(self, timeout: float = 2.0) -> bool:
+        if self.is_multi_gpu:
+            with self._state_lock:
+                primary = self._primary_slot_locked()
+            if primary is not None:
+                return self._probe_health(primary.process, primary.port, timeout=timeout)
+        return self._probe_health(self.process, self.backend_port, timeout=timeout)
+
+    def _probe_load(
+        self, model_id: str | None, process: subprocess.Popen[bytes] | None, port: int, timeout: float = 1.0
+    ) -> dict[str, Any] | None:
+        card = self.config["models"].get(model_id) if model_id else None
+        if card is None or backend_kind(card) != "ninfer" or process is None or process.poll() is not None:
+            return None
+        try:
+            with urllib_request.urlopen(self.backend_url("/v1/load", port=port), timeout=timeout) as response:
+                requests = json.load(response)["requests"]
+            return {key: requests[key] for key in ("admitted", "running", "waiting") if key in requests}
+        except Exception:
+            return None
 
     def backend_load(self, timeout: float = 1.0) -> dict[str, Any] | None:
         """Admitted/running/waiting requests from a NInfer backend's lock-free /v1/load, else None.
 
         Lets a client ask the resident model a short question only while it is idle.
         """
+        if getattr(self, "is_multi_gpu", False):
+            with self._state_lock:
+                primary = self._primary_slot_locked()
+            if primary is not None:
+                return self._probe_load(primary.model_id, primary.process, primary.port, timeout=timeout)
         card = self.config["models"].get(self.model_id) if self.model_id else None
         process = self.process
         if card is None or backend_kind(card) != "ninfer" or process is None or process.poll() is not None:
@@ -198,27 +414,30 @@ class FleetRuntime:
         except Exception:
             return None
 
-    def _verify_identity(self, model_id: str, card: dict[str, Any]) -> bool:
+    def _verify_identity_on_port(self, model_id: str, card: dict[str, Any], port: int) -> bool:
         try:
             if backend_kind(card) in ("ninfer", "strata"):
                 # No /props: the backend serves what the gateway started; NInfer under --model-id,
                 # Strata under the model_name its config declares.
                 expected = model_id if backend_kind(card) == "ninfer" else card["runtime"]["model_name"]
-                with urllib_request.urlopen(self.backend_url("/v1/models"), timeout=3) as response:
+                with urllib_request.urlopen(self.backend_url("/v1/models", port=port), timeout=3) as response:
                     return [m.get("id") for m in json.load(response).get("data", [])] == [expected]
-            with urllib_request.urlopen(self.backend_url("/props"), timeout=3) as response:
+            with urllib_request.urlopen(self.backend_url("/props", port=port), timeout=3) as response:
                 props = json.load(response)
             return props.get("model_path") == card["artifact"]["path"]
         except Exception:
             return False
 
-    def stop_backend(self) -> None:
-        process = self.process
-        if process is None or process.poll() is not None:
-            self.process = None
-            self.model_id = None
-            self.requested_name = None
-            self.resident_gpus = ()
+    def _verify_slot_identity(self, slot: BackendSlot, model_id: str, card: dict[str, Any]) -> bool:
+        if "_verify_identity" in self.__dict__:
+            return bool(self._verify_identity(model_id, card))
+        return self._verify_identity_on_port(model_id, card, slot.port)
+
+    def _verify_identity(self, model_id: str, card: dict[str, Any]) -> bool:
+        return self._verify_identity_on_port(model_id, card, self.backend_port)
+
+    def _terminate_process(self, process: subprocess.Popen[bytes]) -> None:
+        if process.poll() is not None:
             return
         LOG.info("stopping backend pid=%s", process.pid)
         try:
@@ -242,13 +461,96 @@ class FleetRuntime:
         if process.poll() is None:
             self.last_error = f"failed to stop backend pid={process.pid}"
             raise RuntimeError(f"backend process {process.pid} could not be stopped")
+
+    def _stop_slot(self, slot: BackendSlot) -> None:
+        self._terminate_process(slot.process)
+        with self._state_lock:
+            for g in slot.gpus:
+                if self._gpu_slots.get(g) is slot:
+                    del self._gpu_slots[g]
+            self._sync_primary_fields_locked()
+
+    def stop_gpus(self, gpus: list[str] | tuple[str, ...]) -> list[str]:
+        """Stop only resident backends overlapping `gpus`; return sorted GPU IDs still preserved."""
+        target = set(gpus)
+        with self._state_lock:
+            has_slots = bool(self._gpu_slots)
+            overlapping = list(dict.fromkeys(
+                slot for g, slot in self._gpu_slots.items() if g in target
+            ))
+        if has_slots:
+            for slot in overlapping:
+                self._stop_slot(slot)
+            with self._state_lock:
+                return [
+                    g for g in self._gpu_ids
+                    if g in self._gpu_slots and self._gpu_slots[g].process.poll() is None
+                ]
+        # Legacy compatibility when a test directly assigns self.process / self.resident_gpus.
+        if self.process is not None and self.process.poll() is None:
+            if self.resident_gpus and set(self.resident_gpus).isdisjoint(target):
+                return list(self.resident_gpus)
+            self.stop_backend()
+        return []
+
+    def stop_backend(self) -> None:
+        if self.is_multi_gpu:
+            with self._state_lock:
+                slots = list(dict.fromkeys(self._gpu_slots.values()))
+            if slots:
+                for slot in slots:
+                    self._stop_slot(slot)
+                return
+        process = self.process
+        if process is None or process.poll() is not None:
+            self.process = None
+            self.model_id = None
+            self.requested_name = None
+            self.resident_gpus = ()
+            return
+        self._terminate_process(process)
         self.process = None
         self.model_id = None
         self.requested_name = None
         self.resident_gpus = ()
 
     def unload_if_idle(self) -> bool:
-        """Stop a resident backend whose card sets idle_unload_seconds once it has been idle that long."""
+        """Stop resident backends whose card sets idle_unload_seconds once they have been idle that long."""
+        if self.is_multi_gpu:
+            with self._state_lock:
+                slots = list(dict.fromkeys(self._gpu_slots.values()))
+            unloaded = False
+            for slot in slots:
+                card = self.config["models"].get(slot.model_id)
+                limit = card and card["runtime"].get("idle_unload_seconds")
+                if not limit or time.monotonic() - slot.last_used < limit:
+                    continue
+                locks = [self._gpu_locks[g] for g in slot.gpus]
+                acquired: list[threading.RLock] = []
+                for lock in locks:
+                    if not lock.acquire(blocking=False):
+                        for held in reversed(acquired):
+                            held.release()
+                        acquired = []
+                        break
+                    acquired.append(lock)
+                if not acquired:
+                    continue
+                try:
+                    with self._state_lock:
+                        still_registered = any(self._gpu_slots.get(g) is slot for g in slot.gpus)
+                    idle = time.monotonic() - slot.last_used
+                    if not still_registered or idle < limit:
+                        continue
+                    LOG.info("unloading %s on %s after %.0fs idle (limit %ss)",
+                             slot.model_id, ",".join(slot.gpus), idle, limit)
+                    self._stop_slot(slot)
+                    unloaded = True
+                finally:
+                    for lock in reversed(acquired):
+                        lock.release()
+            return unloaded
+
         card = self.config["models"].get(self.model_id) if self.model_id else None
         limit = card and card["runtime"].get("idle_unload_seconds")
         if not limit or self.process is None or time.monotonic() - self.last_used < limit:
@@ -299,21 +601,33 @@ class FleetRuntime:
     def ensure_model(self, requested: str | None) -> tuple[str, float]:
         model_id, card = resolve_model(self.config, requested)
         requested_name = requested or model_id
-        if self.model_id == model_id and self.backend_health():
+        assigned_gpus = self.gpus_for_model(model_id)
+        if self.is_multi_gpu and assigned_gpus:
+            existing = self.slot_for_gpus(assigned_gpus)
+            if existing is not None and existing.model_id == model_id and self.slot_health(existing):
+                with self._state_lock:
+                    existing.requested_name = requested_name
+                    existing.last_used = time.monotonic()
+                    self._sync_primary_fields_locked()
+                return model_id, 0.0
+        elif self.model_id == model_id and self.backend_health():
             self.requested_name = requested_name
             return model_id, 0.0
 
-        assigned_gpus = self.gpus_for_model(model_id)
         environment = self._backend_environment(model_id, card, assigned_gpus)
-        self.stop_backend()
-        wait_until_bindable(self.backend_host, self.backend_port,
+        port = self.port_for_gpus(assigned_gpus)
+        if self.is_multi_gpu and assigned_gpus:
+            self.stop_gpus(assigned_gpus)
+        else:
+            self.stop_backend()
+        wait_until_bindable(self.backend_host, port,
                             reuse_address=backend_kind(card) in {'ninfer', 'strata'})
         self.state_dir.mkdir(parents=True, exist_ok=True)
         log_path = self.state_dir / f"{model_id}.log"
         command = build_backend_command(
-            model_id, card, host=self.backend_host, port=self.backend_port
+            model_id, card, host=self.backend_host, port=port
         )
-        LOG.info("loading %s: %s", model_id, " ".join(command))
+        LOG.info("loading %s (port=%s gpus=%s): %s", model_id, port, assigned_gpus or ["default"], " ".join(command))
         started = time.monotonic()
         log_handle = log_path.open("ab", buffering=0)
         process = subprocess.Popen(
@@ -325,31 +639,64 @@ class FleetRuntime:
             start_new_session=True,
         )
         log_handle.close()
-        self.process = process
-        self.last_used = time.monotonic()
-        self.model_id = model_id
-        self.requested_name = requested_name
-        self.resident_gpus = tuple(assigned_gpus or ())
+
+        slot: BackendSlot | None = None
+        if self.is_multi_gpu and assigned_gpus:
+            slot = BackendSlot(
+                gpus=tuple(assigned_gpus),
+                port=port,
+                model_id=model_id,
+                requested_name=requested_name,
+                process=process,
+            )
+            with self._state_lock:
+                for g in slot.gpus:
+                    self._gpu_slots[g] = slot
+                self._sync_primary_fields_locked()
+        else:
+            self.process = process
+            self.last_used = time.monotonic()
+            self.model_id = model_id
+            self.requested_name = requested_name
+            self.resident_gpus = tuple(assigned_gpus or ())
 
         deadline = started + self.load_timeout
         while time.monotonic() < deadline:
             if process.poll() is not None:
-                self.process = None
-                self.model_id = None
-                self.resident_gpus = ()
+                if slot is not None:
+                    with self._state_lock:
+                        for g in slot.gpus:
+                            if self._gpu_slots.get(g) is slot:
+                                del self._gpu_slots[g]
+                        self._sync_primary_fields_locked()
+                else:
+                    self.process = None
+                    self.model_id = None
+                    self.resident_gpus = ()
                 tail = ""
                 with contextlib.suppress(Exception):
                     tail = "\n".join(log_path.read_text(errors="replace").splitlines()[-40:])
                 raise RuntimeError(f"{model_id} exited while loading ({process.returncode})\n{tail}")
-            if self.backend_health(timeout=2) and self._verify_identity(model_id, card):
+            healthy = self.slot_health(slot, timeout=2) if slot is not None else self.backend_health(timeout=2)
+            verified = (
+                self._verify_slot_identity(slot, model_id, card)
+                if slot is not None
+                else self._verify_identity(model_id, card)
+            )
+            if healthy and verified:
                 elapsed = time.monotonic() - started
+                if slot is not None:
+                    slot.last_switch_seconds = elapsed
                 self.last_switch_seconds = elapsed
                 self.last_error = None
-                LOG.info("model %s ready in %.2fs", model_id, elapsed)
+                LOG.info("model %s ready on port %s in %.2fs", model_id, port, elapsed)
                 return model_id, elapsed
             time.sleep(0.5)
 
-        self.stop_backend()
+        if slot is not None:
+            self._stop_slot(slot)
+        else:
+            self.stop_backend()
         raise TimeoutError(f"{model_id} did not become healthy in {self.load_timeout:.0f}s")
 
     def status(self) -> dict[str, Any]:
@@ -361,7 +708,30 @@ class FleetRuntime:
                 for gpu_state in coord["gpus"].values():
                     if isinstance(gpu_state, dict) and gpu_state.get("enabled"):
                         gpu_state["eta_seconds"] = eta_seconds(gpu_state)
-        return {
+        primary_port = self.backend_port
+        resident_slots: dict[str, dict[str, Any] | None] | None = None
+        if self.is_multi_gpu:
+            with self._state_lock:
+                primary = self._primary_slot_locked()
+                if primary is not None:
+                    primary_port = primary.port
+                slot_snapshot = {g: self._gpu_slots.get(g) for g in self._gpu_ids}
+            resident_slots = {}
+            for g, slot in slot_snapshot.items():
+                if slot is None or slot.process.poll() is not None:
+                    resident_slots[g] = None
+                else:
+                    resident_slots[g] = {
+                        "model": slot.model_id,
+                        "requested_name": slot.requested_name,
+                        "gpus": list(slot.gpus),
+                        "port": slot.port,
+                        "pid": slot.process.pid,
+                        "healthy": self.slot_health(slot, timeout=1.0),
+                        "backend_load": self._probe_load(slot.model_id, slot.process, slot.port, timeout=1.0),
+                        "last_switch_seconds": slot.last_switch_seconds,
+                    }
+        payload: dict[str, Any] = {
             "status": "ok",
             "role": "qualified-model-gateway",
             "current_model": self.model_id,
@@ -370,10 +740,10 @@ class FleetRuntime:
             "backend_healthy": self.backend_health(),
             "backend_load": self.backend_load(),
             "backend_pid": self.process.pid if self.process and self.process.poll() is None else None,
-            "backend_port": self.backend_port,
+            "backend_port": primary_port,
             "last_switch_seconds": self.last_switch_seconds,
             "last_error": self.last_error,
-            "max_resident_models": 1,
+            "max_resident_models": len(self._gpu_ids) if self.is_multi_gpu else 1,
             "available_models": sorted(self.config["models"]),
             "default_model": self.config["fleet"]["default_model"],
             "fleet_missing": getattr(self, "fleet_missing", []),
@@ -381,32 +751,58 @@ class FleetRuntime:
             "resident_readout": "pid-bound-v1",
             "text_queue": TEXT_QUEUE.status(),
         }
+        if resident_slots is not None:
+            payload["resident_slots"] = resident_slots
+        return payload
 
 
 class TextQueue:
-    """Text requests run one at a time, the smallest waiting first, and each is logged with its caller.
+    """Text requests run one at a time per GPU set, smallest waiting first, logged with their caller.
 
-    Waiters used to race for the GPU lease every 50 ms, so a few-kB interactive turn could wait behind a batch
-    client's ~121k-token prompts until route_timeout sent it to another route. A running request is never
-    interrupted, and the wait counts against the caller's route_timeout as before.
-    ponytail: smallest-first can starve a large request under steady small traffic; it then times out and its
-    caller escalates, as for a busy GPU. Age the key by waiting time if that ever happens.
+    Disjoint GPU sets (e.g. gpu0 vs gpu1) execute concurrently; overlapping or dual-GPU requests wait
+    atomically under a single condition variable without hold-and-wait deadlock.
     """
 
     def __init__(self) -> None:
         self._cond = threading.Condition()
         self._order = itertools.count()
         self._waiting: dict[tuple[int, int], dict[str, Any]] = {}
-        self._running: dict[str, Any] | None = None
+        self._running_by_gpu: dict[str, dict[str, Any]] = {}
+
+    @staticmethod
+    def _overlaps(a: frozenset[str], b: frozenset[str]) -> bool:
+        return "_default" in a or "_default" in b or not a.isdisjoint(b)
 
     @contextlib.contextmanager
-    def turn(self, size: int, timeout: float, caller: dict[str, Any]):
-        """Wait for this request's turn; yields the seconds it waited. TimeoutError past timeout."""
+    def turn(
+        self,
+        size: int,
+        timeout: float,
+        caller: dict[str, Any],
+        gpus: list[str] | tuple[str, ...] | None = None,
+    ):
+        """Wait for this request's turn on `gpus`; yields the seconds it waited. TimeoutError past timeout."""
+        gpu_set = frozenset(gpus) if gpus else frozenset(("_default",))
         ticket, deadline = (size, next(self._order)), time.monotonic() + timeout
         with self._cond:
-            self._waiting[ticket] = {**caller, "bytes": size, "since": time.monotonic()}
+            self._waiting[ticket] = {
+                **caller,
+                "bytes": size,
+                "since": time.monotonic(),
+                "gpus": tuple(sorted(gpu_set)),
+            }
             try:
-                while self._running is not None or min(self._waiting) != ticket:
+                while True:
+                    busy = any(
+                        self._overlaps(gpu_set, frozenset((g,)))
+                        for g in self._running_by_gpu
+                    )
+                    ahead = any(
+                        other_ticket < ticket and self._overlaps(gpu_set, frozenset(other["gpus"]))
+                        for other_ticket, other in self._waiting.items()
+                    )
+                    if not busy and not ahead:
+                        break
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise TimeoutError(f"timed out after {timeout:.0f}s waiting behind other text requests")
@@ -415,13 +811,17 @@ class TextQueue:
                 del self._waiting[ticket]
                 self._cond.notify_all()
                 raise
-            self._running = {**self._waiting.pop(ticket), "started": time.monotonic()}
-            waited = self._running["started"] - self._running["since"]
+            running = {**self._waiting.pop(ticket), "started": time.monotonic()}
+            for g in gpu_set:
+                self._running_by_gpu[g] = running
+            waited = running["started"] - running["since"]
         try:
             yield waited
         finally:
             with self._cond:
-                running, self._running = self._running, None
+                for g in gpu_set:
+                    if self._running_by_gpu.get(g) is running:
+                        del self._running_by_gpu[g]
                 self._cond.notify_all()
             LOG.info("text %s from %s (%s): %d bytes, waited %.1fs, ran %.1fs", running.get("model"),
                      running["address"], running["client"], size, waited, time.monotonic() - running["started"])
@@ -430,11 +830,31 @@ class TextQueue:
         now = time.monotonic()
 
         def view(item: dict[str, Any], since: str) -> dict[str, Any]:
-            return {"address": item["address"], "client": item["client"], "model": item.get("model"),
-                    "bytes": item["bytes"], since + "_seconds": round(now - item[since], 1)}
+            out = {"address": item["address"], "client": item["client"], "model": item.get("model"),
+                   "bytes": item["bytes"], since + "_seconds": round(now - item[since], 1)}
+            gpus = [g for g in item.get("gpus", ()) if g != "_default"]
+            if gpus:
+                out["gpus"] = gpus
+            return out
+
         with self._cond:
-            return {"running": view(self._running, "started") if self._running else None,
-                    "waiting": [view(item, "since") for _, item in sorted(self._waiting.items())]}
+            seen: list[dict[str, Any]] = []
+            seen_ids: set[int] = set()
+            by_gpu: dict[str, dict[str, Any]] = {}
+            for g, item in sorted(self._running_by_gpu.items()):
+                v = view(item, "started")
+                if g != "_default":
+                    by_gpu[g] = v
+                if id(item) not in seen_ids:
+                    seen_ids.add(id(item))
+                    seen.append(v)
+            result: dict[str, Any] = {
+                "running": seen[0] if seen else None,
+                "waiting": [view(item, "since") for _, item in sorted(self._waiting.items())],
+            }
+            if by_gpu:
+                result["running_by_gpu"] = by_gpu
+            return result
 
 
 TEXT_QUEUE = TextQueue()
@@ -521,8 +941,24 @@ def fleet_view() -> dict[str, Any]:
 
 
 def serve_fleet(fleet: dict[str, Any], config: dict[str, Any], missing: list[str], wait: float) -> bool:
-    """Save the fleet and serve it at once, stopping a resident model it dropped; False when a text request kept
+    """Save the fleet and serve it at once, stopping any resident model it dropped; False when text requests kept
     the model switch lock for `wait` seconds."""
+    if hasattr(RUNTIME, "hold_gpu_locks") and getattr(RUNTIME, "is_multi_gpu", False):
+        try:
+            with RUNTIME.hold_gpu_locks(None, timeout=wait):
+                save_fleet(fleet, RUNTIME.fleet_path)
+                RUNTIME.config, RUNTIME.fleet_missing = config, missing
+                with RUNTIME._state_lock:
+                    dropped = [
+                        slot for slot in dict.fromkeys(RUNTIME._gpu_slots.values())
+                        if slot.model_id not in config["models"]
+                    ]
+                for slot in dropped:
+                    RUNTIME._stop_slot(slot)
+        except TimeoutError:
+            return False
+        LOG.info("fleet now %s, default %s", ", ".join(config["models"]), config["fleet"]["default_model"])
+        return True
     if not RUNTIME.request_lock.acquire(timeout=wait):
         return False
     try:
@@ -715,9 +1151,16 @@ def release_request(reservation_id: str, body: dict[str, Any]) -> tuple[int, dic
     return 200, {"released": reservation_id}, {}
 
 
-def proxy_request(handler: BaseHTTPRequestHandler, body: bytes, *, fleet_observation=None, timeout=3600) -> None:
+def proxy_request(
+    handler: BaseHTTPRequestHandler,
+    body: bytes,
+    *,
+    backend_port: int | None = None,
+    fleet_observation=None,
+    timeout=3600,
+) -> None:
     connection = http.client.HTTPConnection(
-        RUNTIME.backend_host, RUNTIME.backend_port, timeout=timeout
+        RUNTIME.backend_host, backend_port if backend_port is not None else RUNTIME.backend_port, timeout=timeout
     )
     headers = {
         key: value for key, value in handler.headers.items()
@@ -1025,12 +1468,28 @@ class Handler(BaseHTTPRequestHandler):
                     send_json(self, 403, {"error": {"message": "invalid or unheld image lease proof", "type": "invalid_lease_proof"}})
                     return
 
-            with RUNTIME.request_lock:
+            yield_lock = (
+                RUNTIME.hold_gpu_locks([yield_gpu])
+                if yield_gpu is not None and hasattr(RUNTIME, "hold_gpu_locks")
+                else RUNTIME.request_lock
+            )
+            with yield_lock:
                 try:
                     # The holder may have exited while this handler waited.
                     if isinstance(lease, MultiGpuLease):
                         if lease.find_image_lease_gpu(payload["nonce"], gpu_id=yield_gpu) != yield_gpu:
                             send_json(self, 403, {"error": {"message": "image lease is no longer held"}})
+                            return
+                        if hasattr(RUNTIME, "stop_gpus") and getattr(RUNTIME, "is_multi_gpu", False):
+                            preserved = RUNTIME.stop_gpus([yield_gpu])
+                            resp_body: dict[str, Any] = {
+                                "status": "released",
+                                "backend_pid": None,
+                                "gpu_id": yield_gpu,
+                            }
+                            if preserved:
+                                resp_body["preserved_gpus"] = preserved
+                            send_json(self, 200, resp_body)
                             return
                         if (RUNTIME.process is not None and RUNTIME.process.poll() is None
                                 and RUNTIME.resident_gpus and yield_gpu not in RUNTIME.resident_gpus):
@@ -1046,7 +1505,7 @@ class Handler(BaseHTTPRequestHandler):
                             send_json(self, 403, {"error": {"message": "image lease is no longer held"}})
                             return
                     RUNTIME.stop_backend()
-                    resp_body: dict[str, Any] = {"status": "released", "backend_pid": None}
+                    resp_body = {"status": "released", "backend_pid": None}
                     if yield_gpu is not None:
                         resp_body["gpu_id"] = yield_gpu
                     send_json(self, 200, resp_body)
@@ -1253,35 +1712,79 @@ class Handler(BaseHTTPRequestHandler):
             }
             if isinstance(lease, MultiGpuLease):
                 hold_kwargs["gpus"] = target_gpus
-            with TEXT_QUEUE.turn(0 if resident_pid is not None else length, route_timeout, caller) as waited, \
+            req_lock = (
+                RUNTIME.hold_gpu_locks(target_gpus)
+                if hasattr(RUNTIME, "hold_gpu_locks")
+                else RUNTIME.request_lock
+            )
+            slot_port = (
+                RUNTIME.port_for_gpus(target_gpus)
+                if hasattr(RUNTIME, "port_for_gpus")
+                else RUNTIME.backend_port
+            )
+            slot_runtime = (
+                RUNTIME.view_for_gpus(target_gpus)
+                if hasattr(RUNTIME, "view_for_gpus")
+                else RUNTIME
+            )
+            with TEXT_QUEUE.turn(0 if resident_pid is not None else length, route_timeout, caller, gpus=target_gpus) as waited, \
                     lease.hold("text", request_id, timeout=max(.001, route_timeout - waited), **hold_kwargs):
-                with RUNTIME.request_lock:
+                with req_lock:
                     try:
-                        if resident_pid is not None and (not lease.is_enabled
-                                or RUNTIME.model_id != model_id or RUNTIME.process is None
-                                or RUNTIME.process.pid != resident_pid or RUNTIME.process.poll() is not None
-                                or not RUNTIME.backend_health()):
-                            send_json(self, 409, {'error': {'type': 'resident_backend_unavailable',
-                                'message': 'resident backend changed; no model was loaded'}})
-                            return
+                        if getattr(RUNTIME, "is_multi_gpu", False):
+                            try:
+                                cur_model_id, _ = resolve_model(RUNTIME.config, requested)
+                                cur_gpus = RUNTIME.gpus_for_model(cur_model_id)
+                            except (KeyError, ValueError):
+                                cur_model_id, cur_gpus = None, None
+                            if cur_model_id != model_id or cur_gpus != target_gpus:
+                                send_json(self, 409, {'error': {
+                                    'type': 'fleet_changed_during_wait',
+                                    'message': 'fleet assignment changed while waiting for GPU; retry',
+                                }})
+                                return
+                        if resident_pid is not None:
+                            if getattr(RUNTIME, "is_multi_gpu", False) and hasattr(RUNTIME, "slot_for_gpus"):
+                                slot = RUNTIME.slot_for_gpus(target_gpus)
+                                resident_ok = (
+                                    lease.is_enabled
+                                    and slot is not None
+                                    and slot.model_id == model_id
+                                    and slot.process.pid == resident_pid
+                                    and slot.process.poll() is None
+                                    and RUNTIME.slot_health(slot)
+                                )
+                            else:
+                                resident_ok = (
+                                    lease.is_enabled
+                                    and RUNTIME.model_id == model_id
+                                    and RUNTIME.process is not None
+                                    and RUNTIME.process.pid == resident_pid
+                                    and RUNTIME.process.poll() is None
+                                    and RUNTIME.backend_health()
+                                )
+                            if not resident_ok:
+                                send_json(self, 409, {'error': {'type': 'resident_backend_unavailable',
+                                    'message': 'resident backend changed; no model was loaded'}})
+                                return
                         operations = []
                         if path == '/v1/fleet/count':
                             if set(payload) != {'model', 'request'} or binding is not None:
                                 raise ValueError('fleet_count_envelope_invalid')
-                            value = count_request(RUNTIME, requested, payload['request'], operations)
+                            value = count_request(slot_runtime, requested, payload['request'], operations)
                             send_json(self, 200, value)
                             return
                         if path == '/v1/fleet/profile':
                             if set(payload) != {'model'} or binding is not None:
                                 raise ValueError('fleet_profile_envelope_invalid')
                             RUNTIME.ensure_model(requested)
-                            send_json(self, 200, {'profile': effective_profile(RUNTIME, model_id, operations),
+                            send_json(self, 200, {'profile': effective_profile(slot_runtime, model_id, operations),
                                                   'backend_operations': operations})
                             return
                         if binding is not None:
                             if path != '/v1/chat/completions' or type(payload.get('stream',False)) is not bool:
                                 raise ValueError('fleet_binding_requires_chat_and_boolean_stream')
-                            profile = check_binding(RUNTIME, requested, payload, binding, operations)
+                            profile = check_binding(slot_runtime, requested, payload, binding, operations)
                             observed = {'binding': binding, 'profile': profile, 'backend_operations': operations,
                                 'backend_operation_coverage': 'binding_checks_only_excludes_health_loading_and_generation'}
                         elif resident_pid is None:
@@ -1293,14 +1796,20 @@ class Handler(BaseHTTPRequestHandler):
                         body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
                         try:
                             if resident_pid is not None:
-                                proxy_request(self, body, timeout=15)
+                                proxy_request(self, body, backend_port=slot_port, timeout=15)
                             else:
-                                proxy_request(self, body, fleet_observation=observed)
-                            RUNTIME.last_used = time.monotonic()
+                                proxy_request(self, body, backend_port=slot_port, fleet_observation=observed)
+                            if hasattr(RUNTIME, "touch_gpus"):
+                                RUNTIME.touch_gpus(target_gpus)
+                            else:
+                                RUNTIME.last_used = time.monotonic()
                         except (ConnectionError, http.client.HTTPException, socket.error, OSError) as exc:
                             if lease.is_enabled:
                                 LOG.warning("transport error during proxy; stopping backend under GPU lease: %s", exc)
-                                RUNTIME.stop_backend()
+                                if target_gpus is not None and hasattr(RUNTIME, "stop_gpus") and getattr(RUNTIME, "is_multi_gpu", False):
+                                    RUNTIME.stop_gpus(target_gpus)
+                                else:
+                                    RUNTIME.stop_backend()
                             raise
                     except BindingMismatch as exc:
                         send_json(self, 409, {'error': {'message': str(exc), 'type': 'fleet_binding_mismatch'},
@@ -1404,10 +1913,16 @@ def main(argv: list[str] | None = None) -> int:
     config, missing = compose(catalog, owner_fleet(catalog, fleet_path))
     if missing:
         LOG.warning("the fleet names models the catalog no longer has: %s", ", ".join(missing))
-    if not port_is_free(args.backend_host, args.backend_port):
-        raise SystemExit(f"backend port {args.backend_port} is already occupied")
-
     gpu_locks_map = parse_gpu_locks(args.gpu_locks) if args.gpu_locks else None
+    backend_ports = (
+        [args.backend_port + idx for idx in range(len(gpu_locks_map))]
+        if gpu_locks_map
+        else [args.backend_port]
+    )
+    for bport in backend_ports:
+        if not port_is_free(args.backend_host, bport):
+            raise SystemExit(f"backend port {bport} is already occupied")
+
     global RUNTIME
     RUNTIME = FleetRuntime(
         config,
@@ -1432,11 +1947,12 @@ def main(argv: list[str] | None = None) -> int:
         if preload is None:
             LOG.warning("--preload %s is not in the fleet; preloading the default", args.preload)
         preload_id, _ = resolve_model(config, preload)
+        preload_gpus = RUNTIME.gpus_for_model(preload_id)
         preload_kwargs: dict[str, Any] = {"timeout": args.load_timeout}
         if isinstance(RUNTIME.gpu_lease, MultiGpuLease):
-            preload_kwargs["gpus"] = RUNTIME.gpus_for_model(preload_id)
+            preload_kwargs["gpus"] = preload_gpus
         with RUNTIME.gpu_lease.hold("text", "preload", **preload_kwargs):
-            with RUNTIME.request_lock:
+            with RUNTIME.hold_gpu_locks(preload_gpus):
                 RUNTIME.ensure_model(preload)
 
     server = ThreadingHTTPServer((args.host, args.port), Handler)
@@ -1502,7 +2018,7 @@ def main(argv: list[str] | None = None) -> int:
         server.serve_forever(poll_interval=0.25)
     finally:
         server.server_close()
-        with RUNTIME.request_lock:
+        with RUNTIME.hold_gpu_locks(None):
             RUNTIME.stop_backend()
     return 0
 

@@ -193,11 +193,17 @@ def test_ensure_model_masks_unmasked_card_and_overrides_service_cuda_env(tmp_pat
     class FakeProc:
         pid = 42425
 
+        def __init__(self):
+            self._rc = None
+
         def poll(self):
-            return None
+            return self._rc
 
         def terminate(self):
-            pass
+            self._rc = 0
+
+        def kill(self):
+            self._rc = -9
 
     monkeypatch.setattr(gw, "wait_until_bindable", lambda *a, **k: None)
     monkeypatch.setattr(gw.subprocess, "Popen", lambda cmd, **kw: (captured.append(kw["env"]), FakeProc())[1])
@@ -533,3 +539,365 @@ print("INHERITED_MULTI_OK")
     res = subprocess.run([sys.executable, "-c", child_code], capture_output=True, text=True, timeout=15)
     assert res.returncode == 0, res.stderr + res.stdout
     assert "INHERITED_MULTI_OK" in res.stdout
+
+
+def test_multi_gpu_per_gpu_resident_slots_coexist_and_evict_selectively(tmp_path: Path, monkeypatch) -> None:
+    cat = _sample_dual_catalog(tmp_path)
+    cat["models"]["model-5070"]["runtime"]["idle_unload_seconds"] = 60
+    cat["models"]["model-3090"]["runtime"]["idle_unload_seconds"] = 600
+    multi = MultiGpuLease(
+        {"gpu0": tmp_path / "gpu-0.lock", "gpu1": tmp_path / "gpu-1.lock"},
+        default_gpu="gpu1",
+        image_gpu="gpu0",
+    )
+    rt = gw.FleetRuntime(
+        cat,
+        backend_host="127.0.0.1",
+        backend_port=18995,
+        state_dir=tmp_path / "state",
+        load_timeout=5.0,
+        stop_timeout=2.0,
+        gpu_lease=multi,
+    )
+    spawned: list[tuple[list[str], object]] = []
+    next_pid = [60000]
+
+    class TrackedProc:
+        def __init__(self, pid: int):
+            self.pid = pid
+            self._rc = None
+
+        def poll(self):
+            return self._rc
+
+        def terminate(self):
+            self._rc = 0
+
+        def kill(self):
+            self._rc = -9
+
+    def fake_popen(cmd, **kw):
+        next_pid[0] += 1
+        p = TrackedProc(next_pid[0])
+        spawned.append((cmd, p))
+        return p
+
+    monkeypatch.setattr(gw, "wait_until_bindable", lambda *a, **k: None)
+    monkeypatch.setattr(gw.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(rt, "backend_health", lambda timeout=2.0: True)
+    monkeypatch.setattr(rt, "_verify_identity", lambda mid, card: True)
+
+    # 1. Load model-3090 (gpu1 -> port 18996) and model-5070 (gpu0 -> port 18995): BOTH coexist!
+    rt.ensure_model("model-3090")
+    rt.ensure_model("model-5070")
+    assert len(spawned) == 2
+    cmd_3090, proc_3090 = spawned[0]
+    cmd_5070, proc_5070 = spawned[1]
+    assert cmd_3090[cmd_3090.index("--port") + 1] == "18996"
+    assert cmd_5070[cmd_5070.index("--port") + 1] == "18995"
+    assert proc_3090.poll() is None and proc_5070.poll() is None
+
+    st = rt.status()
+    assert st["max_resident_models"] == 2
+    assert st["current_model"] == "model-3090"  # default_gpu primary
+    assert st["resident_gpus"] == ["gpu0", "gpu1"]
+    assert st["resident_slots"]["gpu0"]["model"] == "model-5070"
+    assert st["resident_slots"]["gpu0"]["port"] == 18995
+    assert st["resident_slots"]["gpu1"]["model"] == "model-3090"
+    assert st["resident_slots"]["gpu1"]["port"] == 18996
+
+    # Fast-path hit on either GPU must not respawn or evict the other.
+    _, dt0 = rt.ensure_model("model-5070")
+    _, dt1 = rt.ensure_model("model-3090")
+    assert dt0 == 0.0 and dt1 == 0.0 and len(spawned) == 2
+
+    # 2. Idle unload evicts ONLY idle gpu0, leaving active gpu1 resident.
+    rt._gpu_slots["gpu0"].last_used = time.monotonic() - 120
+    rt._gpu_slots["gpu1"].last_used = time.monotonic() - 10
+    assert rt.unload_if_idle() is True
+    assert proc_5070.poll() is not None
+    assert proc_3090.poll() is None
+    assert rt.status()["resident_slots"]["gpu0"] is None
+    assert rt.status()["resident_slots"]["gpu1"]["model"] == "model-3090"
+
+    # 3. Reload gpu0, then load dual-GPU model-dual: stops BOTH single-GPU slots and binds primary port.
+    rt.ensure_model("model-5070")
+    proc_5070_b = spawned[-1][1]
+    rt.ensure_model("model-dual")
+    cmd_dual, proc_dual = spawned[-1]
+    assert proc_3090.poll() is not None and proc_5070_b.poll() is not None
+    assert cmd_dual[cmd_dual.index("--port") + 1] == "18995"
+    assert rt.status()["resident_gpus"] == ["gpu0", "gpu1"]
+    assert rt.status()["resident_slots"]["gpu0"]["model"] == "model-dual"
+    assert rt.status()["resident_slots"]["gpu1"]["model"] == "model-dual"
+
+    # 4. Loading model-3090 steps down cleanly: stops model-dual and leaves gpu0 free.
+    rt.ensure_model("model-3090")
+    assert proc_dual.poll() is not None
+    st_after = rt.status()
+    assert st_after["resident_gpus"] == ["gpu1"]
+    assert st_after["resident_slots"]["gpu0"] is None
+    assert st_after["resident_slots"]["gpu1"]["model"] == "model-3090"
+
+
+def test_multi_gpu_text_queue_runs_disjoint_gpus_concurrently_and_serializes_dual() -> None:
+    q = gw.TextQueue()
+    caller = {"address": "127.0.0.1", "client": "test"}
+    gpu1_entered = threading.Event()
+    gpu0_entered = threading.Event()
+    release_gpu1 = threading.Event()
+    release_gpu0 = threading.Event()
+    dual_entered = threading.Event()
+    big_gpu0_entered = threading.Event()
+    both_running_snapshot: dict = {}
+
+    def run_gpu1():
+        with q.turn(100, 5.0, {**caller, "model": "m1"}, gpus=["gpu1"]):
+            gpu1_entered.set()
+            release_gpu1.wait(5.0)
+
+    def run_gpu0():
+        assert gpu1_entered.wait(2.0)
+        with q.turn(100, 5.0, {**caller, "model": "m0"}, gpus=["gpu0"]):
+            gpu0_entered.set()
+            both_running_snapshot.update(q.status())
+            release_gpu0.wait(5.0)
+
+    def run_dual():
+        assert gpu0_entered.wait(2.0)
+        with q.turn(50, 5.0, {**caller, "model": "mdual"}, gpus=["gpu0", "gpu1"]):
+            dual_entered.set()
+
+    def run_big_gpu0():
+        assert gpu0_entered.wait(2.0)
+        time.sleep(0.05)  # arrive behind waiting dual request (size 50 < 500)
+        with q.turn(500, 5.0, {**caller, "model": "m0-big"}, gpus=["gpu0"]):
+            assert dual_entered.is_set(), "dual-GPU waiter must not be starved by larger gpu0 request"
+            big_gpu0_entered.set()
+
+    threads = [
+        threading.Thread(target=run_gpu1),
+        threading.Thread(target=run_gpu0),
+        threading.Thread(target=run_dual),
+        threading.Thread(target=run_big_gpu0),
+    ]
+    for t in threads:
+        t.start()
+    assert gpu0_entered.wait(2.0), "gpu0 must enter concurrently while gpu1 is running"
+    assert set(both_running_snapshot.get("running_by_gpu", {})) == {"gpu0", "gpu1"}
+    time.sleep(0.1)
+    assert not dual_entered.is_set()
+    release_gpu0.set()
+    time.sleep(0.05)
+    assert not dual_entered.is_set()  # still waiting on gpu1
+    assert not big_gpu0_entered.is_set()  # waiting behind smaller dual waiter
+    release_gpu1.set()
+    for t in threads:
+        t.join(timeout=5.0)
+        assert not t.is_alive()
+    assert dual_entered.is_set() and big_gpu0_entered.is_set()
+
+
+@requires_linux_flock
+def test_gateway_concurrent_dual_gpu_http_inference_and_selective_yield(tmp_path: Path, monkeypatch) -> None:
+    from http.server import BaseHTTPRequestHandler
+
+    l0 = tmp_path / "gpu-0.lock"
+    l1 = tmp_path / "gpu-1.lock"
+    cat = _sample_dual_catalog(tmp_path)
+
+    gpu1_in_flight = threading.Event()
+    release_gpu1 = threading.Event()
+    events: list[str] = []
+
+    def make_backend(model_id: str, model_path: str, block: bool):
+        class BackendHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path == "/health":
+                    body = json.dumps({"status": "ok"}).encode()
+                elif self.path == "/props":
+                    body = json.dumps({"model_path": model_path}).encode()
+                else:
+                    body = b"{}"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                if length:
+                    self.rfile.read(length)
+                if block:
+                    gpu1_in_flight.set()
+                    release_gpu1.wait(5.0)
+                events.append(f"served:{model_id}")
+                body = json.dumps({
+                    "id": f"resp-{model_id}",
+                    "model": model_id,
+                    "choices": [{"message": {"role": "assistant", "content": model_id}}],
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), BackendHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv
+
+    b0 = make_backend("model-5070", cat["models"]["model-5070"]["artifact"]["path"], block=False)
+    b1 = make_backend("model-3090", cat["models"]["model-3090"]["artifact"]["path"], block=True)
+    port_by_gpu = {"gpu0": b0.server_port, "gpu1": b1.server_port}
+
+    multi = MultiGpuLease({"gpu0": l0, "gpu1": l1}, default_gpu="gpu1", image_gpu="gpu0")
+    rt = gw.FleetRuntime(
+        cat,
+        backend_host="127.0.0.1",
+        backend_port=b0.server_port,
+        state_dir=tmp_path / "state",
+        load_timeout=5.0,
+        stop_timeout=2.0,
+        gpu_lease=multi,
+        text_idle_grace=0.0,
+    )
+    rt._gpu_ports = dict(port_by_gpu)
+
+    procs: dict[str, object] = {}
+
+    class LiveFakeProc:
+        def __init__(self, pid: int, name: str):
+            self.pid = pid
+            self.name = name
+            self._rc = None
+
+        def poll(self):
+            return self._rc
+
+        def terminate(self):
+            self._rc = 0
+            events.append(f"stopped:{self.name}")
+
+        def kill(self):
+            self._rc = -9
+
+    pid_counter = [70000]
+
+    def fake_popen(cmd, **kw):
+        pid_counter[0] += 1
+        alias = cmd[cmd.index("--alias") + 1]
+        p = LiveFakeProc(pid_counter[0], alias)
+        procs[alias] = p
+        return p
+
+    real_popen = subprocess.Popen
+    monkeypatch.setattr(gw, "wait_until_bindable", lambda *a, **k: None)
+    monkeypatch.setattr(gw.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(gw, "RUNTIME", rt, raising=False)
+    monkeypatch.setattr(gw, "TEXT_QUEUE", gw.TextQueue())
+    monkeypatch.setattr(gw, "ALLOWED_NETWORKS", None)
+    monkeypatch.setattr(gw, "REQUIRE_TOKEN_ALL", False)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), gw.Handler)
+    gw_port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def post_json(path: str, payload: dict) -> tuple[int, dict]:
+        conn = http.client.HTTPConnection("127.0.0.1", gw_port, timeout=10)
+        conn.request("POST", path, body=json.dumps(payload), headers={"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        data = json.loads(resp.read().decode("utf-8"))
+        conn.close()
+        return resp.status, data
+
+    ready = tmp_path / "ready_img0"
+    exit_img = tmp_path / "exit_img0"
+    img_proc = None
+    try:
+        gpu1_res: dict = {}
+
+        def call_gpu1():
+            code, data = post_json("/v1/chat/completions", {
+                "model": "model-3090", "messages": [{"role": "user", "content": "hi"}],
+            })
+            gpu1_res["code"] = code
+            gpu1_res["data"] = data
+
+        t1 = threading.Thread(target=call_gpu1)
+        t1.start()
+        assert gpu1_in_flight.wait(5.0), "model-3090 did not reach gpu1 backend"
+
+        # While gpu1 is blocked mid-request, gpu0 MUST complete immediately in parallel!
+        code0, data0 = post_json("/v1/chat/completions", {
+            "model": "model-5070", "messages": [{"role": "user", "content": "hi"}],
+        })
+        assert code0 == 200 and data0["model"] == "model-5070"
+        assert procs["model-3090"].poll() is None and procs["model-5070"].poll() is None
+
+        # Now ComfyUI acquires gpu0 image lease and yields gpu0 WHILE gpu1 is STILL mid-request!
+        child = f"""
+import sys, time
+from pathlib import Path
+sys.path.insert(0, {str(ROOT)!r})
+from tare_node.gpu_lease import SharedGpuLease
+with SharedGpuLease({str(l0)!r}).hold("image", "comfy-concurrent") as r:
+    Path({str(ready)!r}).write_text(r["nonce"])
+    while not Path({str(exit_img)!r}).exists():
+        time.sleep(0.03)
+"""
+        img_proc = real_popen([sys.executable, "-c", child])
+        deadline = time.monotonic() + 5.0
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.03)
+        nonce0 = ready.read_text().strip()
+
+        y_code, y_data = post_json("/internal/gpu/yield", {"nonce": nonce0, "gpu_id": "gpu0"})
+        assert y_code == 200
+        assert y_data["gpu_id"] == "gpu0"
+        assert y_data["preserved_gpus"] == ["gpu1"]
+        assert procs["model-5070"].poll() is not None  # gpu0 stopped
+        assert procs["model-3090"].poll() is None      # gpu1 STILL running!
+
+        # Finish gpu1 request cleanly and release gpu0 image lease.
+        release_gpu1.set()
+        t1.join(timeout=5.0)
+        assert not t1.is_alive()
+        assert gpu1_res["code"] == 200 and gpu1_res["data"]["model"] == "model-3090"
+        exit_img.write_text("go")
+        img_proc.wait(timeout=5.0)
+        img_proc = None
+
+        # Alias retargeted to a different GPU while waiting must return 409 without evicting the other GPU.
+        cat["aliases"]["default"] = "model-5070"
+        orig_hold = rt.hold_gpu_locks
+
+        @contextlib.contextmanager
+        def mutating_hold(gpus=None, **kw):
+            with orig_hold(gpus, **kw):
+                cat["aliases"]["default"] = "model-3090"
+                yield
+
+        monkeypatch.setattr(rt, "hold_gpu_locks", mutating_hold)
+        c_stale, d_stale = post_json("/v1/chat/completions", {
+            "model": "default", "messages": [{"role": "user", "content": "hi"}],
+        })
+        assert c_stale == 409 and d_stale["error"]["type"] == "fleet_changed_during_wait"
+        assert procs["model-3090"].poll() is None
+    finally:
+        release_gpu1.set()
+        exit_img.write_text("go")
+        server.shutdown()
+        server.server_close()
+        b0.shutdown()
+        b0.server_close()
+        b1.shutdown()
+        b1.server_close()
+        if img_proc is not None:
+            with contextlib.suppress(Exception):
+                img_proc.terminate()
+                img_proc.wait(timeout=2)
