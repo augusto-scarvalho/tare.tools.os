@@ -65,7 +65,7 @@ class RoutesPanel(SupportPanel):
                     with VerticalScroll(id='routes-scroll'):
                         yield Static('tare tries the routes in order: the first available one of the first line, then the '
                                      'next lines. A route is skipped when its CLI, credential or quota is missing, or when an '
-                                     'image job holds the local GPU (nothing waits for it). One line per tier, routes '
+                                     'image job holds the model\'s GPU (nothing waits for it). One line per tier, routes '
                                      'separated by commas.', classes='routes-label')
                         yield Static('Who reviews plans and code?', classes='routes-label')
                         yield Select(AUDITOR_SELECTIONS, value=value['auditor_selection'], allow_blank=False,
