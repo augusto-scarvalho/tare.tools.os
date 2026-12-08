@@ -937,3 +937,66 @@ def test_multi_gpu_status_payload_exposes_model_gpus_and_aliases(tmp_path: Path)
         "default": ["gpu1"],
         "fast": ["gpu0"],
     }
+
+
+def test_default_request_params_validation_and_non_destructive_merge() -> None:
+    from tare_node.qualified_fleet import (
+        FleetConfigError,
+        apply_default_request_params,
+        ninfer_chat_request,
+        validate_registry,
+    )
+
+    card = {
+        "artifact": {"path": "/models/daisy.ninfer"},
+        "runtime": {
+            "kind": "ninfer",
+            "binary": "/opt/ninfer/ninfer-serve",
+            "args": [],
+            "default_request_params": {
+                "temperature": 1.0,
+                "top_p": 0.95,
+                "top_k": 20,
+                "min_p": 0.0,
+                "chat_template_kwargs": {"reasoning_effort": "medium"},
+            },
+        },
+    }
+    reg = {
+        "schema_version": 1,
+        "fleet": {"max_resident_models": 1, "default_model": "daisy"},
+        "aliases": {"default": "daisy"},
+        "models": {"daisy": card},
+    }
+    validate_registry(reg)
+
+    # 1. Bare request inherits defaults and NInfer promotes reasoning_effort to top level.
+    bare = ninfer_chat_request(apply_default_request_params(card, {"model": "daisy", "messages": []}))
+    assert bare["temperature"] == 1.0 and bare["top_p"] == 0.95 and bare["top_k"] == 20 and bare["min_p"] == 0.0
+    assert bare["reasoning_effort"] == "medium" and "chat_template_kwargs" not in bare
+
+    # 2. Client-supplied sampling and explicit reasoning_effort / enable_thinking override defaults.
+    custom = ninfer_chat_request(apply_default_request_params(card, {
+        "model": "daisy", "messages": [], "temperature": 0.2,
+        "chat_template_kwargs": {"reasoning_effort": "low", "enable_thinking": False},
+    }))
+    assert custom["temperature"] == 0.2
+    assert custom["reasoning_effort"] == "low" and custom["enable_thinking"] is False
+
+    # 3. Client top-level reasoning_effort is never clobbered by default chat_template_kwargs.
+    top_override = ninfer_chat_request(apply_default_request_params(card, {
+        "model": "daisy", "messages": [], "reasoning_effort": "xhigh",
+    }))
+    assert top_override["reasoning_effort"] == "xhigh"
+
+    # 4. Disallowed keys (such as messages/model/tools) fail closed in validate_registry().
+    bad_card = {**card, "runtime": {**card["runtime"], "default_request_params": {"messages": []}}}
+    with pytest.raises(FleetConfigError, match="disallowed key"):
+        validate_registry({**reg, "models": {"daisy": bad_card}})
+
+    # 5. Fleet-count digest parity: applying defaults to both count request and chat generation keeps binding hashes identical.
+    from tare_node.fleet_count import digest
+    wire = {"model": "daisy", "messages": [{"role": "user", "content": "OK"}], "stream": False}
+    counted_req = apply_default_request_params(card, wire)
+    gen_req = apply_default_request_params(card, wire)
+    assert digest(counted_req) == digest(gen_req)

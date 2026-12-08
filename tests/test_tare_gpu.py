@@ -199,3 +199,27 @@ def test_multi_gpu_describe_and_per_model_busy_routing(monkeypatch):
     # Malformed model_gpus entry fails closed.
     status['model_gpus']['bad'] = ['gpu99']
     assert turn_engine.local_gpu_busy(dep('bad')).diagnostic['code'] == 'RESOURCE_OBSERVATION_INVALID'
+
+    # Rolling-upgrade multi-GPU gateway exposing `gpus` WITHOUT `model_gpus`:
+    # default GPU (gpu1) is FREE while secondary GPU (gpu0) is BUSY -> MUST fail safe as GPU_BUSY!
+    legacy_multi = {
+        'current_model': None,
+        'gpu_coordination': {
+            'enabled': True,
+            'multi_gpu': True,
+            'default_gpu': 'gpu1',
+            'held': False,
+            'owner': None,
+            'queue': [],
+            'gpus': {
+                'gpu0': {'enabled': True, 'held': True, 'owner': {'kind': 'image', 'reason': 'job'}, 'queue': []},
+                'gpu1': {'enabled': True, 'held': False, 'owner': None, 'queue': []},
+            },
+        },
+    }
+    monkeypatch.setattr('urllib.request.urlopen', lambda url, timeout: io.StringIO(json.dumps(legacy_multi)))
+    assert turn_engine.local_gpu_busy(dep('swift27b')) == turn_engine.GPU_BUSY
+    assert turn_engine.local_gpu_busy(dep('qwen38-gsq')) == turn_engine.GPU_BUSY
+    # Once all GPUs are free, legacy multi-GPU gateway returns None.
+    legacy_multi['gpu_coordination']['gpus']['gpu0'] = {'enabled': True, 'held': False, 'owner': None, 'queue': []}
+    assert turn_engine.local_gpu_busy(dep('swift27b')) is None
