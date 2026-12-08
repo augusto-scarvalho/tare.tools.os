@@ -1,17 +1,19 @@
-"""I2I-01 / I2I-02 / I2I-03 scoped incumbent N -> N+1 rotation contract, CAS/freeze/replay/rollback ledger,
-and read-only paired shadow/canary qualification.
+"""I2I-01 / I2I-02 / I2I-03 / I2I-05 scoped incumbent N -> N+1 rotation contract, CAS/freeze/replay/rollback
+ledger, capability-aware paired shadow/canary qualification, and isolated multi-scope registry.
 
 Composes existing custody primitives (`compute_plane.native_journal.custody_lock`) without creating
 any autonomous promotion daemon or bypassing explicit operator confirmation (`auto_adopt` is forbidden).
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import re
+import threading
 import time
 
 from compute_plane.native_journal import custody_lock
@@ -24,19 +26,40 @@ _HEX64 = re.compile(r'^[0-9a-f]{64}$')
 _SAFE_ID = re.compile(r'^[A-Za-z0-9._:/-]{1,128}$')
 
 
+_PATH_LOCKS_GUARD = threading.Lock()
+_PATH_LOCKS: dict[Path, threading.Lock] = {}
+
+
+@contextlib.contextmanager
+def _ledger_lock(root: Path):
+    key = Path(root).resolve()
+    with _PATH_LOCKS_GUARD:
+        tlock = _PATH_LOCKS.get(key)
+        if tlock is None:
+            tlock = threading.Lock()
+            _PATH_LOCKS[key] = tlock
+    with tlock, custody_lock(root):
+        yield
+
+
 def _sha256(obj) -> str:
     return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()
 
 
 def _atomic_write_json(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + f'.{os.getpid()}.tmp')
+    tmp = path.with_suffix(path.suffix + f'.{os.getpid()}.{threading.get_ident()}.{time.monotonic_ns()}.tmp')
     payload = json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False).encode('utf-8')
-    with tmp.open('wb') as fh:
-        fh.write(payload)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    try:
+        with tmp.open('wb') as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
     if hasattr(os, 'O_DIRECTORY'):
         try:
             dir_fd = os.open(str(path.parent), os.O_RDONLY | os.O_DIRECTORY)
@@ -60,6 +83,15 @@ def _check_sha(value, label: str) -> str:
     return value
 
 
+def _normalize_capabilities(value, label: str) -> list[str]:
+    if not isinstance(value, (list, tuple, set, frozenset)):
+        raise ValueError(f'I2I_INVALID_{label.upper()}: expected sequence of capability names')
+    cleaned: list[str] = []
+    for item in value:
+        cleaned.append(_check_id(item, label))
+    return sorted(set(cleaned))
+
+
 def build_transition_spec(
     *,
     transition_id: str,
@@ -71,8 +103,9 @@ def build_transition_spec(
     expected_generation: int,
     canary_percent: int = 10,
     auto_adopt: bool = False,
+    required_capabilities: list[str] | tuple[str, ...] | None = None,
 ) -> dict:
-    """I2I-01: Build and validate an immutable N -> N+1 transition specification (zero auto-adoption)."""
+    """I2I-01 / I2I-05: Build and validate an immutable N -> N+1 transition specification (zero auto-adoption)."""
     if auto_adopt is not False:
         raise ValueError('I2I_AUTO_ADOPT_FORBIDDEN: transitions require explicit operator confirmation')
     tid = _check_id(transition_id, 'transition_id')
@@ -87,6 +120,7 @@ def build_transition_spec(
         raise ValueError('I2I_INVALID_EXPECTED_GENERATION')
     if type(canary_percent) is not int or not (1 <= canary_percent <= 50):
         raise ValueError('I2I_INVALID_CANARY_PERCENT: must be integer in 1..50')
+    req_caps = _normalize_capabilities(required_capabilities, 'required_capabilities') if required_capabilities is not None else None
     spec = {
         'schema': SPEC_SCHEMA,
         'transition_id': tid,
@@ -99,6 +133,8 @@ def build_transition_spec(
         'canary_percent': canary_percent,
         'auto_adopt': False,
     }
+    if req_caps:
+        spec['required_capabilities'] = req_caps
     spec['spec_sha256'] = _sha256({k: v for k, v in spec.items() if k != 'spec_sha256'})
     return spec
 
@@ -116,6 +152,7 @@ def validate_transition_spec(spec: dict) -> dict:
         expected_generation=spec.get('expected_generation'),
         canary_percent=spec.get('canary_percent', 10),
         auto_adopt=spec.get('auto_adopt', False),
+        required_capabilities=spec.get('required_capabilities'),
     )
     if spec.get('spec_sha256') != rebuilt['spec_sha256']:
         raise ValueError('I2I_SPEC_DIGEST_MISMATCH')
@@ -130,6 +167,7 @@ def evaluate_shadow_canary(
     max_error_delta: float = 0.02,
     max_latency_ratio: float = 1.50,
     min_quality_delta: float = 0.0,
+    candidate_capabilities: list[str] | tuple[str, ...] | set[str] | None = None,
 ) -> dict:
     """I2I-03: Read-only paired shadow qualification producing a bounded canary/rollback verdict.
 
@@ -218,8 +256,22 @@ def evaluate_shadow_canary(
     )
     qual_delta = round(raw_qual_delta, 4) if raw_qual_delta is not None else None
 
+    req_caps = list(valid_spec.get('required_capabilities') or [])
+    missing_caps: list[str] = []
+    if req_caps:
+        if candidate_capabilities is None:
+            missing_caps = list(req_caps)
+        else:
+            cand_caps = set(_normalize_capabilities(candidate_capabilities, 'candidate_capabilities'))
+            missing_caps = [cap for cap in req_caps if cap not in cand_caps]
+    elif candidate_capabilities is not None:
+        _normalize_capabilities(candidate_capabilities, 'candidate_capabilities')
+
     reasons: list[str] = []
-    if cand_vetoes > 0:
+    if missing_caps:
+        verdict = 'ROLLBACK'
+        reasons.append(f"missing_capabilities={','.join(missing_caps)}")
+    elif cand_vetoes > 0:
         verdict = 'ROLLBACK'
         reasons.append(f'candidate_hard_vetoes={cand_vetoes}')
     elif n < min_pairs:
@@ -261,6 +313,9 @@ def evaluate_shadow_canary(
         'verdict': verdict,
         'reasons': reasons,
     }
+    if req_caps:
+        report['required_capabilities'] = req_caps
+        report['missing_capabilities'] = missing_caps
     report['qualification_sha256'] = _sha256({k: v for k, v in report.items() if k != 'qualification_sha256'})
     return report
 
@@ -275,8 +330,36 @@ class RotationLedger:
     def _load_unlocked(self) -> dict:
         if not self.state_path.is_file():
             raise ValueError('I2I_LEDGER_UNINITIALIZED')
-        data = json.loads(self.state_path.read_text(encoding='utf-8'))
-        if not isinstance(data, dict) or data.get('schema') != STATE_SCHEMA:
+        try:
+            data = json.loads(self.state_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError) as exc:
+            raise ValueError(f'I2I_STATE_CORRUPT: {exc}') from exc
+        if (not isinstance(data, dict) or data.get('schema') != STATE_SCHEMA
+                or type(data.get('generation')) is not int or data['generation'] < 1
+                or data.get('phase') not in ('INCUMBENT', 'CANARY')
+                or type(data.get('frozen')) is not bool
+                or not isinstance(data.get('applied_transitions'), dict)
+                or not isinstance(data.get('applied_promotions'), dict)
+                or not isinstance(data.get('history'), list)):
+            raise ValueError('I2I_STATE_SCHEMA_INVALID')
+        _check_id(data.get('scope'), 'scope')
+        _check_id(data.get('active_id'), 'active_id')
+        _check_sha(data.get('active_sha256'), 'active_sha256')
+        prev_id, prev_sha = data.get('previous_id'), data.get('previous_sha256')
+        if (prev_id is None) != (prev_sha is None):
+            raise ValueError('I2I_STATE_SCHEMA_INVALID')
+        if prev_id is not None:
+            _check_id(prev_id, 'previous_id')
+            _check_sha(prev_sha, 'previous_sha256')
+        if data['phase'] == 'CANARY':
+            canary = data.get('canary')
+            if not isinstance(canary, dict):
+                raise ValueError('I2I_STATE_SCHEMA_INVALID')
+            _check_id(canary.get('transition_id'), 'canary_transition_id')
+            _check_sha(canary.get('spec_sha256'), 'canary_spec_sha256')
+            _check_id(canary.get('candidate_id'), 'canary_candidate_id')
+            _check_sha(canary.get('candidate_sha256'), 'canary_candidate_sha256')
+        elif data.get('canary') is not None:
             raise ValueError('I2I_STATE_SCHEMA_INVALID')
         return data
 
@@ -285,7 +368,7 @@ class RotationLedger:
         inc_id = _check_id(incumbent_id, 'incumbent_id')
         inc_sha = _check_sha(incumbent_sha256, 'incumbent_sha256')
         self.root.mkdir(parents=True, exist_ok=True)
-        with custody_lock(self.root):
+        with _ledger_lock(self.root):
             if self.state_path.is_file():
                 existing = self._load_unlocked()
                 if (existing['scope'] == sc and existing['active_id'] == inc_id
@@ -318,13 +401,13 @@ class RotationLedger:
             return state
 
     def state(self) -> dict:
-        with custody_lock(self.root):
+        with _ledger_lock(self.root):
             return self._load_unlocked()
 
     def freeze(self, *, reason: str, expected_generation: int) -> dict:
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError('I2I_FREEZE_REASON_REQUIRED')
-        with custody_lock(self.root):
+        with _ledger_lock(self.root):
             st = self._load_unlocked()
             if st['generation'] != expected_generation:
                 raise ValueError(f"I2I_CAS_CONFLICT: expected generation {expected_generation}, found {st['generation']}")
@@ -345,7 +428,7 @@ class RotationLedger:
             raise ValueError('I2I_OPERATOR_CONFIRMATION_REQUIRED')
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError('I2I_UNFREEZE_REASON_REQUIRED')
-        with custody_lock(self.root):
+        with _ledger_lock(self.root):
             st = self._load_unlocked()
             if st['generation'] != expected_generation:
                 raise ValueError(f"I2I_CAS_CONFLICT: expected generation {expected_generation}, found {st['generation']}")
@@ -385,7 +468,7 @@ class RotationLedger:
                 or qualification.get('auto_adopted') is not False):
             raise ValueError('I2I_QUALIFICATION_INCONSISTENT_INVARIANTS')
 
-        with custody_lock(self.root):
+        with _ledger_lock(self.root):
             st = self._load_unlocked()
             # Idempotent replay check before CAS/freeze checks so identical retries return the recorded receipt.
             prev_rec = st['applied_transitions'].get(valid['transition_id'])
@@ -438,7 +521,7 @@ class RotationLedger:
         if operator_confirmed is not True:
             raise ValueError('I2I_OPERATOR_CONFIRMATION_REQUIRED')
         tid = _check_id(transition_id, 'transition_id')
-        with custody_lock(self.root):
+        with _ledger_lock(self.root):
             st = self._load_unlocked()
             promotions = st.setdefault('applied_promotions', {})
             if tid in promotions:
@@ -479,7 +562,7 @@ class RotationLedger:
         """I2I-02: Emergency rollback allowed EVEN WHEN FROZEN. Restores prior pinned incumbent atomically."""
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError('I2I_ROLLBACK_REASON_REQUIRED')
-        with custody_lock(self.root):
+        with _ledger_lock(self.root):
             st = self._load_unlocked()
             if st['generation'] != expected_generation:
                 raise ValueError(f"I2I_CAS_CONFLICT: expected generation {expected_generation}, found {st['generation']}")
@@ -518,3 +601,82 @@ class RotationLedger:
             st['history'].append(receipt)
             _atomic_write_json(self.state_path, st)
             return receipt
+
+
+class ScopedRotationRegistry:
+    """I2I-05: Manage independent RotationLedger instances across multiple scopes under one root directory.
+
+    Each scope gets a collision-free isolated directory (`<slug>-<sha256(scope)[:12]>`) with its own
+    custody lock and durable state file. Corrupting or freezing one scope never blocks other scopes.
+    """
+
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        self.scopes_root = self.root / 'scopes'
+
+    def scope_dir(self, scope: str) -> Path:
+        sc = _check_id(scope, 'scope')
+        if '..' in sc.split('/'):
+            raise ValueError(f'I2I_INVALID_SCOPE: {scope!r}')
+        slug = re.sub(r'[^A-Za-z0-9._-]+', '_', sc).strip('._-')[:48] or 'scope'
+        digest = hashlib.sha256(sc.encode('utf-8')).hexdigest()[:12]
+        return self.scopes_root / f'{slug}-{digest}'
+
+    def ledger(self, scope: str) -> RotationLedger:
+        return RotationLedger(self.scope_dir(scope))
+
+    def inspect_scopes(self) -> dict:
+        """Read-only snapshot of every scope directory under `scopes_root`, surfacing any corrupt ledgers explicitly."""
+        scopes: list[dict] = []
+        corrupt: list[dict] = []
+        if not self.scopes_root.is_dir():
+            return {'scopes': scopes, 'corrupt': corrupt}
+        for entry in sorted(self.scopes_root.iterdir(), key=lambda p: p.name):
+            if not entry.is_dir():
+                continue
+            led = RotationLedger(entry)
+            if not led.state_path.is_file():
+                continue
+            try:
+                st = led.state()
+            except (ValueError, OSError) as exc:
+                corrupt.append({'dir': entry.name, 'error': str(exc)})
+                continue
+            canary = st.get('canary') if isinstance(st.get('canary'), dict) else None
+            scopes.append({
+                'scope': st['scope'],
+                'generation': st['generation'],
+                'phase': st['phase'],
+                'frozen': st['frozen'],
+                'freeze_reason': st.get('freeze_reason'),
+                'active_id': st['active_id'],
+                'active_sha256': st['active_sha256'],
+                'canary_candidate_id': canary.get('candidate_id') if canary else None,
+            })
+        scopes.sort(key=lambda row: row['scope'])
+        return {'scopes': scopes, 'corrupt': corrupt}
+
+    def list_scopes(self) -> list[dict]:
+        return self.inspect_scopes()['scopes']
+
+    def freeze_all(self, *, reason: str) -> dict:
+        """Emergency operator circuit-breaker freezing every initialized scope independently."""
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError('I2I_FREEZE_REASON_REQUIRED')
+        frozen: list[dict] = []
+        errors: list[dict] = []
+        if not self.scopes_root.is_dir():
+            return {'frozen': frozen, 'errors': errors}
+        for entry in sorted(self.scopes_root.iterdir(), key=lambda p: p.name):
+            if not entry.is_dir():
+                continue
+            led = RotationLedger(entry)
+            if not led.state_path.is_file():
+                continue
+            try:
+                st = led.state()
+                updated = led.freeze(reason=reason, expected_generation=st['generation'])
+                frozen.append({'scope': updated['scope'], 'generation': updated['generation'], 'frozen': updated['frozen']})
+            except (ValueError, OSError) as exc:
+                errors.append({'dir': entry.name, 'error': str(exc)})
+        return {'frozen': frozen, 'errors': errors}
