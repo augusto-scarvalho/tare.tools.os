@@ -21,9 +21,10 @@ def node_view(value):
 @pytest.fixture
 def node(monkeypatch):
     """The node's fleet API, in memory: what it was sent, with which token."""
-    state = {'fleet': {'default': 'qwen38-gsq', 'models': ['qwen38-gsq'], 'custom': {}}, 'tokens': []}
+    state = {'fleet': {'default': 'qwen38-gsq', 'models': ['qwen38-gsq'], 'custom': {}}, 'tokens': [], 'status': None}
     monkeypatch.setenv('TARE_LOCAL_GATEWAY', ORIGIN)
     monkeypatch.setattr(fleet, 'view', lambda origin: node_view(state['fleet']))
+    monkeypatch.setattr(fleet, 'status', lambda origin, timeout=3: state['status'])
     def save(origin, token, value):
         state['tokens'].append(token)
         state['fleet'] = value
@@ -144,4 +145,110 @@ def test_fleet_in_the_tui_shows_the_catalog_first_and_saves_on_the_node(tmp_path
             assert not app.backend.launches
             await pilot.press('escape')
             assert app.screen is not panel
+    asyncio.run(scenario())
+
+
+def test_fleet_cli_and_tui_display_multigpu_status_and_refresh(tmp_path, node, capsys):
+    from textual.widgets import Button, Checkbox, Static
+    from relay.console_fleet import FleetPanel
+    from relay.native_console import WorkConsole
+    from test_native_console import FakeBackend
+
+    node['fleet'] = {
+        'default': 'qwen38-gsq',
+        'models': ['qwen38-gsq'],
+        'custom': {'daisyrose-27b': {'artifact': {'path': '/models/daisy.ninfer'}, 'runtime': {'args': ['--devices', '1,0']}}},
+    }
+    node['status'] = {
+        'gpu_coordination': {
+            'multi_gpu': True,
+            'gpus': {
+                'gpu0': {'held': True, 'owner': {'kind': 'image', 'request_id': 'job-1', 'reason': 'comfyui'}, 'eta_seconds': 42},
+                'gpu1': {'held': False, 'owner': None, 'eta_seconds': None},
+            },
+        },
+        'resident_slots': {
+            'gpu0': None,
+            'gpu1': {'model': 'qwen38-gsq', 'healthy': True},
+        },
+        'model_gpus': {
+            'qwen38-gsq': ['gpu1'],
+            'hauhaucs': ['gpu1'],
+            'daisyrose-27b': ['gpu0', 'gpu1'],
+        },
+    }
+
+    assert fleet.main([]) == 0
+    cli_out = capsys.readouterr().out
+    assert 'GPUs · gpu0: held by comfyui ~42s (idle) · gpu1: free (qwen38-gsq loaded)' in cli_out
+    assert 'qwen38-gsq' in cli_out and ' · gpu1' in cli_out
+    assert 'daisyrose-27b /models/daisy.ninfer --devices 1,0  [gpu0+gpu1]' in cli_out
+
+    async def scenario():
+        app = WorkConsole(tmp_path, backend=FakeBackend(), initial_mode='assistant')
+        async with app.run_test(size=(130, 44)) as pilot:
+            await app.workers.wait_for_complete()
+            assert app.dispatch_conversation_command('/fleet', '')
+            panel = app.screen
+            assert isinstance(panel, FleetPanel)
+            for _ in range(50):
+                await pilot.pause(0.05)
+                if not panel.query_one('#fleet-save', Button).disabled:
+                    break
+            gpu_widget = panel.query_one('#fleet-gpus', Static)
+            assert 'gpu0: held by comfyui ~42s (idle)' in str(gpu_widget.render())
+            assert 'gpu1: free (qwen38-gsq loaded)' in str(gpu_widget.render())
+            boxes = list(panel.query(Checkbox))
+            assert 'gpu1' in str(boxes[0].label)
+
+            # Unsaved edit survives Refresh while GPU occupancy updates live.
+            boxes[1].value = True
+            node['status']['gpu_coordination']['gpus']['gpu0'] = {'held': False, 'owner': None, 'eta_seconds': None}
+            node['status']['resident_slots']['gpu0'] = {'model': 'swift27b', 'healthy': True}
+            await pilot.click('#fleet-refresh')
+            for _ in range(50):
+                await pilot.pause(0.05)
+                if 'Refreshed' in str(panel.query_one('#fleet-status', Static).render()):
+                    break
+            assert 'gpu0: free (swift27b loaded)' in str(panel.query_one('#fleet-gpus', Static).render())
+            assert panel.query_one('#fleet-model-1', Checkbox).value is True
+            await pilot.press('escape')
+    asyncio.run(scenario())
+
+
+def test_fleet_refresh_recovers_after_initial_gateway_failure(tmp_path, monkeypatch):
+    from textual.widgets import Button
+    from relay.console_fleet import FleetPanel
+    from relay.native_console import WorkConsole
+    from test_native_console import FakeBackend
+
+    state = {'online': False}
+    monkeypatch.setenv('TARE_LOCAL_GATEWAY', ORIGIN)
+    def flaky_view(origin):
+        if not state['online']:
+            raise OSError('offline')
+        return node_view({'default': 'qwen38-gsq', 'models': ['qwen38-gsq'], 'custom': {}})
+    monkeypatch.setattr(fleet, 'view', flaky_view)
+    monkeypatch.setattr(fleet, 'status', lambda origin, timeout=3: None)
+
+    async def scenario():
+        app = WorkConsole(tmp_path, backend=FakeBackend(), initial_mode='assistant')
+        async with app.run_test(size=(130, 44)) as pilot:
+            await app.workers.wait_for_complete()
+            assert app.dispatch_conversation_command('/fleet', '')
+            panel = app.screen
+            for _ in range(50):
+                await pilot.pause(0.05)
+                if 'did not show its fleet' in str(panel.query_one('#fleet-status').render()):
+                    break
+            assert panel.query_one('#fleet-refresh', Button).disabled is False
+            assert panel.query_one('#fleet-save', Button).disabled is True
+            state['online'] = True
+            await pilot.click('#fleet-refresh')
+            for _ in range(50):
+                await pilot.pause(0.05)
+                if not panel.query_one('#fleet-save', Button).disabled:
+                    break
+            assert panel.query_one('#fleet-save', Button).disabled is False
+            await pilot.press('escape')
     asyncio.run(scenario())
