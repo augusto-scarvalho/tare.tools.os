@@ -1115,4 +1115,3 @@ def test_multi_gpu_zero_wait_reserve_probes_all_idle_gpus_and_unwinds_on_content
     finally:
         holder.terminate()
         holder.wait(timeout=5)
-
