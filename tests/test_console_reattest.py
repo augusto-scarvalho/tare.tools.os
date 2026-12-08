@@ -106,7 +106,8 @@ def test_the_button_asks_and_cancel_or_escape_change_nothing(tmp_path):
                 button.focus()
                 await until(pilot, lambda: app.focused is button and not button.has_class('-active'))
                 await pilot.press('enter')  # keyboard only: the focused button asks
-                await until(pilot, lambda: isinstance(app.screen, ReattestPanel))
+                await until(pilot, lambda: (isinstance(app.screen, ReattestPanel)
+                                            and app.focused is not None and app.focused.id == 'reattest-cancel'))
                 assert app.focused.id == 'reattest-cancel'
                 assert 'kept aside' in str(app.screen.query(Static).first().render())
                 assert 'new model calls' in str(app.screen.query(Static).first().render())

@@ -267,6 +267,8 @@ def test_guidance_in_the_tui_shows_before_and_after_and_settles_each_change(tmp_
             await pilot.click('#guidance-remove')
             await pilot.pause()
             assert guidance.vendor_choices('cli://claude')['context:userEmail'] is None
+            assert 'New sessions use it.' in str(panel.query_one('#guidance-status').render())
+            assert 'next turn' not in str(panel.query_one('#guidance-status').render())
             assert "-The user's email address is <account email>." in diff.query_one(Static).content.code
             await pilot.click('#guidance-default')
             await pilot.pause()

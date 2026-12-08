@@ -300,7 +300,8 @@ def test_work_host_verifier_honors_time_scope_and_keeps_mediation(host_verifier,
     assert result.returncode==0 and result.stdout==verifier.output
     wall=verifier.calls[0][1]['timeout']
     if math.isfinite(parent_seconds):
-        assert 990<wall<=1000  # the Work's own clock: the unattended ceiling (2 h) is longer
+        # Allow tiny IEEE 754 float jitter from (t0 + parent_seconds) - t0 on Windows monotonic clocks.
+        assert 990 < wall <= 1000 + 1e-6  # the Work's own clock: the unattended ceiling (2 h) is longer
     else:
         assert math.isinf(wall)
     from relay import work_units
