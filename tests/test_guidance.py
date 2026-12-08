@@ -974,3 +974,93 @@ def test_conditional_common_texts_validation_and_session_evaluation(setup):  # n
     res2_retry = native_agent.run_session(None, None, custody, resume=True, follow_up='Turn 2.', message_id='m2',
                                           client=c2_retry, local_counter=c2_retry)
     assert res2_retry['status'] == 'PROPOSED'
+
+
+def test_tare_guidance_cli_status_show_reset_and_session_vendor_freeze(setup, monkeypatch, capsys):
+    import tare_ops
+    from relay import native_generation
+
+    # 1. CLI status/show/reset round-trip through tare_ops dispatcher.
+    assert tare_ops.main(['guidance', 'status', '--json']) == 0
+    st = json.loads(capsys.readouterr().out)
+    assert st['counts']['vendor_choices'] == 0 and st['counts']['customized_os_prompts'] == 0
+
+    guidance.save('os_prompt#heads_up#system', 'CLI_CUSTOM_PROMPT')
+    assert tare_ops.main(['guidance', 'show', '--changed', '--json']) == 0
+    changed = json.loads(capsys.readouterr().out)
+    assert any(r['id'] == 'os_prompt#heads_up#system' for r in changed)
+
+    assert tare_ops.main(['guidance', 'show', 'os_prompt#heads_up#system']) == 0
+    assert 'CLI_CUSTOM_PROMPT' in capsys.readouterr().out
+
+    assert tare_ops.main(['guidance', 'show', 'os_prompt#nonexistent#x']) == 1
+    capsys.readouterr()
+
+    assert tare_ops.main(['guidance', 'reset', 'os_prompt#heads_up#system']) == 0
+    capsys.readouterr()
+    assert tare_ops.main(['guidance', 'status', '--json']) == 0
+    assert json.loads(capsys.readouterr().out)['counts']['customized_os_prompts'] == 0
+
+    # 2. Per-session freezing of vendor guidance block choices: mid-session /guidance edits do not drift active sessions.
+    config, custody, _repo = setup
+    guidance._write(guidance.readings_path(), {
+        'schema': guidance.READING_SCHEMA,
+        'cli://claude': {
+            'cli': 'Claude Code', 'cli_version': '2.1.331', 'mode': 'without_tokens', 'read_at': '2026-12-08T00:00:00Z',
+            'items': {
+                'attachment:date': {'id': 'attachment:date', 'text': 'Today is <date>.', 'controls': ['remove', 'replace'],
+                                    'sha256': guidance.digest('Today is <date>.')},
+                'context:email': {'id': 'context:email', 'text': 'Email <account email>', 'controls': ['remove'],
+                                  'sha256': guidance.digest('Email <account email>')},
+            },
+        },
+    })
+    guidance.save('vendor#cli://claude#attachment:date', None)  # frozen choice at session start
+    import sys
+    cli_dep = {
+        'id': 'claude-cli-test',
+        'runner': 'native-http',
+        'model': 'fixture',
+        'native_counter_protocol': 'utf8-envelope-estimate-v1',
+        'native_profile': {
+            'protocol': 'vendor-cli', 'endpoint': 'cli://claude', 'model': 'fixture',
+            'source': 'test', 'context_window': 200000, 'output_tokens': 8192,
+        },
+        'native_cli': {'executable': sys.executable, 'version': '2.1.331'},
+    }
+    captured_vg = []
+
+    class FakeVendorClient(Client):
+        def __init__(self, endpoint, **kw):
+            captured_vg.append(kw.get('vendor_guidance'))
+            super().__init__(steps=[('tare_deliver', {'summary': 'ok'})], protocol='openai-chat')
+            self.endpoint = endpoint
+
+    monkeypatch.setattr('compute_plane.native_cli.VendorCliClient', FakeVendorClient)
+    monkeypatch.setattr('relay.environment.allows', lambda dep: (True, None))
+    monkeypatch.setattr('relay.execution_scope.require', lambda dep, role=None: None)
+    monkeypatch.setattr('compute_plane.vendor_cli_sandbox.resolve_sandbox_mode', lambda: 'off')
+
+    # Turn 1 freezes {'attachment:date': None}.
+    res1 = native_agent.run_session(config, cli_dep, custody, 'Turn 1.', accept_messages=True)
+    assert res1['status'] == 'PROPOSED'
+    saved_state = json.loads((custody / 'native-agent.json').read_text(encoding='utf-8'))
+    assert saved_state['frozen_vendor_guidance'] == {'attachment:date': None}
+    assert captured_vg[-1] == {'attachment:date': None}
+
+    # Edit /guidance mid-session (add context:email removal + reset attachment:date).
+    guidance.reset('vendor#cli://claude#attachment:date')
+    guidance.save('vendor#cli://claude#context:email', None)
+    assert guidance.vendor_choices('cli://claude') == {'context:email': None}
+
+    # Resuming the active session STILL uses the frozen vendor guidance {'attachment:date': None}!
+    res2 = native_agent.run_session(None, None, custody, resume=True, follow_up='Turn 2.', message_id='m2')
+    assert res2['status'] == 'PROPOSED'
+    assert captured_vg[-1] == {'attachment:date': None}
+
+    # Calling inference_client directly with explicit override validates and rejects unknown keys fail-closed.
+    from compute_plane.native_models import ModelProfile
+    prof = ModelProfile(**cli_dep['native_profile'])
+    with pytest.raises(ValueError):
+        native_generation.inference_client(cli_dep, prof, credential=None,
+                                           vendor_guidance_override={'bad:block': 'not-allowed'})

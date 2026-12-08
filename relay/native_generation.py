@@ -172,10 +172,11 @@ def session_streaming(state, deployment, root):
 
 
 def inference_client(deployment, profile, *, credential, metadata_only=False, context_guidance=False,
-                     strict_guidance=None, **transport):
+                     strict_guidance=None, vendor_guidance_override=None, **transport):
     """Compose inference/auth only; the caller retains all agent execution. `context_guidance`: the call carries the
     common text Context, so a vendor CLI may leave out the blocks it stands for (/guidance). `strict_guidance`: enforce
-    fail-closed Claude mod verification and Codex HTTP-only transport gating (defaults to `guidance.strict_mode()`)."""
+    fail-closed Claude mod verification and Codex HTTP-only transport gating (defaults to `guidance.strict_mode()`).
+    `vendor_guidance_override`: optional per-session frozen vendor guidance choices dict."""
     if not metadata_only:
         from .execution_scope import require
         require(deployment)
@@ -191,6 +192,7 @@ def inference_client(deployment, profile, *, credential, metadata_only=False, co
     if profile.protocol == 'vendor-cli':
         from compute_plane.native_cli import VendorCliClient
         from compute_plane.vendor_cli_sandbox import resolve_sandbox_mode
+        from compute_plane.vendor_guidance import validate as validate_vendor_guidance
         from .cli_qualification import Store  # each machine probes a new CLI release once, not each session
         from .guidance import strict_mode, vendor_choices  # the owner's choices about what this CLI adds on its own (/guidance)
         from .native_limits import SILENCE_SECONDS, streams
@@ -200,9 +202,16 @@ def inference_client(deployment, profile, *, credential, metadata_only=False, co
         if 'sandbox_mode' not in cli_transport:
             cli_transport['sandbox_mode'] = resolve_sandbox_mode()
         strict = strict_mode() if strict_guidance is None else bool(strict_guidance)
+        if vendor_guidance_override is not None:
+            if not isinstance(vendor_guidance_override, dict):
+                raise ValueError('vendor_guidance_override must be a dict')
+            vg = dict(vendor_guidance_override)
+            if vg:
+                validate_vendor_guidance(profile.endpoint, vg)
+        else:
+            vg = vendor_choices(profile.endpoint, context=context_guidance)
         return VendorCliClient(profile.endpoint, **deployment['native_cli'], qualification=Store(profile.endpoint),
-                               vendor_guidance=vendor_choices(profile.endpoint,
-                                                              context=context_guidance),
+                               vendor_guidance=vg,
                                strict_vendor_guidance=strict,
                                silence_seconds=SILENCE_SECONDS if streams(deployment) else None,
                                **cli_transport)
