@@ -181,7 +181,7 @@ def test_fleet_cli_and_tui_display_multigpu_status_and_refresh(tmp_path, node, c
     assert fleet.main([]) == 0
     cli_out = capsys.readouterr().out
     assert 'GPUs · gpu0: held by comfyui ~42s (idle) · gpu1: free (qwen38-gsq loaded)' in cli_out
-    assert 'qwen38-gsq' in cli_out and ' · gpu1' in cli_out
+    assert 'qwen38-gsq     [gpu1]' in cli_out
     assert 'daisyrose-27b /models/daisy.ninfer --devices 1,0  [gpu0+gpu1]' in cli_out
 
     async def scenario():

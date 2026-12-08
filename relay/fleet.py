@@ -156,8 +156,9 @@ def describe(value, live_status=None):
         mark = '*' if card['id'] == default else 'x' if card['id'] in picked else ' '
         roles = ', '.join(card.get('qualified_for') or [])
         gpus = '+'.join(card_gpus(card, live_status))
-        lines.append(f"  [{mark}] {card['id']:<14} {card.get('display_name') or ''}" + (f' · {roles}' if roles else '')
-                     + (f' · {gpus}' if gpus else '')
+        gpu_tag = f' [{gpus}]' if gpus else ''
+        lines.append(f"  [{mark}] {card['id']:<14}{gpu_tag} {card.get('display_name') or ''}"
+                     + (f' · {roles}' if roles else '')
                      + ('' if card.get('on_node') else ' · not on the node'))
     custom = fleet.get('custom') or {}
     model_gpus = live_status.get('model_gpus') if isinstance(live_status, dict) and isinstance(live_status.get('model_gpus'), dict) else {}

@@ -14,8 +14,8 @@ def label(card, live_status=None):
     from .fleet import card_gpus
     roles = ', '.join(card.get('qualified_for') or [])
     gpus = '+'.join(card_gpus(card, live_status))
-    return Text(f"{card['id']} · {card.get('display_name') or ''}" + (f' · {roles}' if roles else '')
-                + (f' · {gpus}' if gpus else '')
+    return Text(f"{card['id']}" + (f' [{gpus}]' if gpus else '') + f" · {card.get('display_name') or ''}"
+                + (f' · {roles}' if roles else '')
                 + ('' if card.get('on_node') else ' · not on the node'))
 
 
