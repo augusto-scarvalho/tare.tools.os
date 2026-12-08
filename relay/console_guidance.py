@@ -174,8 +174,8 @@ class GuidancePanel(SupportPanel):
                     yield TextArea('', soft_wrap=True, id='guidance-text')
                     with VerticalScroll(id='guidance-diff'):  # read-only: a Static, no editor
                         yield Static('', id='guidance-diff-text', markup=False)
-            yield Static('Pick a text to read it. Role guidance changes reach new sessions; vendor blocks change '
-                         'from the next turn.', id='guidance-status', markup=False)
+            yield Static('Pick a text to read it. Changes to role guidance and vendor blocks take effect on new '
+                         'sessions; active sessions keep their initial snapshot.', id='guidance-status', markup=False)
             with Horizontal(classes='panel-actions'):
                 yield Button('Save', id='guidance-save', classes='panel-primary')
                 yield Button('Remove', id='guidance-remove')
@@ -282,8 +282,7 @@ class GuidancePanel(SupportPanel):
             return
         key = self.current
         item = self.items[key]
-        later = ('It applies from the next turn.' if item['owner'] == 'vendor' else
-                 'It applies from the next auxiliary call.' if item.get('group') == 'os_prompt' else
+        later = ('It applies from the next auxiliary call.' if item.get('group') == 'os_prompt' else
                  'New sessions use it.')
         try:
             if event.button.id == 'guidance-add':
