@@ -87,7 +87,7 @@ selection automatically or complete the X5 Work.
 
 ## Qualification and costs
 
-X5 remains `PARTIAL` pending the real economic qualification Q04. The C5 mechanism implementation and the Q05 decision were delivered; a real net gain has not been demonstrated yet. The current technical decision is not to adopt it broadly in this cycle.
+X5 qualification (`SPECGRAPH-COMPLETION-X5`) is complete (`Q-04` measured with real `wrapper_argv` runs alongside `209/209` test-selection tests; `Q-05` decision recorded as `KEEP_FULL_DEFAULT_SCOPED_OPT_IN`). Full mandatory test runs remain the default because scoped selection has not demonstrated broad net savings outside narrow pilot conditions; opt-in scoped pilots remain available under explicit budget and fallback controls.
 
 Observed costs (capture, real runs, confirmations and setup/cleanup), projections and delivery costs are separate fields. Recapture, invalidation, retry, correction and audits must be explicit; missing values are `UNKNOWN`. Reused commands cannot be counted twice. Repeating the same cases measures stability; it does not widen the proof of adoption.
 
