@@ -252,3 +252,80 @@ def test_fleet_refresh_recovers_after_initial_gateway_failure(tmp_path, monkeypa
             assert panel.query_one('#fleet-save', Button).disabled is False
             await pilot.press('escape')
     asyncio.run(scenario())
+
+
+def test_fleet_refresh_clears_stale_gpu_banner_on_timeout_preserving_edits(tmp_path, node, monkeypatch):
+    from textual.widgets import Button, Checkbox, Static
+    from relay.console_fleet import FleetPanel
+    from relay.native_console import WorkConsole
+    from test_native_console import FakeBackend
+
+    live = {
+        'gpu_coordination': {
+            'multi_gpu': True,
+            'gpus': {
+                'gpu0': {'held': False, 'owner': None, 'eta_seconds': None},
+                'gpu1': {'held': False, 'owner': None, 'eta_seconds': None},
+            },
+        },
+        'resident_slots': {'gpu0': None, 'gpu1': {'model': 'qwen38-gsq', 'healthy': True}},
+        'model_gpus': {'qwen38-gsq': ['gpu1'], 'hauhaucs': ['gpu1']},
+    }
+    mode = {'kind': 'ok'}
+
+    def dynamic_status(origin, timeout=3):
+        if mode['kind'] == 'ok':
+            return live
+        if mode['kind'] == 'none':
+            return None
+        raise TimeoutError('gateway timed out')
+
+    monkeypatch.setattr(fleet, 'status', dynamic_status)
+
+    async def scenario():
+        app = WorkConsole(tmp_path, backend=FakeBackend(), initial_mode='assistant')
+        async with app.run_test(size=(130, 44)) as pilot:
+            await app.workers.wait_for_complete()
+            assert app.dispatch_conversation_command('/fleet', '')
+            panel = app.screen
+            assert isinstance(panel, FleetPanel)
+            for _ in range(50):
+                await pilot.pause(0.05)
+                if not panel.query_one('#fleet-save', Button).disabled:
+                    break
+            assert 'gpu1: free (qwen38-gsq loaded)' in str(panel.query_one('#fleet-gpus', Static).render())
+
+            # Make an unsaved edit, then simulate gateway timeout (status() -> None as in real fleet.status).
+            panel.query_one('#fleet-model-1', Checkbox).value = True
+            mode['kind'] = 'none'
+            await pilot.click('#fleet-refresh')
+            for _ in range(50):
+                await pilot.pause(0.05)
+                if 'did not report live GPU status' in str(panel.query_one('#fleet-status', Static).render()):
+                    break
+            banner = str(panel.query_one('#fleet-gpus', Static).render())
+            assert 'gpu1: free' not in banner
+            assert 'stale readout cleared' in banner
+            assert panel.query_one('#fleet-model-1', Checkbox).value is True
+
+            # Recover live status, then simulate direct TimeoutError exception from status().
+            mode['kind'] = 'ok'
+            panel.query_one('#fleet-refresh', Button).press()
+            for _ in range(50):
+                await pilot.pause(0.05)
+                if 'Refreshed GPU status' in str(panel.query_one('#fleet-status', Static).render()):
+                    break
+            assert 'gpu1: free (qwen38-gsq loaded)' in str(panel.query_one('#fleet-gpus', Static).render())
+
+            mode['kind'] = 'raise'
+            panel.query_one('#fleet-refresh', Button).press()
+            for _ in range(50):
+                await pilot.pause(0.05)
+                if 'TimeoutError' in str(panel.query_one('#fleet-status', Static).render()):
+                    break
+            banner = str(panel.query_one('#fleet-gpus', Static).render())
+            assert 'gpu1: free' not in banner
+            assert 'stale readout cleared' in banner
+            assert panel.query_one('#fleet-model-1', Checkbox).value is True
+            await pilot.press('escape')
+    asyncio.run(scenario())
