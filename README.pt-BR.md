@@ -102,7 +102,7 @@ tare.tools.os/
 ├── satellites/
 │   ├── tare.tools.kernel/        (@ 5ed8ca1) # Fronteiras de execução, journals, sessões de terminal
 │   ├── tare.tools.agent-runtime/ (@ f5e9b39) # Loop de agente com limites
-│   ├── tare.tools.specgraph/     (@ 485f6f3) # Grafo de especificação e código do projeto
+│   ├── tare.tools.specgraph/     (@ 83f99e0) # Grafo de especificação e código do projeto
 │   ├── tare.tools.backlog-graph/ (@ 1488178) # Grafo de tarefas com atualização compare-and-swap
 │   └── tare.tools.library/       (@ 10baa05) # Biblioteca técnica e registros de conhecimento
 └── scripts/                                  # Ferramentas de release, CI e manutenção
