@@ -120,6 +120,10 @@ class FleetPanel(SupportPanel):
                 live_status = await asyncio.to_thread(status, self.origin)
             except (OSError, ValueError) as exc:
                 if self.is_mounted:
+                    if self.value is not None:
+                        self.live_status = None
+                        for banner in self.query('#fleet-gpus'):
+                            banner.update('GPUs · status unavailable (stale readout cleared)')
                     self.query_one('#fleet-status', Static).update(
                         f'The model gateway at {self.origin} did not show its fleet: {type(exc).__name__}.')
                 return
@@ -132,6 +136,8 @@ class FleetPanel(SupportPanel):
                 elif summary:
                     scroll = self.query_one('#fleet-scroll', VerticalScroll)
                     await scroll.mount(Static(summary, id='fleet-gpus', classes='fleet-gpus', markup=False), before=0)
+                elif existing:
+                    existing[0].update('GPUs · status unavailable (stale readout cleared)')
                 self.query_one('#fleet-status', Static).update(
                     'Refreshed GPU status (unsaved edits preserved).' if summary
                     else 'Node did not report live GPU status (unsaved edits preserved).')
