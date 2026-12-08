@@ -1066,3 +1066,141 @@ def test_tare_guidance_cli_status_show_reset_and_session_vendor_freeze(setup, mo
     with pytest.raises(ValueError):
         native_generation.inference_client(cli_dep, prof, credential=None,
                                            vendor_guidance_override={'bad:block': 'not-allowed'})
+
+
+def test_real_claude_cli_subprocess_reading_version_change_and_quota_failure(tmp_path, monkeypatch):
+    """End-to-end subprocess + loopback-recorder test of real Claude guidance readings across CLI version
+    upgrades, quota failure preservation, retry-once-per-start recovery, and spend accounting (no mocks of
+    compute_plane.vendor_guidance.read or read_real)."""
+    import os
+    import stat
+    import sys
+    from relay import cli_discovery, provider_spend, turn_engine
+
+    state_file = tmp_path / 'fake_claude_state.json'
+    calls_file = tmp_path / 'fake_claude_calls.jsonl'
+
+    def set_state(data):
+        state_file.write_text(json.dumps(data), encoding='utf-8')
+
+    shim_py = tmp_path / 'fake_claude_cli.py'
+    shim_py.write_text(
+        f"""import json, os, pathlib, sys, urllib.request
+
+STATE = pathlib.Path({str(state_file)!r})
+CALLS = pathlib.Path({str(calls_file)!r})
+cfg = json.loads(STATE.read_text(encoding='utf-8'))
+
+if '--version' in sys.argv:
+    print(f"{{cfg['version']}} (Claude Code)")
+    sys.exit(0)
+
+base_url = os.environ.get('ANTHROPIC_BASE_URL')
+with CALLS.open('a', encoding='utf-8') as fh:
+    fh.write(json.dumps({{'mode': 'loopback' if base_url else 'real', 'version': cfg['version']}}) + '\\n')
+
+if base_url:
+    body = {{
+        'model': 'claude-sonnet-5-5',
+        'system': [{{'type': 'text', 'text': cfg['system_block']}}],
+        'messages': [{{'role': 'user', 'content': 'ping'}}],
+    }}
+    req = urllib.request.Request(
+        base_url.rstrip('/') + '/v1/messages',
+        data=json.dumps(body).encode('utf-8'),
+        headers={{'Content-Type': 'application/json'}},
+        method='POST',
+    )
+    try:
+        urllib.request.urlopen(req, timeout=5)
+    except Exception:
+        pass
+    sys.exit(0)
+
+if cfg.get('quota_error'):
+    print(json.dumps({{'type': 'result', 'is_error': True, 'subtype': 'error_quota_exhausted',
+                      'result': 'Usage limit reached'}}))
+    sys.exit(0)
+
+rec_dir = pathlib.Path.cwd() / 'guidance-record'
+rec_dir.mkdir(parents=True, exist_ok=True)
+(rec_dir / '1.json').write_text(json.dumps({{
+    'kind': 'attachment',
+    'type': 'total_tokens_reminder',
+    'text': cfg['real_reminder'],
+}}), encoding='utf-8')
+print(json.dumps({{
+    'type': 'result',
+    'is_error': False,
+    'subtype': 'success',
+    'usage': {{'input_tokens': 32, 'output_tokens': 5}},
+    'total_cost_usd': 0.0003,
+}}))
+""",
+        encoding='utf-8',
+    )
+    if os.name == 'nt':
+        exe = tmp_path / 'fake-claude.cmd'
+        exe.write_text(f'@echo off\r\n"{sys.executable}" "{shim_py}" %*\r\n', encoding='utf-8')
+    else:
+        exe = tmp_path / 'fake-claude'
+        exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{shim_py}" "$@"\n', encoding='utf-8')
+        exe.chmod(exe.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    monkeypatch.setattr(cli_discovery, 'locate', lambda ep: str(exe) if ep == 'cli://claude' else None)
+    monkeypatch.setattr(
+        turn_engine,
+        'available',
+        lambda name, probe=False: (
+            {
+                'id': name,
+                'native_profile': {'model': 'claude-haiku-5-5', 'endpoint': 'cli://claude'},
+                'native_cli': {'executable': str(exe)},
+            },
+            None,
+        ) if name == 'claude-haiku-5-5-cli' else (None, 'unavailable'),
+    )
+
+    def read_calls():
+        return [json.loads(line) for line in calls_file.read_text(encoding='utf-8').splitlines() if line.strip()]
+
+    # 1. Initial v2.1.330 startup reading: runs real loopback + real subprocess once and records spend.
+    set_state({'version': '2.1.330', 'system_block': 'Claude sys v1', 'real_reminder': 'Budget reminder v1'})
+    r1 = guidance.refresh_readings(('cli://claude',))
+    assert r1['cli://claude']['cli_version'] == '2.1.330'
+    assert r1['cli://claude']['real']['cli_version'] == '2.1.330'
+    assert r1['cli://claude']['real']['items']['attachment:total_tokens_reminder']['text'] == 'Budget reminder v1'
+    assert r1['cli://claude']['real']['spend_recorded'] is True
+    assert len([c for c in read_calls() if c['mode'] == 'real']) == 1
+    assert (provider_spend.folder() / 'provider-spend.jsonl').is_file()
+
+    # 2. Second start on the same CLI version: zero-token only, no second real call.
+    guidance.refresh_readings(('cli://claude',))
+    assert len([c for c in read_calls() if c['mode'] == 'real']) == 1
+
+    # 3. CLI upgrades to v2.1.335 while quota is exhausted: triggers one real call, fails cleanly,
+    # preserves v2.1.330 real items, and records the failure reason for /guidance & tare guidance status.
+    set_state({'version': '2.1.335', 'system_block': 'Claude sys v2', 'real_reminder': 'Budget reminder v2',
+               'quota_error': True})
+    r3 = guidance.refresh_readings(('cli://claude',))
+    assert r3['cli://claude']['cli_version'] == '2.1.335'
+    assert r3['cli://claude']['real']['cli_version'] == '2.1.330'
+    assert r3['cli://claude']['real']['items']['attachment:total_tokens_reminder']['text'] == 'Budget reminder v1'
+    assert 'error_quota_exhausted' in r3['cli://claude']['real']['error']
+    assert len([c for c in read_calls() if c['mode'] == 'real']) == 2
+
+    # 4. Next start after quota recovers on v2.1.335: retries once, clears error, records previous diff.
+    set_state({'version': '2.1.335', 'system_block': 'Claude sys v2', 'real_reminder': 'Budget reminder v2',
+               'quota_error': False})
+    r4 = guidance.refresh_readings(('cli://claude',))
+    real4 = r4['cli://claude']['real']
+    assert real4['cli_version'] == '2.1.335'
+    assert 'error' not in real4
+    rem4 = real4['items']['attachment:total_tokens_reminder']
+    assert rem4['text'] == 'Budget reminder v2'
+    assert rem4['previous']['text'] == 'Budget reminder v1'
+    assert len([c for c in read_calls() if c['mode'] == 'real']) == 3
+
+    # 5. Subsequent start on v2.1.335: no further real call.
+    guidance.refresh_readings(('cli://claude',))
+    assert len([c for c in read_calls() if c['mode'] == 'real']) == 3

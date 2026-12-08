@@ -4,6 +4,7 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Add real subprocess + HTTP loopback end-to-end test coverage for Claude Code CLI real guidance readings across CLI version changes, quota-exhausted failure preservation, retry-once-per-start recovery, and spend accounting (`tests/test_guidance.py`).
 - Place per-model `[gpu]` badges immediately beside model IDs in `/fleet` and `tare fleet` (`relay/console_fleet.py`, `relay/fleet.py`, `tests/test_fleet.py`) so narrow terminals never clip GPU assignments.
 - Show live multi-GPU occupancy, per-model GPU assignments, and an in-panel `Refresh` action in `/fleet` and `tare fleet` (`relay/fleet.py`, `relay/console_fleet.py`, `relay/console_routes.py`, `tests/test_fleet.py`, `contracts/v1/harness_disposition_manifest.json`): query `/v1/fleet/status` best-effort to render per-GPU lease/resident-model status (`gpu0`, `gpu1`), annotate catalog/custom models with their target GPUs (`gpu0`, `gpu1`, `gpu0+gpu1`), and clarify `/routes` multi-GPU skip wording.
 - Bump `satellites/tare.tools.specgraph` pin to `83f99e0` (PR #6: accept and verify Kernel's end-of-file `final_newline` read-envelope boolean in `tests/test_x2_native_context.py`) and sync `README.md` / `README.pt-BR.md`.
