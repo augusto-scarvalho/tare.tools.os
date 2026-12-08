@@ -4,6 +4,7 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Map Windows reparse-point `ValueError` from `_pinned()` to `AdmissionRejected` in `relay/project_admission.py` `preview()` so linked `AGENTS.md` files report consistent fail-closed guidance on both Windows and Linux.
 - Deliver H4 research-frontier specifications and executable invariant suites (`identity-lineage`, `information-survival`, `project-admission`) and synchronize X5 / I2I guides (`docs/guides/IDENTITY_AUTHORITY_BOUNDARIES.md`, `docs/guides/PROJECT_ADMISSION_QUARANTINE.md`, `docs/guides/TEST_SELECTION.md`, `docs/guides/I2I_INCUMBENT_ROTATION.md`, `tests/test_identity_authority_boundaries.py`, `tests/test_information_survival_reconstructability.py`, `tests/test_project_admission_quarantine.py`).
 - Add real subprocess + HTTP loopback end-to-end test coverage for Claude Code CLI real guidance readings across CLI version changes, quota-exhausted failure preservation, retry-once-per-start recovery, and spend accounting (`tests/test_guidance.py`).
 - Place per-model `[gpu]` badges immediately beside model IDs in `/fleet` and `tare fleet` (`relay/console_fleet.py`, `relay/fleet.py`, `tests/test_fleet.py`) so narrow terminals never clip GPU assignments.

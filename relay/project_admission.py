@@ -28,7 +28,9 @@ def preview(project):
         if raw is not None and len(raw) > 16384:
             raise AdmissionRejected('Root AGENTS.md exceeds preview budget. '+REVIEW)
         text = None if raw is None else raw.decode('utf-8')
-    except (OSError, UnicodeError) as exc:
+    except AdmissionRejected:
+        raise
+    except (OSError, UnicodeError, ValueError) as exc:
         raise AdmissionRejected('Root preview unavailable, linked or invalid UTF-8. '+REVIEW) from exc
     return {'project': str(root), 'path': 'AGENTS.md',
             'root_sha256': None if raw is None else hashlib.sha256(raw).hexdigest(),
