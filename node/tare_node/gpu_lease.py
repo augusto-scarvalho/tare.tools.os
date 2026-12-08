@@ -196,9 +196,14 @@ class SharedGpuLease:
             if time.monotonic() - busy_since >= yield_to_image:
                 raise GpuBusy("GPU busy with an image job")
 
-        # First serialize threads in the same process
+        # First serialize threads in the same process. Always try one non-blocking
+        # acquire before checking the deadline so wait=0 (1ms floor) never fails
+        # falsely on an idle lock after prior setup or an earlier GPU's fsync.
         acquired_thread_lock = False
-        while True:
+        give_way()
+        if self._thread_lock.acquire(blocking=False):
+            acquired_thread_lock = True
+        while not acquired_thread_lock:
             if cancelled is not None and cancelled():
                 raise InterruptedError("GPU lease acquisition cancelled while waiting for thread lock")
             give_way()
@@ -746,14 +751,18 @@ class MultiGpuLease:
             acquired_order: list[str] = []
             try:
                 for gid in target:
+                    if cancelled is not None and cancelled():
+                        raise InterruptedError("GPU lease acquisition cancelled before wait")
                     remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError(f"Timed out waiting for GPU lease ({effective_timeout}s)")
+                    # Even if the shared budget elapsed during an earlier GPU's lock/fsync
+                    # (notably wait=0 -> 1ms floor), give each remaining GPU one non-blocking
+                    # probe instead of failing falsely on an idle GPU.
+                    per_gpu_timeout = remaining if remaining > 0 else 0.001
                     rec = stack.enter_context(
                         self.leases[gid].hold(
                             kind,
                             request_id,
-                            timeout=remaining,
+                            timeout=per_gpu_timeout,
                             cancelled=cancelled,
                             reason=reason,
                             yield_to_image=yield_to_image,

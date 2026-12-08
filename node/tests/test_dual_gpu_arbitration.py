@@ -1061,3 +1061,58 @@ def test_per_gpu_remote_reservation_api_and_status_view(tmp_path: Path, monkeypa
     assert status_all["gpu_coordination"]["gpus"]["gpu1"]["reservation"]["name"] == "full"
     assert status_all["gpu_coordination"]["eta_seconds"] == status_all["gpu_coordination"]["reservation"]["seconds_left"]
     gw.release_request(body_all["id"], {"secret": body_all["secret"], "fence": body_all["fence"]})
+
+
+@requires_linux_flock
+def test_multi_gpu_zero_wait_reserve_probes_all_idle_gpus_and_unwinds_on_contention(tmp_path: Path) -> None:
+    l0 = tmp_path / "gpu-0.lock"
+    l1 = tmp_path / "gpu-1.lock"
+    multi = MultiGpuLease({"gpu0": l0, "gpu1": l1}, default_gpu="gpu1", image_gpu="gpu1")
+
+    # 1. Even with wait=0 (1ms floor) across multiple GPUs, real flock+fsync on gpu0 must not
+    # starve gpu1 before gpu1 gets its non-blocking probe.
+    for idx in range(3):
+        rid = f"zero-wait-ok-{idx}"
+        multi.reserve(rid, 30, wait=0, reason="idle-all", gpus="all")
+        try:
+            st = multi.status()
+            assert st["gpus"]["gpu0"]["held"] is True
+            assert st["gpus"]["gpu1"]["held"] is True
+        finally:
+            assert multi.end_reservation(rid) is True
+            assert multi.status()["gpus"]["gpu0"]["held"] is False
+            assert multi.status()["gpus"]["gpu1"]["held"] is False
+
+    # 2. When gpu1 is actually held by another process, wait=0 must fail fast with TimeoutError
+    # AND cleanly unwind gpu0 without leaving a partial lock behind.
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            (
+                f"import sys, time\n"
+                f"sys.path.insert(0, {str(ROOT)!r})\n"
+                f"from tare_node.gpu_lease import SharedGpuLease\n"
+                f"lease = SharedGpuLease({str(l1)!r})\n"
+                "with lease.hold('image', 'ext-gpu1'):\n"
+                "    print('LOCKED', flush=True)\n"
+                "    time.sleep(10)\n"
+            ),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "LOCKED"
+        t0 = time.monotonic()
+        with pytest.raises(TimeoutError):
+            multi.reserve("zero-wait-busy", 30, wait=0, reason="contended", gpus="all")
+        assert time.monotonic() - t0 < 2.0
+        st_after = multi.status()
+        assert st_after["gpus"]["gpu0"]["held"] is False
+        assert st_after["gpus"]["gpu1"]["held"] is True
+    finally:
+        holder.terminate()
+        holder.wait(timeout=5)
+
