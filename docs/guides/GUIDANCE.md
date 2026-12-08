@@ -145,7 +145,7 @@ groups can be used at once, and nothing you have typed or selected is lost when 
 | Layer | Written by | In the panel | Default | When a change applies |
 | --- | --- | --- | --- | --- |
 | Role guidance: the prompt capsules of `relay/prompt_capsules.json` (each role's text, and the texts added to the role text or the first message) | tare | edit, Save | tare's default | new sessions; a session already running keeps the text it started with |
-| Blocks a vendor CLI adds on its own, read from the installed CLI | the vendor | Remove, and Save a replacement where the CLI allows it | the vendor's default | the next turn |
+| Blocks a vendor CLI adds on its own, read from the installed CLI | the vendor | Remove, and Save a replacement where the CLI allows it | the vendor's default | new sessions (frozen at session start in `frozen_vendor_guidance`; off-session calls read the live choice) |
 | tare's transport protocol texts for each CLI | tare | read-only | n/a | n/a |
 
 An edited role text changes the version and the SHA-256 that the session records for its role guidance: the
@@ -281,17 +281,23 @@ to `/guidance`.
   /guidance and choose "Reset everything"". That button deletes the file.
 - Whatever a provider adds on its own servers cannot be seen.
 
+## Command line (`tare guidance`)
+
+Inspect or reset guidance from any terminal without opening the TUI:
+
+- `tare guidance status [--json]`: shows guidance file state, strict mode, customization counts, latest CLI readings, and drift alerts.
+- `tare guidance show [ITEM_ID] [--group GROUP] [--changed] [--json]`: lists items with their mark (`M`/`T`/`D`/`C`/`U`/`-`) or prints one item's full text and metadata.
+- `tare guidance reset <ITEM_ID> | --all`: resets one item or every defaultable choice back to defaults (preserving your own variables and custom common texts).
+
 ## Out of scope
 
 None of these are built:
 
-- a check before dispatch that inspects Claude's final request;
+- a check before dispatch that inspects Claude's final request outside strict mode (`TARE_STRICT_GUIDANCE=1`);
 - an archive of every old vendor text;
 - a "read again" button (a reading happens when the TUI opens);
 - a real reading more often than once per CLI version, or for Codex (its reading without tokens matched a real
   call);
 - blocking a new block by default;
 - editing tare's transport protocol texts, or the fixed sentences `run_session` adds around the role guidance (both are shown read-only in `/guidance`);
-- a `tare guidance` command line;
-- freezing vendor choices per session (the client reads them at the start of each turn);
 - changing any default.

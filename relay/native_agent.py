@@ -668,14 +668,35 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                     instruction = state['instruction'] = instruction + fill(
                         capsule['instruction_append'], guidance_values(owner=owned, model_id=deployment.get(
                             'native_profile', {}).get('model'), model_name=deployment.get('model')))
-            from .guidance import session_snapshot as guidance_session_snapshot, strict_mode as guidance_strict_mode
+            from .guidance import (
+                is_turn_conditional as _is_turn_cond,
+                session_snapshot as guidance_session_snapshot,
+                strict_mode as guidance_strict_mode,
+                vendor_choices as guidance_vendor_choices,
+            )
             _strict_guidance = bool(config.get('strict_guidance')) or guidance_strict_mode()
+            _has_start_context = any(
+                t.get('id') == 'context' and not _is_turn_cond(t)
+                for t in state.get('common_guidance', ())
+            )
+            _start_profile = (deployment or {}).get('native_profile') or {}
+            _start_endpoint = _start_profile.get('endpoint')
+            _frozen_vendor = None
+            if _start_profile.get('protocol') == 'vendor-cli' and isinstance(_start_endpoint, str) and _start_endpoint.startswith('cli://'):
+                try:
+                    _frozen_vendor = guidance_vendor_choices(_start_endpoint, context=_has_start_context)
+                except Exception:
+                    _frozen_vendor = None
+                if _frozen_vendor is not None:
+                    # Freeze vendor CLI block choices at session start so mid-session /guidance edits apply to new sessions only.
+                    state['frozen_vendor_guidance'] = _frozen_vendor
             initial_snap = guidance_session_snapshot(
                 deployment,
                 capsule=state.get('prompt_capsule'),
                 common=state.get('common_guidance', []),
                 variables=state.get('guidance_variables', {}),
-                context=any(t.get('id') == 'context' for t in state.get('common_guidance', ())),
+                context=_has_start_context,
+                vendor_choices_override=_frozen_vendor,
             )
             state['guidance_lineage'] = {
                 'schema': 'tare.tools/guidance-lineage/1',
@@ -836,13 +857,15 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                 context=ctx_flag,
             )
             # Effective guidance actually sent on this resumed invocation: frozen session role/common/variables
-            # combined with the live vendor CLI choices/version loaded by inference_client().
+            # and frozen vendor CLI block choices (falling back to live choices only for pre-freeze legacy sessions).
+            _frozen_vendor_state = state.get('frozen_vendor_guidance') if isinstance(state.get('frozen_vendor_guidance'), dict) else None
             used_snap = guidance_session_snapshot(
                 deployment,
                 capsule=state.get('prompt_capsule'),
                 common=state.get('common_guidance', []),
                 variables=state.get('guidance_variables', {}),
                 context=ctx_flag,
+                vendor_choices_override=_frozen_vendor_state,
             )
             if not isinstance(lineage, dict) or not isinstance(lineage.get('initial'), dict):
                 if strict_active and not approve_guidance_drift:
@@ -1163,9 +1186,11 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                     text['id'] == 'context' and not _is_turn_cond(text)
                     for text in state.get('common_guidance', ())
                 )
+                _frozen_vendor = state.get('frozen_vendor_guidance') if isinstance(state.get('frozen_vendor_guidance'), dict) else None
                 client = inference_client(deployment, profile, credential=credential,
                     context_guidance=_has_session_context,
-                    strict_guidance=_strict, **http_options)
+                    strict_guidance=_strict,
+                    vendor_guidance_override=_frozen_vendor, **http_options)
             if local_counter is None and deployment.get('native_counter_endpoint'):
                 from .challenger import client_headers
                 headers = client_headers(deployment)
