@@ -2731,8 +2731,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator-facing entry points and route policy; the editor keeps tool execution and approval.",
-      "size_bytes": 23606,
-      "sha256": "a3461894ace348a7b3707f6cf80dd0cb6ec65ae0457fc57ae4f2e0beea8bb31c"
+      "size_bytes": 24796,
+      "sha256": "f73791ca40d11b131f5ce1be4d314b4eb5d10217c6f93b043bda2a99696af6a6"
     },
     {
       "name": "credential_panel.py",
@@ -3081,8 +3081,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 56036,
-      "sha256": "2a6c22e577e1e45af6773d36bc5ad86584af931ea93c411abf2b22cb566b991f"
+      "size_bytes": 60270,
+      "sha256": "085f6caba9fc9aa89d0261ede080b90ba6130c328398b84bfe5e9f5802c05368"
     },
     {
       "name": "human_wait.py",
@@ -4101,8 +4101,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator-facing entry points and route policy; Runtime retains session execution.",
-      "size_bytes": 40300,
-      "sha256": "7e39a815fa7074b14117e1c2adc8aedbbb450e852d43c35a429c0c25d05fc112"
+      "size_bytes": 42387,
+      "sha256": "e07f9f893d4b26e753064f44f680f9d3a260ac4690289bb0924e127ff46d0436"
     },
     {
       "name": "session_hooks.py",
