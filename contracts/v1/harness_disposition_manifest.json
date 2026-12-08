@@ -3051,8 +3051,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 58887,
-      "sha256": "b897026aa0cdd9b9b3ea772a2b2860f7340236a1962cbe50403540f7f42cf989"
+      "size_bytes": 65594,
+      "sha256": "c29e2d7f3933a8c1233af716b321205f8e39b6796d1f59ef1112ee104cd3bbe8"
     },
     {
       "name": "guidance_eval.py",
@@ -3241,8 +3241,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 166356,
-      "sha256": "b0ca9eaa07ec01dc3a053bc33f222434b5dfa1a0236dc32f2bf4d5ce98150cf1"
+      "size_bytes": 167879,
+      "sha256": "cb072798644e5a6319ce7ad5b67892e6bd82f52c660ffdd0cd27d9feb19e7ed4"
     },
     {
       "name": "native_artifacts.py",
@@ -3371,8 +3371,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 25073,
-      "sha256": "b040ca7fab8bb8e6f028676db04204490ef7fa2c794a8a3ecd6ea0ce02086110"
+      "size_bytes": 25571,
+      "sha256": "ecbec50dbfdda5e7d8e95ae9fe275b0d2ff048b19ca188874b6a50e7d5212bb1"
     },
     {
       "name": "native_installation.py",
@@ -3381,8 +3381,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 5880,
-      "sha256": "cd4c73df7966da8ef65c55c8e0aad5dce85e8f433b4c2e1d3e8eac0b02e9b9db"
+      "size_bytes": 5894,
+      "sha256": "4acc7a9acbc5bea0db229538ece3a7c7ae980e556828aa5365e2b274012994dc"
     },
     {
       "name": "native_limits.py",

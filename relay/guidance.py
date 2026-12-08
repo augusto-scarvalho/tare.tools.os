@@ -576,7 +576,8 @@ def strict_mode():
     return os.environ.get('TARE_STRICT_GUIDANCE', '').strip().lower() in {'1', 'true', 'yes', 'on'}
 
 
-def session_snapshot(deployment, *, capsule=None, common=None, variables=None, context=None):
+def session_snapshot(deployment, *, capsule=None, common=None, variables=None, context=None,
+                     vendor_choices_override=None):
     """Canonical deterministic digest of the active guidance state for a session (`tare.tools/guidance-snapshot/1`)."""
     profile = (deployment or {}).get('native_profile') or {}
     endpoint = profile.get('endpoint')
@@ -586,10 +587,13 @@ def session_snapshot(deployment, *, capsule=None, common=None, variables=None, c
     vendor = {}
     cli_version = None
     if protocol == 'vendor-cli' and isinstance(endpoint, str) and endpoint.startswith('cli://'):
-        try:
-            vendor = vendor_choices(endpoint, context=has_context)
-        except Exception:
-            vendor = {}
+        if isinstance(vendor_choices_override, dict):
+            vendor = dict(vendor_choices_override)
+        else:
+            try:
+                vendor = vendor_choices(endpoint, context=has_context)
+            except Exception:
+                vendor = {}
         cli_version = (readings().get(endpoint) or {}).get('cli_version') or ((deployment or {}).get('native_cli') or {}).get('version')
     cap_sha = digest(json.dumps(capsule or {}, sort_keys=True, ensure_ascii=False))
     com_sha = digest(json.dumps(common or [], sort_keys=True, ensure_ascii=False))
@@ -1102,3 +1106,139 @@ def reset(item_id=None):
     bucket = {'role': 'capsules', 'os_prompt': 'os_prompts', 'vendor': 'vendor'}[layer]
     value[bucket].get(owner_key, {}).pop(key, None)
     _save(value)
+
+
+_MARKS = {'yours': 'M', 'own': 'M', 'kept': 'M', 'tare': 'T', 'tare-default': 'T', 'removed': 'D', 'changed': 'C', 'new': 'U'}
+
+
+def status_summary():
+    """Structured summary of saved guidance edits, CLI readings, strict mode, and drift alerts."""
+    saved = load()
+    read = readings()
+    caches = remote_caches()
+    rows = items()
+    cli_status = {}
+    for ep in ('cli://claude', 'cli://codex', 'cli://agy'):
+        entry = read.get(ep) if isinstance(read.get(ep), dict) else None
+        if entry is None:
+            cli_status[ep] = {'read': False}
+        else:
+            cli_status[ep] = {
+                'read': True,
+                'cli_version': entry.get('cli_version'),
+                'mode': entry.get('mode'),
+                'read_at': entry.get('read_at'),
+                'blocks': len(entry.get('items') or {}),
+                **({'error': entry['error']} if entry.get('error') else {}),
+            }
+    return {
+        'guidance_file': str(path()),
+        'guidance_file_exists': path().is_file(),
+        'strict_mode': strict_mode(),
+        'counts': {
+            'total_items': len(rows),
+            'customized_roles': sum(len(v) for v in saved.get('capsules', {}).values() if isinstance(v, dict)),
+            'customized_os_prompts': sum(len(v) for v in saved.get('os_prompts', {}).values() if isinstance(v, dict)),
+            'vendor_choices': sum(len(v) for v in saved.get('vendor', {}).values() if isinstance(v, dict)),
+            'common_enabled': sum(1 for v in saved.get('common', {}).values() if isinstance(v, dict) and v.get('on')),
+            'variables': len(saved.get('variables', {})),
+            'changed_or_new': sum(1 for r in rows if r.get('state') in {'changed', 'new'}),
+        },
+        'clis': cli_status,
+        'remote_cache_changed': sorted(ep for ep, v in caches.items() if isinstance(v, dict) and v.get('changed')),
+        'news': news(),
+    }
+
+
+def main(argv=None):
+    """CLI entrypoint for `tare guidance status|show|reset`."""
+    import argparse
+    import sys
+
+    parser = argparse.ArgumentParser(prog='tare guidance',
+                                     description='Inspect or reset tare guidance texts and vendor CLI block choices.')
+    sub = parser.add_subparsers(dest='action', required=True)
+
+    p_status = sub.add_parser('status', help='Show guidance state, CLI readings, strict mode, and drift alerts')
+    p_status.add_argument('--json', action='store_true', help='Print structured JSON')
+
+    p_show = sub.add_parser('show', help='List guidance items or show one item by id')
+    p_show.add_argument('item_id', nargs='?', help='Specific item id (e.g. common#context, vendor#cli://codex#...)')
+    p_show.add_argument('--group', help='Filter by group (common, variables, role, os_prompt, protocol, cli://...)')
+    p_show.add_argument('--changed', action='store_true', help='Show only non-default, removed, changed, or new items')
+    p_show.add_argument('--json', action='store_true', help='Print structured JSON')
+
+    p_reset = sub.add_parser('reset', help='Reset one item or all defaultable guidance items back to defaults')
+    p_reset.add_argument('item_id', nargs='?', help='Specific item id to reset')
+    p_reset.add_argument('--all', action='store_true', help='Reset every defaultable role, prompt, and vendor choice')
+
+    args = parser.parse_args(argv)
+    if args.action == 'status':
+        summary = status_summary()
+        if args.json:
+            print(json.dumps(summary, indent=2, ensure_ascii=False))
+            return 0
+        c = summary['counts']
+        print(f"Guidance file: {summary['guidance_file']} ({'saved' if summary['guidance_file_exists'] else 'defaults'})")
+        print(f"Strict mode: {'on' if summary['strict_mode'] else 'off'}")
+        print(f"Edits: {c['customized_roles']} role, {c['customized_os_prompts']} auxiliary, "
+              f"{c['vendor_choices']} vendor, {c['common_enabled']} common on, {c['variables']} variable(s)")
+        for ep, info in summary['clis'].items():
+            if not info['read']:
+                print(f'  {ep}: not read yet')
+            else:
+                err = f" (error: {info['error']})" if info.get('error') else ''
+                print(f"  {ep}: v{info.get('cli_version') or '?'} ({info.get('mode') or '?'}, {info['blocks']} blocks){err}")
+        if summary['news']:
+            print(f"Alert: {summary['news']}")
+        return 0
+
+    if args.action == 'show':
+        rows = items()
+        if args.item_id:
+            found = next((r for r in rows if r['id'] == args.item_id), None)
+            if found is None:
+                print(f'Unknown guidance item: {args.item_id}', file=sys.stderr)
+                return 1
+            if args.json:
+                print(json.dumps(found, indent=2, ensure_ascii=False))
+                return 0
+            print(f"id: {found['id']}")
+            print(f"title: {found['title']}")
+            print(f"group: {found['group']} | state: {found['state']} | effect: {found.get('effect') or 'n/a'}")
+            if found.get('sent_as'):
+                print(f"sent_as: {found['sent_as']}")
+            print('--- text ---')
+            print(found.get('text') or '(removed)')
+            return 0
+        if args.group:
+            rows = [r for r in rows if r['group'] == args.group]
+        if args.changed:
+            rows = [r for r in rows if r['state'] != 'default']
+        if args.json:
+            print(json.dumps(rows, indent=2, ensure_ascii=False))
+            return 0
+        if not rows:
+            print('No matching guidance items.')
+            return 0
+        for row in rows:
+            mark = _MARKS.get(row.get('state'), '-')
+            print(f"[{mark}] {row['id']}  ({row['group']}, {row['state']})  {row['title']}")
+        return 0
+
+    if args.action == 'reset':
+        if bool(args.item_id) == bool(args.all):
+            parser.error('specify either an item_id or --all')
+        try:
+            reset(None if args.all else args.item_id)
+        except (ValueError, KeyError) as exc:
+            print(f'tare guidance reset: {exc}', file=sys.stderr)
+            return 1
+        if args.all:
+            print('Reset all defaultable guidance items to defaults (including Context off).')
+        elif args.item_id == 'common#context':
+            print('Reset common#context text to default (Context on/off state unchanged; use --all to turn off).')
+        else:
+            print(f'Reset {args.item_id} to default.')
+        return 0
+    return 0
