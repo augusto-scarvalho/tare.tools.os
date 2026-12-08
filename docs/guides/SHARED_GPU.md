@@ -362,11 +362,13 @@ From this machine, without ssh (contract `gpu-lease/2`; the node needs its API t
 
 - Save the node's token once: `tare setup --credential TARE_GPU_TOKEN` (the value from the node's
   `~/.local/state/tare-qualified-models/api-token`, read from stdin, kept in the vault).
-- `tare gpu run <name> 2h -- <command>`: reserves the GPU for text up to the time given (at most 4 h), runs the
-  command and releases it when the command ends. Only the tare sessions the command starts use the reserved GPU:
-  they carry the reservation's secret (`TARE_GPU_RESERVATION`, sent only to local routes). Your other conversations,
-  the Copilot and every other client get "reserved" and take their next route at once, like for a busy GPU.
-- `tare gpu hold <name> 2h`: the same without a command, until the time ends or Ctrl-C.
+- `tare gpu run <name> 2h [--gpu gpu0|gpu1|gpu0,gpu1|all] -- <command>`: reserves the GPU(s) for text up to the time
+  given (at most 4 h), runs the command and releases it when the command ends. Only the tare sessions the command
+  starts use the reserved GPU(s): they carry the reservation's secret (`TARE_GPU_RESERVATION`, sent only to local
+  routes). Your other conversations, the Copilot and every other client get "reserved" on overlapping GPUs and take
+  their next route at once, like for a busy GPU; on multi-GPU nodes, models assigned to unreserved GPUs stay free.
+- `tare gpu hold <name> 2h [--gpu gpu0|gpu1|gpu0,gpu1|all]`: the same without a command, until the time ends or Ctrl-C.
+  Omitting `--gpu` reserves all configured GPUs on a multi-GPU node (or the sole GPU on a single-GPU node).
 - `--wait 30m` keeps trying while the GPU is taken (a training job is never cut for a reservation); without it, one
   try. The reservation renews itself every ttl/3; if the node ends it, tare says so and the command goes on with a
   shared GPU.

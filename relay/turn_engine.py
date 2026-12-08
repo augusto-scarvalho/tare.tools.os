@@ -324,12 +324,25 @@ def _gpu_state_busy(gpu_state):
     return 'FREE'
 
 
+def _foreign_reservation_blocks(reserved, target_gpus=None):
+    if not isinstance(reserved, dict) or reserved.get('id') == os.environ.get('TARE_GPU_RESERVATION_ID'):
+        return False
+    if target_gpus is None:
+        return True
+    res_gpus = reserved.get('gpus')
+    if res_gpus is None:
+        return True
+    if not isinstance(res_gpus, list) or not res_gpus or any(not isinstance(g, str) or not g for g in res_gpus):
+        return True
+    return not set(target_gpus).isdisjoint(res_gpus)
+
+
 def local_gpu_busy(deployment):
     """Why a local route cannot take text now, or None. An image job (ComfyUI, `gpu run`, `gpu hold`) holding or
     waiting for the target GPU makes the gateway refuse text with 503 gpu_busy; text behind text just queues. On a
     multi-GPU gateway, only the GPU(s) required by this deployment's model are checked, so disjoint models stay
-    available while another GPU runs image or heavy work. A gateway without /v1/fleet/status (Ollama, LM Studio: 404)
-    has no lease to wait for."""
+    available while another GPU runs image work or carries a per-GPU reservation. A gateway without /v1/fleet/status
+    (Ollama, LM Studio: 404) has no lease to wait for."""
     from .challenger import local
     if not local(deployment):
         return None
@@ -352,11 +365,10 @@ def local_gpu_busy(deployment):
     if not isinstance(lease, dict):
         return Unavailable('local model gateway status invalid', 'RESOURCE_OBSERVATION_INVALID')
     reserved = lease.get('reservation')
-    if isinstance(reserved, dict) and reserved.get('id') != os.environ.get('TARE_GPU_RESERVATION_ID'):
-        return Unavailable(f"{GPU_RESERVED} for {reserved.get('name')} by {reserved.get('holder')}",
-                           'GPU_RESERVED')  # not ours: next route now
-    if lease.get('multi_gpu') is True and isinstance(lease.get('gpus'), dict):
-        gpus_map = lease['gpus']
+    if lease.get('multi_gpu') is True:
+        gpus_map = lease.get('gpus')
+        if not isinstance(gpus_map, dict) or not gpus_map:
+            return Unavailable('local model gateway status invalid', 'RESOURCE_OBSERVATION_INVALID')
         model_gpus = status.get('model_gpus')
         if model_gpus is not None and not isinstance(model_gpus, dict):
             return Unavailable('local model gateway status invalid', 'RESOURCE_OBSERVATION_INVALID')
@@ -382,13 +394,24 @@ def local_gpu_busy(deployment):
             target_gpus = sorted(gpus_map)
         if not target_gpus:
             return Unavailable('local model gateway status invalid', 'RESOURCE_OBSERVATION_INVALID')
+        if _foreign_reservation_blocks(reserved, target_gpus):
+            return Unavailable(f"{GPU_RESERVED} for {reserved.get('name')} by {reserved.get('holder')}",
+                               'GPU_RESERVED')
         for gpu_id in target_gpus:
-            verdict = _gpu_state_busy(gpus_map.get(gpu_id))
+            gpu_state = gpus_map.get(gpu_id)
+            if isinstance(gpu_state, dict) and _foreign_reservation_blocks(gpu_state.get('reservation'), [gpu_id]):
+                gpu_res = gpu_state['reservation']
+                return Unavailable(f"{GPU_RESERVED} for {gpu_res.get('name')} by {gpu_res.get('holder')}",
+                                   'GPU_RESERVED')
+            verdict = _gpu_state_busy(gpu_state)
             if verdict == 'INVALID':
                 return Unavailable('local model gateway status invalid', 'RESOURCE_OBSERVATION_INVALID')
             if verdict == 'BUSY':
                 return Unavailable(GPU_BUSY, 'GPU_BUSY')
         return None
+    if _foreign_reservation_blocks(reserved):
+        return Unavailable(f"{GPU_RESERVED} for {reserved.get('name')} by {reserved.get('holder')}",
+                           'GPU_RESERVED')  # not ours: next route now
     verdict = _gpu_state_busy(lease)
     if verdict == 'INVALID':
         return Unavailable('local model gateway status invalid', 'RESOURCE_OBSERVATION_INVALID')
@@ -804,10 +827,7 @@ def local_judge():
     if not isinstance(status, dict):
         return None
     lease = status.get('gpu_coordination')
-    if isinstance(lease, dict):
-        reserved = lease.get('reservation')
-        if isinstance(reserved, dict) and reserved.get('id') != os.environ.get('TARE_GPU_RESERVATION_ID'):
-            return None
+    top_reserved = lease.get('reservation') if isinstance(lease, dict) else None
     slots = status.get('resident_slots')
     if isinstance(slots, dict):
         gpus_map = lease.get('gpus') if isinstance(lease, dict) and isinstance(lease.get('gpus'), dict) else None
@@ -820,9 +840,18 @@ def local_judge():
             if not isinstance(load, dict) or load.get('admitted') != 0:
                 continue
             slot_gpus = slot.get('gpus') if isinstance(slot.get('gpus'), list) and slot.get('gpus') else [gpu_id]
-            if gpus_map is not None and any(_gpu_state_busy(gpus_map.get(g)) != 'FREE' for g in slot_gpus):
+            if _foreign_reservation_blocks(top_reserved, slot_gpus):
+                continue
+            if gpus_map is not None and any(
+                _gpu_state_busy(gpus_map.get(g)) != 'FREE'
+                or (isinstance(gpus_map.get(g), dict)
+                    and _foreign_reservation_blocks(gpus_map[g].get('reservation'), [g]))
+                for g in slot_gpus
+            ):
                 continue
             return base + '/v1/chat/completions'
+        return None
+    if _foreign_reservation_blocks(top_reserved):
         return None
     load = status.get('backend_load')
     if status.get('current_model') != LOCAL_JUDGE or not isinstance(load, dict) or load.get('admitted') != 0:

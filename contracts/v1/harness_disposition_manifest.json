@@ -3031,8 +3031,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 10025,
-      "sha256": "8878d911c6ed009d11c618871000f83e44ed29f931e19add152c3fc599c73394"
+      "size_bytes": 11445,
+      "sha256": "2f286c4b1a375e13dcb5b89eef6c80947888b1426a71865d4748805728633726"
     },
     {
       "name": "graph_patch.py",
@@ -4401,8 +4401,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns the product turn coordination shared by its frontends; the agent loop stays in the runtime.",
-      "size_bytes": 149291,
-      "sha256": "c0ad8a34b0a481af370c8f7708c27d61020c7ac45a6c0dab208929959c927781"
+      "size_bytes": 150689,
+      "sha256": "cdfb0eb69c73b94c8378a07bf11f3dffc829111d4539fa204471eb21602852ee"
     },
     {
       "name": "user_refutation.py",

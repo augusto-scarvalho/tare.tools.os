@@ -26,6 +26,9 @@ def _describe_one(lease, model=None, prefix=''):
     lines = [f"{prefix}GPU {'held by ' + str(owner.get('kind') or 'unknown') if lease.get('held') else 'free'}"
              + (f" ({owner['reason']})" if owner.get('reason') else '')
              + (f"; model loaded: {model}" if model else '')]
+    reserved = lease.get('reservation')
+    if isinstance(reserved, dict):
+        lines.append(f"  reserved for {reserved.get('name')} by {reserved.get('holder')}: only its requests use it")
     for ticket in lease.get('queue') or []:
         lines.append(f"  waiting: {ticket.get('kind')}" + (f" ({ticket['reason']})" if ticket.get('reason') else ''))
     eta = lease.get('eta_seconds')
@@ -41,22 +44,24 @@ def describe(value):
     if lease.get('multi_gpu') and isinstance(lease.get('gpus'), dict):
         slots = value.get('resident_slots') if isinstance(value.get('resident_slots'), dict) else {}
         lines = []
+        shown_per_gpu_res = False
         for gpu_id in sorted(lease['gpus']):
             gpu_state = lease['gpus'][gpu_id]
             if not isinstance(gpu_state, dict):
                 continue
+            if isinstance(gpu_state.get('reservation'), dict):
+                shown_per_gpu_res = True
             slot = slots.get(gpu_id) if isinstance(slots.get(gpu_id), dict) else None
             model = slot.get('model') if slot else None
             lines.extend(_describe_one(gpu_state, model=model, prefix=f'[{gpu_id}] '))
         reserved = lease.get('reservation')
-        if isinstance(reserved, dict):
-            lines.append(f"  reserved for {reserved.get('name')} by {reserved.get('holder')}: only its requests use it")
+        if isinstance(reserved, dict) and not shown_per_gpu_res:
+            scope = ','.join(reserved['gpus']) if isinstance(reserved.get('gpus'), list) and reserved['gpus'] else ''
+            suffix = f' ({scope})' if scope else ''
+            lines.append(f"  reserved{suffix} for {reserved.get('name')} by {reserved.get('holder')}: "
+                         'only its requests use it')
         return '\n'.join(lines) if lines else 'GPU free'
-    lines = _describe_one(lease, model=value.get('current_model'))
-    reserved = lease.get('reservation')
-    if isinstance(reserved, dict):
-        lines.insert(1, f"  reserved for {reserved.get('name')} by {reserved.get('holder')}: only its requests use it")
-    return '\n'.join(lines)
+    return '\n'.join(_describe_one(lease, model=value.get('current_model')))
 
 
 def report(days=7, now=None):
@@ -126,16 +131,25 @@ def node_token():
     return token
 
 
-def reserve(stack, name, duration, wait, *, sleep=time.sleep):
+def parse_gpus(text):
+    """'gpu0', 'gpu0,gpu1' or 'all' -> non-empty list of GPU ids."""
+    items = [part.strip() for part in str(text).split(',') if part.strip()]
+    if not items or ('all' in items and len(items) > 1):
+        raise argparse.ArgumentTypeError("GPU id(s) such as gpu0, gpu0,gpu1 or all")
+    return list(dict.fromkeys(items))
+
+
+def reserve(stack, name, duration, wait, *, gpus=None, sleep=time.sleep):
     """Enter the node's reservation in `stack`, trying again while the GPU is taken until `wait` seconds pass."""
     from compute_plane import gpu_lease_client as lease
     from .native_catalog import local_gateway
     origin, token, deadline = local_gateway(), node_token(), time.monotonic() + wait
     lost = lambda exc: print(f'tare gpu: the reservation was lost ({exc}); the GPU is shared again.', file=sys.stderr)
+    extra = {'gpus': gpus} if gpus is not None else {}
     while True:
         try:
             return stack.enter_context(lease.hold(origin, token, name, duration, holder=socket.gethostname(),
-                                                  wait=min(30, max(0, round(wait))), on_lost=lost))
+                                                  wait=min(30, max(0, round(wait))), on_lost=lost, **extra))
         except lease.ReservationRefused as exc:
             left = deadline - time.monotonic()
             if exc.kind not in ('gpu_busy', 'gpu_reserved') or left <= 0:
@@ -157,25 +171,36 @@ def main(argv=None):
         command.add_argument('name')
         command.add_argument('duration', type=seconds, help='at most 4h, e.g. 2h or 90m')
         command.add_argument('--wait', type=seconds, default=0, help='keep trying this long while the GPU is taken')
+        command.add_argument('--gpu', type=parse_gpus, default=None,
+                             help='GPU id(s) on a multi-GPU node (e.g. gpu0, gpu0,gpu1 or all; default: all)')
         if action == 'run':
-            command.add_argument('command', nargs=argparse.REMAINDER, help='-- the command to run')
-    args = parser.parse_args(argv)
+            command.add_argument('command', nargs='*', help='-- the command to run')
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    explicit_command = None
+    if raw_argv and raw_argv[0] == 'run' and '--' in raw_argv:
+        sep = raw_argv.index('--')
+        raw_argv, explicit_command = raw_argv[:sep], raw_argv[sep + 1:]
+    args = parser.parse_args(raw_argv)
     if args.action == 'report':
         print(report_text(report(args.days), args.days))
         return 0
     if args.action in ('hold', 'run'):
-        command = [c for c in getattr(args, 'command', []) if c != '--'] if args.action == 'run' else None
+        if args.action == 'run':
+            command = explicit_command if explicit_command is not None else [c for c in getattr(args, 'command', []) if c != '--']
+        else:
+            command = None
         if args.action == 'run' and not command:
             parser.error('run needs a command after --')
         with contextlib.ExitStack() as stack:
-            reservation = reserve(stack, args.name, args.duration, args.wait)
+            reservation = reserve(stack, args.name, args.duration, args.wait, gpus=args.gpu)
             until = time.strftime('%H:%M', time.localtime(reservation.get('hard_until') or time.time()))
+            scope = f" ({','.join(reservation['gpus'])})" if reservation.get('gpus') else ''
             if args.action == 'hold':
-                print(f'GPU reserved for {args.name} until {until}; Ctrl-C releases it.')
+                print(f'GPU{scope} reserved for {args.name} until {until}; Ctrl-C releases it.')
                 with contextlib.suppress(KeyboardInterrupt):
                     time.sleep(max(0, args.duration))
                 return 0
-            print(f'GPU reserved for {args.name} until {until}; running {command[0]}.', file=sys.stderr)
+            print(f'GPU{scope} reserved for {args.name} until {until}; running {command[0]}.', file=sys.stderr)
             env = {**os.environ, 'TARE_GPU_RESERVATION': reservation['secret'],
                    'TARE_GPU_RESERVATION_ID': reservation['id']}
             return subprocess.call(command, env=env)

@@ -319,3 +319,67 @@ def test_fence_is_durable_and_grows_across_runtime_restarts(fence_runtime, monke
         assert gateway.release_request(made["id"], {"secret": made["secret"], "fence": made["fence"]})[0] == 200
         assert gateway.RESERVATION is None and not lease.status()["held"]
         previous = made["fence"]
+
+
+@requires_linux_flock
+def test_multi_gpu_per_gpu_reservation_blocks_only_overlapping_models(tmp_path, monkeypatch):
+    from http.server import ThreadingHTTPServer
+    from tare_node.gpu_lease import MultiGpuLease
+    from test_gateway_gpu_coordination import FakeBackend, FakeRuntime
+
+    monkeypatch.setattr(gateway, "GPU_API_TOKEN", "node-token")
+    monkeypatch.setattr(gateway, "RESERVATION", None)
+    monkeypatch.setattr(gateway, "FENCE", 0)
+    monkeypatch.setattr(gateway, "TTL_RANGE", (1, 600))
+
+    backend = ThreadingHTTPServer(("127.0.0.1", 0), FakeBackend)
+    bt = threading.Thread(target=backend.serve_forever, daemon=True)
+    bt.start()
+    multi = MultiGpuLease(
+        {"gpu0": tmp_path / "gpu-0.lock", "gpu1": tmp_path / "gpu-1.lock"},
+        default_gpu="gpu1",
+        image_gpu="gpu1",
+        timeout=3.0,
+    )
+    rt = FakeRuntime(backend.server_port, gpu_lease=multi, route_timeout=3.0)
+    rt.state_dir = tmp_path
+    rt.config = {
+        "fleet": {"default_model": "m1"},
+        "aliases": {"default": "m1"},
+        "models": {
+            "m0": {"artifact": {"path": "/models/m0"}, "runtime": {"kind": "llama", "binary": "/bin/llama", "args": [], "gpus": ["gpu0"]}},
+            "m1": {"artifact": {"path": "/models/m1"}, "runtime": {"kind": "llama", "binary": "/bin/llama", "args": [], "gpus": ["gpu1"]}},
+            "mdual": {"artifact": {"path": "/models/md"}, "runtime": {"kind": "llama", "binary": "/bin/llama", "args": [], "gpus": ["gpu0", "gpu1"]}},
+        },
+    }
+    rt.gpus_for_model = lambda mid: multi.resolve_gpus((rt.config["models"].get(mid) or {}).get("runtime", {}).get("gpus"))
+    monkeypatch.setattr(gateway, "RUNTIME", rt, raising=False)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), gateway.Handler)
+    st = threading.Thread(target=server.serve_forever, daemon=True)
+    st.start()
+    endpoint = f"http://127.0.0.1:{server.server_port}"
+    try:
+        code, made, _ = call(endpoint, "/v1/gpu/reservations", {
+            "name": "bench-gpu1", "holder": "acer", "max_seconds": 60, "ttl_seconds": 30, "wait_seconds": 2,
+            "gpus": ["gpu1"],
+        }, token="node-token")
+        assert code == 201 and made["gpus"] == ["gpu1"]
+        # Non-holder on gpu1 and dual-GPU gets 503 gpu_reserved; disjoint gpu0 gets 200!
+        assert call(endpoint, "/v1/chat/completions", {"model": "m1", "messages": [{"role": "user", "content": "Hi"}]})[0] == 503
+        assert call(endpoint, "/v1/chat/completions", {"model": "mdual", "messages": [{"role": "user", "content": "Hi"}]})[0] == 503
+        assert call(endpoint, "/v1/chat/completions", {"model": "m0", "messages": [{"role": "user", "content": "Hi"}]})[0] == 200
+        # Holder on gpu1 and dual-GPU gets 200!
+        assert call(endpoint, "/v1/chat/completions", {"model": "m1", "messages": [{"role": "user", "content": "Hi"}]},
+                    reservation=made["secret"])[0] == 200
+        assert call(endpoint, "/v1/chat/completions", {"model": "mdual", "messages": [{"role": "user", "content": "Hi"}]},
+                    reservation=made["secret"])[0] == 200
+        # Release cleanly.
+        assert call(endpoint, f"/v1/gpu/reservations/{made['id']}",
+                    {"secret": made["secret"], "fence": made["fence"]}, method="DELETE", token="node-token")[0] == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+        st.join(2)
+        backend.shutdown()
+        backend.server_close()
+        bt.join(2)
