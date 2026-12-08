@@ -325,14 +325,14 @@ def test_fence_is_durable_and_grows_across_runtime_restarts(fence_runtime, monke
 def test_multi_gpu_per_gpu_reservation_blocks_only_overlapping_models(tmp_path, monkeypatch):
     from http.server import ThreadingHTTPServer
     from tare_node.gpu_lease import MultiGpuLease
-    from test_gateway_gpu_coordination import FakeBackend, FakeRuntime
+    from test_gateway_gpu_coordination import FixtureRuntime, MockBackend
 
     monkeypatch.setattr(gateway, "GPU_API_TOKEN", "node-token")
     monkeypatch.setattr(gateway, "RESERVATION", None)
     monkeypatch.setattr(gateway, "FENCE", 0)
     monkeypatch.setattr(gateway, "TTL_RANGE", (1, 600))
 
-    backend = ThreadingHTTPServer(("127.0.0.1", 0), FakeBackend)
+    backend = ThreadingHTTPServer(("127.0.0.1", 0), MockBackend)
     bt = threading.Thread(target=backend.serve_forever, daemon=True)
     bt.start()
     multi = MultiGpuLease(
@@ -341,7 +341,9 @@ def test_multi_gpu_per_gpu_reservation_blocks_only_overlapping_models(tmp_path, 
         image_gpu="gpu1",
         timeout=3.0,
     )
-    rt = FakeRuntime(backend.server_port, gpu_lease=multi, route_timeout=3.0)
+    rt = FixtureRuntime(lock_path=None, route_timeout=3.0)
+    rt.gpu_lease = multi
+    rt.backend_port = backend.server_port
     rt.state_dir = tmp_path
     rt.config = {
         "fleet": {"default_model": "m1"},
@@ -377,6 +379,7 @@ def test_multi_gpu_per_gpu_reservation_blocks_only_overlapping_models(tmp_path, 
         assert call(endpoint, f"/v1/gpu/reservations/{made['id']}",
                     {"secret": made["secret"], "fence": made["fence"]}, method="DELETE", token="node-token")[0] == 200
     finally:
+        rt.stop_backend()
         server.shutdown()
         server.server_close()
         st.join(2)
