@@ -14,6 +14,68 @@ def view(origin):
         return json.load(response)
 
 
+def status(origin, timeout=3):
+    """Best-effort GET /v1/fleet/status; returns None when the node does not expose or answer it."""
+    try:
+        with urlopen(origin + '/v1/fleet/status', timeout=timeout) as response:
+            value = json.load(response)
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def card_gpus(card, live_status=None):
+    """GPU identifiers assigned to `card`, from the catalog card or live `/v1/fleet/status`."""
+    raw = card.get('gpus') if isinstance(card, dict) else None
+    if not raw and isinstance(live_status, dict) and isinstance(card, dict):
+        model_gpus = live_status.get('model_gpus')
+        if isinstance(model_gpus, dict):
+            raw = model_gpus.get(card.get('id'))
+    return [str(g) for g in raw] if isinstance(raw, (list, tuple)) and raw else []
+
+
+def gpu_summary(live_status):
+    """One-line human summary of live GPU lease and resident-model occupancy, or None if unavailable."""
+    if not isinstance(live_status, dict):
+        return None
+    coord = live_status.get('gpu_coordination')
+    slots = live_status.get('resident_slots')
+    if isinstance(slots, dict) or (isinstance(coord, dict) and coord.get('multi_gpu')):
+        gpu_map = coord.get('gpus') if isinstance(coord, dict) and isinstance(coord.get('gpus'), dict) else {}
+        slot_map = slots if isinstance(slots, dict) else {}
+        ids = sorted(set(gpu_map) | set(slot_map))
+        if not ids:
+            return None
+        parts = []
+        for gid in ids:
+            gstate = gpu_map.get(gid) if isinstance(gpu_map.get(gid), dict) else {}
+            if gstate.get('held'):
+                owner = gstate.get('owner') if isinstance(gstate.get('owner'), dict) else {}
+                who = owner.get('reason') or owner.get('task') or owner.get('kind') or owner.get('holder') or owner.get('request_id') or 'busy'
+                eta = gstate.get('eta_seconds')
+                lease = f'held by {who}' + (f' ~{int(eta)}s' if isinstance(eta, (int, float)) and eta > 0 else '')
+            else:
+                lease = 'free'
+            slot = slot_map.get(gid) if isinstance(slot_map.get(gid), dict) else None
+            if slot and slot.get('model'):
+                res = f"{slot['model']} {'loaded' if slot.get('healthy', True) else 'loading'}"
+            else:
+                res = 'idle'
+            parts.append(f'{gid}: {lease} ({res})')
+        return 'GPUs · ' + ' · '.join(parts)
+    if not isinstance(coord, dict) and 'current_model' not in live_status:
+        return None
+    if isinstance(coord, dict) and coord.get('held'):
+        owner = coord.get('owner') if isinstance(coord.get('owner'), dict) else {}
+        who = owner.get('reason') or owner.get('task') or owner.get('kind') or owner.get('holder') or owner.get('request_id') or 'busy'
+        lease = f'held by {who}'
+    else:
+        lease = 'free'
+    model = live_status.get('current_model')
+    res = f'{model} loaded' if model else 'idle'
+    return f'GPU · {lease} ({res})'
+
+
 def save(origin, token, fleet):
     """PUT the owner's fleet; the node serves it at once. ValueError with the node's reason when it refuses."""
     request = Request(origin + '/v1/fleet', data=json.dumps(fleet).encode(), method='PUT',
@@ -82,19 +144,32 @@ def own_models(text, current=None):
     return models
 
 
-def describe(value):
+def describe(value, live_status=None):
     fleet = value.get('fleet') or {}
     picked, default = set(fleet.get('models') or []), value.get('default')
-    lines = ['Catalog (qualified by tare.tools):']
+    lines = []
+    summary = gpu_summary(live_status)
+    if summary:
+        lines.append(summary)
+    lines.append('Catalog (qualified by tare.tools):')
     for card in value.get('catalog') or []:
         mark = '*' if card['id'] == default else 'x' if card['id'] in picked else ' '
         roles = ', '.join(card.get('qualified_for') or [])
-        lines.append(f"  [{mark}] {card['id']:<14} {card.get('display_name') or ''}" + (f' · {roles}' if roles else '')
+        gpus = '+'.join(card_gpus(card, live_status))
+        gpu_tag = f' [{gpus}]' if gpus else ''
+        lines.append(f"  [{mark}] {card['id']:<14}{gpu_tag} {card.get('display_name') or ''}"
+                     + (f' · {roles}' if roles else '')
                      + ('' if card.get('on_node') else ' · not on the node'))
     custom = fleet.get('custom') or {}
+    model_gpus = live_status.get('model_gpus') if isinstance(live_status, dict) and isinstance(live_status.get('model_gpus'), dict) else {}
     if custom:
         lines.append('Your own models:')
-        lines += [f"  [{'*' if name == default else 'x'}] {own_line(name, card)}" for name, card in custom.items()]
+        for name, card in custom.items():
+            raw = card.get('gpus') if isinstance(card, dict) else None
+            if not raw:
+                raw = model_gpus.get(name)
+            gpu_tag = f"  [{'+'.join(str(g) for g in raw)}]" if isinstance(raw, (list, tuple)) and raw else ''
+            lines.append(f"  [{'*' if name == default else 'x'}] {own_line(name, card)}{gpu_tag}")
     if value.get('missing'):
         lines.append('No longer in the catalog (skipped): ' + ', '.join(value['missing']))
     lines.append(f'Default (tare auto): {default}.  [x] served, [*] default.')
@@ -122,7 +197,10 @@ def main(argv=None):
         print(f'The model gateway at {origin} did not show its fleet: {type(exc).__name__}.')
         return 1
     if args.action in (None, 'show'):
-        print(json.dumps(value, indent=1) if getattr(args, 'json', False) else describe(value))
+        if getattr(args, 'json', False):
+            print(json.dumps(value, indent=1))
+        else:
+            print(describe(value, live_status=status(origin)))
         return 0
     fleet = {'default': None, 'models': [], 'custom': {}, **(value.get('fleet') or {})}
     fleet['models'] = [m for m in fleet['models'] if m not in value.get('missing', [])]
