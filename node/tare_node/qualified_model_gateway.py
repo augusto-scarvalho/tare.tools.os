@@ -924,9 +924,14 @@ RESERVING = threading.Lock()  # one reservation being acquired at a time
 def reservation_view(reservation: dict[str, Any], now: float) -> dict[str, Any]:
     """What status shows of a reservation: never its secret."""
     left = max(0, round(min(reservation["expires"], reservation["hard"]) - now))
-    return {"id": reservation["id"], "name": reservation["name"], "holder": reservation["holder"],
-            "fence": reservation["fence"], "expires_at": time.time() + left,
-            "hard_until": reservation["hard_until"], "seconds_left": max(0, round(reservation["hard"] - now))}
+    view: dict[str, Any] = {
+        "id": reservation["id"], "name": reservation["name"], "holder": reservation["holder"],
+        "fence": reservation["fence"], "expires_at": time.time() + left,
+        "hard_until": reservation["hard_until"], "seconds_left": max(0, round(reservation["hard"] - now)),
+    }
+    if reservation.get("gpus") is not None:
+        view["gpus"] = list(reservation["gpus"])
+    return view
 
 
 def active_reservation() -> dict[str, Any] | None:
@@ -1025,8 +1030,19 @@ def with_reservation(value: dict[str, Any]) -> dict[str, Any]:
     the estimate of when text gets the GPU."""
     current, coord = active_reservation(), value.get("gpu_coordination")
     if current is not None and isinstance(coord, dict):
-        coord["reservation"] = reservation_view(current, time.monotonic())
-        coord["eta_seconds"] = coord["reservation"]["seconds_left"]
+        view = reservation_view(current, time.monotonic())
+        coord["reservation"] = view
+        res_gpus = current.get("gpus")
+        if coord.get("multi_gpu") and isinstance(coord.get("gpus"), dict) and res_gpus is not None:
+            for gid in res_gpus:
+                gpu_state = coord["gpus"].get(gid)
+                if isinstance(gpu_state, dict):
+                    gpu_state["reservation"] = dict(view)
+                    gpu_state["eta_seconds"] = view["seconds_left"]
+            if coord.get("default_gpu") in res_gpus:
+                coord["eta_seconds"] = view["seconds_left"]
+        else:
+            coord["eta_seconds"] = view["seconds_left"]
     return value
 
 
@@ -1097,10 +1113,28 @@ def reserve_request(body: dict[str, Any], client: str) -> tuple[int, dict, dict]
     lease = getattr(RUNTIME, "gpu_lease", None)
     if lease is None or not lease.is_enabled:
         return 400, {"error": {"type": "gpu_coordination_disabled", "message": "GPU coordination is not enabled"}}, {}
+    raw_gpus = body.get("gpus")
+    if raw_gpus is not None:
+        if not isinstance(lease, MultiGpuLease):
+            return 400, {"error": {"type": "invalid_reservation",
+                                   "message": "gpus selection requires multi-GPU coordination"}}, {}
+        if isinstance(raw_gpus, str):
+            norm_gpus: Any = raw_gpus.strip()
+        elif isinstance(raw_gpus, list) and raw_gpus and all(isinstance(g, str) and g.strip() for g in raw_gpus):
+            norm_gpus = [g.strip() for g in raw_gpus]
+        else:
+            return 400, {"error": {"type": "invalid_reservation",
+                                   "message": "gpus must be a non-empty GPU id or list of GPU ids"}}, {}
+        try:
+            target_gpus: list[str] | None = lease.resolve_gpus(norm_gpus)
+        except ValueError as exc:
+            return 400, {"error": {"type": "invalid_reservation", "message": str(exc)}}, {}
+    else:
+        target_gpus = lease.resolve_gpus("all") if isinstance(lease, MultiGpuLease) else None
     current = active_reservation()
     if current is not None or not RESERVING.acquire(blocking=False):
         left = (current["hard"] - time.monotonic()) if current else None
-        body_, headers = gpu_refusal(lease, "gpu_reserved", "the GPU is reserved", None, eta=left)
+        body_, headers = gpu_refusal(lease, "gpu_reserved", "the GPU is reserved", None, eta=left, gpus=target_gpus)
         return 409, body_, headers
     try:
         # The pre-lock observation may be stale: another admission can finish before
@@ -1108,7 +1142,7 @@ def reserve_request(body: dict[str, Any], client: str) -> tuple[int, dict, dict]
         current = active_reservation()
         if current is not None:
             left = current["hard"] - time.monotonic()
-            body_, headers = gpu_refusal(lease, "gpu_reserved", "the GPU is reserved", None, eta=left)
+            body_, headers = gpu_refusal(lease, "gpu_reserved", "the GPU is reserved", None, eta=left, gpus=target_gpus)
             return 409, body_, headers
         # Persist before taking the GPU: a storage failure must not leave a lease.
         try:
@@ -1118,19 +1152,28 @@ def reserve_request(body: dict[str, Any], client: str) -> tuple[int, dict, dict]
             return 503, {"error": {"type": reason, "message": "GPU reservation counter could not be persisted"}}, {}
         reservation_id = secrets.token_hex(8)
         try:
-            lease.reserve(reservation_id, max_seconds, wait=wait, reason=name)
+            if isinstance(lease, MultiGpuLease):
+                lease.reserve(reservation_id, max_seconds, wait=wait, reason=name, gpus=target_gpus)
+            else:
+                lease.reserve(reservation_id, max_seconds, wait=wait, reason=name)
         except TimeoutError:
-            body_, headers = gpu_refusal(lease, "gpu_busy", "the GPU stayed taken; no reservation", None)
+            body_, headers = gpu_refusal(lease, "gpu_busy", "the GPU stayed taken; no reservation", None, gpus=target_gpus)
             return 503, body_, headers
         now, wall = time.monotonic(), time.time()
         reservation = {"id": reservation_id, "secret": secrets.token_urlsafe(32), "fence": fence,
                        "name": name, "holder": holder, "ttl": ttl, "expires": now + ttl, "hard": now + max_seconds,
-                       "hard_until": wall + max_seconds}
+                       "hard_until": wall + max_seconds, "gpus": target_gpus}
         with RESERVATION_LOCK:
             RESERVATION = reservation
-        LOG.info("GPU reserved for %s by %s for up to %ss (fence %s)", name, holder, max_seconds, reservation["fence"])
-        return 201, {"id": reservation_id, "secret": reservation["secret"], "fence": reservation["fence"],
-                     "expires_at": wall + ttl, "hard_until": reservation["hard_until"]}, {}
+        LOG.info("GPU reserved (%s) for %s by %s for up to %ss (fence %s)",
+                 ",".join(target_gpus) if target_gpus else "single", name, holder, max_seconds, reservation["fence"])
+        resp_body: dict[str, Any] = {
+            "id": reservation_id, "secret": reservation["secret"], "fence": reservation["fence"],
+            "expires_at": wall + ttl, "hard_until": reservation["hard_until"],
+        }
+        if target_gpus is not None:
+            resp_body["gpus"] = list(target_gpus)
+        return 201, resp_body, {}
     finally:
         RESERVING.release()
 
@@ -1572,9 +1615,14 @@ class Handler(BaseHTTPRequestHandler):
         if path in {"/v1/images/jobs", "/images/jobs"}:
             reserved = active_reservation()
             if reserved is not None:
-                send_json(self, 503, *gpu_refusal(None, "gpu_reserved", f"the GPU is reserved for {reserved['name']}",
-                                                  None, eta=reserved["hard"] - time.monotonic()))
-                return
+                res_gpus = reserved.get("gpus")
+                raw_lease = getattr(RUNTIME, "gpu_lease", None)
+                image_gpu = raw_lease.image_gpu if isinstance(raw_lease, MultiGpuLease) else None
+                if res_gpus is None or image_gpu is None or image_gpu in res_gpus:
+                    send_json(self, 503, *gpu_refusal(None, "gpu_reserved",
+                                                      f"the GPU is reserved for {reserved['name']}",
+                                                      None, eta=reserved["hard"] - time.monotonic()))
+                    return
             comfy_url = getattr(RUNTIME, "comfy_url", None)
             image_routes = getattr(RUNTIME, "image_routes", None)
             if not comfy_url or not image_routes:
@@ -1695,15 +1743,6 @@ class Handler(BaseHTTPRequestHandler):
         lease = getattr(RUNTIME, "gpu_lease", None) or SharedGpuLease(None)
         route_timeout = .15 if resident_pid is not None else getattr(RUNTIME, "route_timeout", 60.0)
         request_id = str(secrets.token_hex(8))
-        # A reservation's holder shows its secret; everyone else waits for it to end (contract gpu-lease/2).
-        reserved = active_reservation()
-        holder = reserved is not None and hmac.compare_digest(
-            (self.headers.get(RESERVATION_HEADER) or "").encode(), reserved["secret"].encode())
-        if reserved is not None and not holder:
-            send_json(self, 503, *gpu_refusal(lease, "gpu_reserved", f"the GPU is reserved for {reserved['name']}",
-                                              requested, eta=reserved["hard"] - time.monotonic()))
-            return
-
         target_gpus = None
         if hasattr(RUNTIME, "gpus_for_model"):
             try:
@@ -1711,6 +1750,24 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 send_json(self, 400, {"error": {"message": str(exc), "type": "invalid_gpu_assignment"}})
                 return
+
+        # A reservation's holder shows its secret; everyone else whose model overlaps the reserved GPU(s)
+        # waits for it to end (contract gpu-lease/2). Disjoint GPUs on a multi-GPU node stay free.
+        reserved = active_reservation()
+        reserved_gpus = reserved.get("gpus") if reserved is not None else None
+        reservation_applies = (
+            reserved is not None
+            and (reserved_gpus is None or target_gpus is None or not set(target_gpus).isdisjoint(reserved_gpus))
+        )
+        secret_matches = reserved is not None and hmac.compare_digest(
+            (self.headers.get(RESERVATION_HEADER) or "").encode(), reserved["secret"].encode())
+        if reservation_applies and not secret_matches:
+            send_json(self, 503, *gpu_refusal(lease, "gpu_reserved", f"the GPU is reserved for {reserved['name']}",
+                                              requested, eta=reserved["hard"] - time.monotonic(), gpus=target_gpus))
+            return
+        holder = secret_matches and (
+            reserved_gpus is None or (target_gpus is not None and set(target_gpus).issubset(reserved_gpus))
+        )
 
         try:
             # Text gives way to an image job within seconds; callers escalate instead of queueing.
@@ -1746,6 +1803,25 @@ class Handler(BaseHTTPRequestHandler):
                     lease.hold("text", request_id, timeout=max(.001, route_timeout - waited), **hold_kwargs):
                 with req_lock:
                     try:
+                        # Recheck reservation under the lock so a non-holder queued right before
+                        # POST /v1/gpu/reservations cannot slip past an active reservation.
+                        cur_res = active_reservation()
+                        if cur_res is not None:
+                            cur_res_gpus = cur_res.get("gpus")
+                            cur_applies = (
+                                cur_res_gpus is None or target_gpus is None
+                                or not set(target_gpus).isdisjoint(cur_res_gpus)
+                            )
+                            cur_secret_ok = hmac.compare_digest(
+                                (self.headers.get(RESERVATION_HEADER) or "").encode(),
+                                cur_res["secret"].encode(),
+                            )
+                            if cur_applies and not cur_secret_ok:
+                                send_json(self, 503, *gpu_refusal(
+                                    lease, "gpu_reserved", f"the GPU is reserved for {cur_res['name']}",
+                                    requested, eta=cur_res["hard"] - time.monotonic(), gpus=target_gpus,
+                                ))
+                                return
                         if getattr(RUNTIME, "is_multi_gpu", False):
                             try:
                                 cur_model_id, _ = resolve_model(RUNTIME.config, requested)

@@ -1000,3 +1000,64 @@ def test_default_request_params_validation_and_non_destructive_merge() -> None:
     counted_req = apply_default_request_params(card, wire)
     gen_req = apply_default_request_params(card, wire)
     assert digest(counted_req) == digest(gen_req)
+
+
+def test_per_gpu_remote_reservation_api_and_status_view(tmp_path: Path, monkeypatch) -> None:
+    import os
+    cat = _sample_dual_catalog(tmp_path)
+    multi = MultiGpuLease(
+        {"gpu0": tmp_path / "gpu-0.lock", "gpu1": tmp_path / "gpu-1.lock"},
+        default_gpu="gpu1",
+        image_gpu="gpu1",
+    )
+    rt = gw.FleetRuntime(
+        cat,
+        backend_host="127.0.0.1",
+        backend_port=18995,
+        state_dir=tmp_path / "state",
+        load_timeout=5.0,
+        stop_timeout=2.0,
+        gpu_lease=multi,
+    )
+    if not hasattr(os, "O_DIRECTORY"):
+        rt.state_dir = None  # Windows lacks POSIX dir fsync used by next_fence()
+    else:
+        (tmp_path / "state").mkdir(parents=True, exist_ok=True)
+    reserved_calls: list[dict] = []
+    ended_ids: list[str] = []
+    monkeypatch.setattr(multi, "reserve", lambda rid, secs, *, wait, reason="", gpus=None: reserved_calls.append(
+        {"id": rid, "secs": secs, "wait": wait, "reason": reason, "gpus": multi.resolve_gpus("all" if gpus is None else gpus)}
+    ))
+    monkeypatch.setattr(multi, "end_reservation", lambda rid, wait=2.0: ended_ids.append(rid) or True)
+    monkeypatch.setattr(gw, "RUNTIME", rt, raising=False)
+    monkeypatch.setattr(gw, "RESERVATION", None)
+    monkeypatch.setattr(gw, "FENCE", 0)
+
+    # Invalid GPU id fails closed with 400 before taking any lease.
+    st_bad, body_bad, _ = gw.reserve_request({"name": "bench", "max_seconds": 60, "gpus": ["gpu9"]}, "127.0.0.1")
+    assert st_bad == 400 and body_bad["error"]["type"] == "invalid_reservation"
+    assert not reserved_calls
+
+    # Reserve ONLY gpu0: status exposes per-GPU reservation on gpu0 only and leaves gpu1 clean!
+    st_ok, body_ok, _ = gw.reserve_request({"name": "bench", "holder": "acer", "max_seconds": 300, "gpus": ["gpu0"]}, "127.0.0.1")
+    assert st_ok == 201 and body_ok["gpus"] == ["gpu0"]
+    assert reserved_calls[-1]["gpus"] == ["gpu0"]
+    status = gw.with_reservation(rt.status())
+    coord = status["gpu_coordination"]
+    assert coord["reservation"]["gpus"] == ["gpu0"]
+    assert coord["gpus"]["gpu0"]["reservation"]["name"] == "bench"
+    assert "reservation" not in coord["gpus"]["gpu1"]
+    assert coord.get("eta_seconds") is None  # default_gpu is gpu1, which is not reserved
+
+    # Release cleanly.
+    st_rel, _, _ = gw.release_request(body_ok["id"], {"secret": body_ok["secret"], "fence": body_ok["fence"]})
+    assert st_rel == 200 and ended_ids == [body_ok["id"]]
+
+    # Omitting gpus on multi-GPU reserves ALL configured GPUs.
+    st_all, body_all, _ = gw.reserve_request({"name": "full", "max_seconds": 300}, "127.0.0.1")
+    assert st_all == 201 and body_all["gpus"] == ["gpu0", "gpu1"]
+    status_all = gw.with_reservation(rt.status())
+    assert status_all["gpu_coordination"]["gpus"]["gpu0"]["reservation"]["name"] == "full"
+    assert status_all["gpu_coordination"]["gpus"]["gpu1"]["reservation"]["name"] == "full"
+    assert status_all["gpu_coordination"]["eta_seconds"] == status_all["gpu_coordination"]["reservation"]["seconds_left"]
+    gw.release_request(body_all["id"], {"secret": body_all["secret"], "fence": body_all["fence"]})

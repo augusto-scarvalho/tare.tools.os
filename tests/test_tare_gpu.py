@@ -1,8 +1,10 @@
+import contextlib
+import io
 import json
 
 import pytest
 
-from relay import gpu
+from relay import gpu, turn_engine
 
 
 def test_gpu_status_says_who_holds_the_gpu_who_waits_and_how_long(monkeypatch, capsys):
@@ -223,3 +225,58 @@ def test_multi_gpu_describe_and_per_model_busy_routing(monkeypatch):
     # Once all GPUs are free, legacy multi-GPU gateway returns None.
     legacy_multi['gpu_coordination']['gpus']['gpu0'] = {'enabled': True, 'held': False, 'owner': None, 'queue': []}
     assert turn_engine.local_gpu_busy(dep('swift27b')) is None
+
+
+def test_per_gpu_reservation_cli_describe_and_disjoint_routing(monkeypatch, capsys):
+    res = {'id': 'r1', 'name': 'bench', 'holder': 'acer', 'fence': 2, 'seconds_left': 600, 'gpus': ['gpu1']}
+    status = {
+        'current_model': 'qwen38-gsq',
+        'default_model': 'qwen38-gsq',
+        'model_gpus': {'swift27b': ['gpu0'], 'qwen38-gsq': ['gpu1'], 'dual': ['gpu0', 'gpu1']},
+        'resident_slots': {
+            'gpu0': {'model': 'swift27b', 'gpus': ['gpu0'], 'healthy': True, 'backend_load': {'admitted': 0}},
+            'gpu1': {'model': 'qwen38-gsq', 'gpus': ['gpu1'], 'healthy': True, 'backend_load': {'admitted': 0}},
+        },
+        'gpu_coordination': {
+            'enabled': True, 'multi_gpu': True, 'default_gpu': 'gpu1',
+            'held': True, 'owner': {'kind': 'text', 'reason': 'bench'}, 'queue': [],
+            'reservation': res,
+            'gpus': {
+                'gpu0': {'enabled': True, 'held': False, 'owner': None, 'queue': []},
+                'gpu1': {'enabled': True, 'held': True, 'owner': {'kind': 'text', 'reason': 'bench'},
+                         'queue': [], 'reservation': res, 'eta_seconds': 600},
+            },
+        },
+    }
+    text = gpu.describe(status)
+    assert '[gpu0] GPU free; model loaded: swift27b' in text
+    assert 'reserved for bench by acer' in text and text.count('reserved for bench by acer') == 1
+
+    monkeypatch.setattr('relay.challenger.local', lambda deployment: True)
+    monkeypatch.delenv('TARE_GPU_RESERVATION_ID', raising=False)
+    monkeypatch.setattr('urllib.request.urlopen', lambda url, timeout: io.StringIO(json.dumps(status)))
+    dep = lambda model: {'native_profile': {'endpoint': 'http://127.0.0.1:8080/v1', 'model': model}}
+    # Disjoint gpu0 stays FREE while gpu1 and dual-GPU models are GPU_RESERVED!
+    assert turn_engine.local_gpu_busy(dep('swift27b')) is None
+    assert turn_engine.local_gpu_busy(dep('qwen38-gsq')).diagnostic['code'] == 'GPU_RESERVED'
+    assert turn_engine.local_gpu_busy(dep('dual')).diagnostic['code'] == 'GPU_RESERVED'
+    # Holder of the reservation passes on gpu1 too.
+    monkeypatch.setenv('TARE_GPU_RESERVATION_ID', 'r1')
+    assert turn_engine.local_gpu_busy(dep('qwen38-gsq')) is None
+
+    # CLI --gpu forwards parsed list through real compute_plane.gpu_lease_client.hold (not a **kw stub).
+    from compute_plane import gpu_lease_client as lease_client
+    monkeypatch.setenv(gpu.TOKEN, 'tok')
+    monkeypatch.setattr('relay.native_catalog.local_gateway', lambda: 'http://127.0.0.1:8080')
+    wire_calls = []
+    def fake_call(origin, path, token, body, *, method='POST', timeout=30):
+        wire_calls.append((method, path, body))
+        if method == 'POST' and path == '/v1/gpu/reservations':
+            return 201, {'id': 'r1', 'secret': 'sec', 'fence': 1, 'hard_until': 1000, 'gpus': body.get('gpus')}, {}
+        return 200, {}, {}
+    monkeypatch.setattr(lease_client, '_call', fake_call)
+    monkeypatch.setattr('subprocess.call', lambda cmd, env=None: 0)
+    assert gpu.main(['run', 'bench', '10m', '--gpu', 'gpu1', '--', 'echo', 'ok']) == 0
+    assert wire_calls[0][2]['gpus'] == ['gpu1']
+    assert wire_calls[-1][0] == 'DELETE'
+    assert 'GPU (gpu1) reserved for bench' in capsys.readouterr().err
