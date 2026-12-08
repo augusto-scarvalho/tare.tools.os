@@ -902,3 +902,107 @@ def test_implement_detail_includes_audit_summary_and_remaining_when_findings_are
                   'remaining': ['Criterion 8: PNG captures missing']}})
     assert refused['detail'].startswith('audit REVISE: local_contrast uses crop extrema.;')
     assert 'Still broken.' not in refused['detail']
+
+
+def test_prepare_and_speculative_isolate_pace_log_and_inherit_contextvars(tmp_path, monkeypatch):
+    monkeypatch.delenv('TARE_HEADS_UP', raising=False)
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path / 'storage'))
+    monkeypatch.setattr(heads_up, '_token', None)
+    observed_local = []
+
+    def fake_write(text, seen, known=(), *, cancellation=None):
+        observed_local.append(turn_engine.avoid_local_gpu())
+        return ['Watch for changed defaults.'], [{'route': 'w', 'ok': True, 'ms': 12}]
+
+    monkeypatch.setattr(heads_up, 'write', fake_write)
+    monkeypatch.setattr(heads_up, 'said_already', lambda turn, note: 0.1)
+
+    turn = {'request': 'Edit app.py', 'reply': 'Edited app.py.',
+            'steps': [heads_up.step('edit', {'path': 'app.py'}, 'succeeded', {})]}
+    pace = {'since': 2, 'held': [{'tool': 'read', 'subject': 'a.py', 'status': 'succeeded'}]}
+    log_path = tmp_path / 'storage' / 'serve' / 'heads-up.jsonl'
+
+    # 1. prepare() mutates neither pace nor heads-up.jsonl until commit().
+    draft = heads_up.prepare(turn, pace=pace, observed={'source': 'serve'})
+    assert draft['notes'] == ['Watch for changed defaults.']
+    assert pace['since'] == 2 and len(pace['held']) == 1
+    assert not log_path.exists()
+
+    # 2. commit() applies pace update and writes exactly one log row.
+    assert heads_up.commit(draft, pace=pace) == ['Watch for changed defaults.']
+    assert pace == {'since': 0, 'held': []}
+    assert len(log_path.read_text(encoding='utf-8').splitlines()) == 1
+
+    # 3. start_speculative() inherits ContextVars (local_models(False) -> avoid_local_gpu() is True).
+    observed_local.clear()
+    with turn_engine.local_models(False):
+        spec = heads_up.start_speculative(turn, pace=pace, observed={'source': 'serve'})
+        assert spec is not None
+        out = spec.finish(pace=pace)
+    assert out == ['Watch for changed defaults.']
+    assert observed_local == [True]
+
+    # 4. Cancelled speculative draft never mutates pace or writes to heads-up.jsonl.
+    before_lines = len(log_path.read_text(encoding='utf-8').splitlines())
+    pace_before = {'since': 1, 'held': [{'tool': 'read', 'subject': 'b.py', 'status': 'succeeded'}]}
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_write(text, seen, known=(), *, cancellation=None):
+        started.set()
+        release.wait(5)
+        return ['Stale draft note.'], [{'route': 'w', 'ok': True, 'ms': 50}]
+
+    monkeypatch.setattr(heads_up, 'write', slow_write)
+    spec2 = heads_up.start_speculative(turn, pace=pace_before, observed={'source': 'serve'})
+    assert started.wait(5)
+    spec2.cancel()
+    release.set()
+    assert spec2.finish(pace=pace_before) == []
+    assert pace_before['since'] == 1 and len(pace_before['held']) == 1
+    assert len(log_path.read_text(encoding='utf-8').splitlines()) == before_lines
+
+
+def test_copilot_heads_up_overlaps_audit_and_discards_cleanly_on_fix(tmp_path, monkeypatch):
+    from relay import copilot_mode
+    monkeypatch.delenv('TARE_HEADS_UP', raising=False)
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path / 'storage'))
+    monkeypatch.setattr(heads_up, '_token', None)
+    monkeypatch.setattr(heads_up, 'said_already', lambda turn, note: 0.1)
+
+    log_path = tmp_path / 'storage' / 'serve' / 'heads-up.jsonl'
+    both_entered = threading.Barrier(2, timeout=5)
+    notes_seen = []
+
+    def overlapping_write(text, seen, known=(), *, cancellation=None):
+        both_entered.wait()
+        return ['Parallel copilot note.'], [{'route': 'w', 'ok': True, 'ms': 25}]
+
+    monkeypatch.setattr(heads_up, 'write', overlapping_write)
+    turn = {
+        'request': 'Update util.py', 'route': 'r1', 'tier': 0, 'start': {'a': '1'}, 'fix': None, 'fix_start': None,
+        'chat': {'heads_up': [], 'heads_up_pace': {'since': heads_up.EVERY - 1, 'held': []}},
+    }
+    messages = [{'role': 'user', 'content': 'Update util.py'},
+                {'role': 'assistant', 'content': '', 'tool_calls': [{'id': 'c1', 'function': {'name': 'edit', 'arguments': '{"path":"util.py"}'}}]},
+                {'role': 'tool', 'tool_call_id': 'c1', 'content': '{"status":"succeeded"}'}]
+
+    # Speculative heads-up runs concurrently with audit (barrier proves true overlap).
+    spec = copilot_mode.start_heads_up(turn, messages, 'Updated util.py.')
+    assert spec is not None
+    both_entered.wait()  # only succeeds if overlapping_write is running in parallel!
+    copilot_mode.heads_up(turn, messages, 'Updated util.py.', notes_seen.append, lambda: None, speculative=spec)
+    assert notes_seen == ['\n_tare · heads-up: Parallel copilot note._\n']
+    assert turn['chat']['heads_up'] == ['Parallel copilot note.']
+    assert len(log_path.read_text(encoding='utf-8').splitlines()) == 1
+
+    # When audit asks for a fix, cancelling the speculative draft leaves pace and log untouched.
+    pace_snap = {'since': heads_up.EVERY - 1, 'held': []}
+    turn['chat']['heads_up_pace'] = dict(pace_snap)
+    started = threading.Event()
+    monkeypatch.setattr(heads_up, 'write', lambda *a, **kw: (started.set(), ([], []))[1])
+    spec_fix = copilot_mode.start_heads_up(turn, messages, 'First attempt.')
+    assert started.wait(5)
+    spec_fix.cancel()
+    assert turn['chat']['heads_up_pace'] == pace_snap
+    assert len(log_path.read_text(encoding='utf-8').splitlines()) == 1
