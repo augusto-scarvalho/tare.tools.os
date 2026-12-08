@@ -32,6 +32,8 @@ scripts/heads_up_calibration.py replays history through the funnel, reports the 
 notes(); a failure here never fails the turn it reports on. TARE_HEADS_UP=off disables it.
 """
 from datetime import datetime, timezone
+import contextvars
+import copy
 import hashlib
 import json
 import math
@@ -526,7 +528,7 @@ def parse(answer, seen):
     return [n for n in dict.fromkeys(notes) if n and n.casefold() not in known][:MAX_NOTES]
 
 
-_token, _lock = None, threading.Lock()
+_token, _lock, _active_tokens = None, threading.Lock(), set()
 TOKENS = ('input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens')  # normalize_usage's names
 
 
@@ -539,10 +541,29 @@ def _cancellation():
         return _token
 
 
+def _child_cancellation():
+    from tare_tools_agent_runtime import CancellationToken
+    token = CancellationToken()
+    with _lock:
+        if _token is not None and _token.is_cancelled():
+            token.cancel()
+        _active_tokens.add(token)
+    return token
+
+
+def _release_cancellation(token):
+    with _lock:
+        _active_tokens.discard(token)
+
+
 def stop():
     """Cancel the writer call in flight and let no new one start, for the rest of this process. The TUI calls it when
     it quits (a thread worker keeps the process alive until the call returns); `tare serve` never does."""
     _cancellation().cancel()
+    with _lock:
+        active = list(_active_tokens)
+    for token in active:
+        token.cancel()
 
 
 def _control(token):
@@ -624,7 +645,7 @@ def usage(session):
     return total
 
 
-def write(text, seen, known=()):
+def write(text, seen, known=(), *, cancellation=None):
     """(notes, attempts): the first available `heads_up` route that answers writes them; one handover on failure.
     `known`: sentences the host is certain of (certain()), which the note must not contradict."""
     from .challenger import local as is_local
@@ -637,7 +658,8 @@ def write(text, seen, known=()):
                  if known else '')
               + '\n\nTurn record (JSON):\n' + text)
     attempts, effort = [], policy().get('heads_up_effort')  # high unless the owner chose another level
-    token = _cancellation()
+    global_token = _cancellation()
+    token = cancellation if cancellation is not None else global_token
     if saved := policy().get('heads_up'):
         candidates = ((name, None) for name in saved)
     else:
@@ -646,7 +668,7 @@ def write(text, seen, known=()):
         names = {row['selected_deployment']: row['catalog'] for row in selection['candidates'] if row.get('eligible')}
         candidates = ((names[value['id']], value) for value in deployments)
     for name, deployment in candidates:
-        if token.is_cancelled():
+        if token.is_cancelled() or global_token.is_cancelled():
             break
         if deployment is None:
             deployment, _ = available(name)
@@ -750,38 +772,120 @@ def _digest(text):
     return hashlib.sha256((text or '').encode('utf-8')).hexdigest()
 
 
-def notes(turn, *, seen=(), observed=None, pace=None):
-    """At most MAX_NOTES new notes for a completed `turn` (from_journal or from_messages), never one in `seen`.
-    `pace` is the conversation's dict that counts the turns since the writer last ran ('since') and keeps their
-    steps ('held')."""
+def _is_cancelled(cancellation):
+    return (cancellation is not None and cancellation.is_cancelled()) or _cancellation().is_cancelled()
+
+
+def prepare(turn, *, seen=(), observed=None, pace=None, cancellation=None):
+    """Compute heads-up notes, next pace and log row without mutating `pace` or writing `heads-up.jsonl`.
+
+    Callers running heads-up speculatively in parallel with a turn audit call `commit(draft, pace=...)` only
+    when the turn finishes without a fix round; discarding the draft leaves pace and log untouched.
+    """
     if not enabled():
-        return []
-    from .turn_engine import judge_log
-    pace = {} if pace is None else pace
-    started, row = time.monotonic(), {}
+        return {'enabled': False, 'notes': [], 'pace': None, 'log': None}
+    pace_in = {} if pace is None else pace
+    started, row, next_pace = time.monotonic(), {}, None
     try:
         found = facts(turn)
         p = score(turn, found)
-        since, held = pace.get('since', 0) + 1, list(pace.get('held') or [])
+        since, held = pace_in.get('since', 0) + 1, list(pace_in.get('held') or [])
         kinds = events(turn, found)
         has_evidence = bool(kinds or turn.get('steps') or held or found)
         why = ('event' if kinds else 'score' if p >= FORWARD_AT else 'cadence' if since >= EVERY else None) if has_evidence else None
-        pace.update(since=0 if why else (since if has_evidence else pace.get('since', 0)),
-                    held=[] if why else (hold(held, turn) if has_evidence else held))
-        new, attempts = write(writer_record(window(turn, held)), list(seen), certain(turn)) if why else ([], [])
+        next_pace = {
+            'since': 0 if why else (since if has_evidence else pace_in.get('since', 0)),
+            'held': [] if why else (hold(held, turn) if has_evidence else held),
+        }
+        if why and not _is_cancelled(cancellation):
+            write_kwargs = {'cancellation': cancellation} if cancellation is not None else {}
+            new, attempts = write(writer_record(window(turn, held)), list(seen), certain(turn), **write_kwargs)
+        else:
+            new, attempts = [], []
+        if _is_cancelled(cancellation):
+            return {'enabled': False, 'cancelled': True, 'notes': [], 'pace': None, 'log': None}
         redundant = said_already(turn, new[0]) if new else None
+        if _is_cancelled(cancellation):
+            return {'enabled': False, 'cancelled': True, 'notes': [], 'pace': None, 'log': None}
         if redundant is not None and redundant >= REDUNDANT_AT:
             new = []
         row = {'facts': len(found), 'score': round(p, 4), 'counts': counts(turn, found), 'since': since,
                'held': len(held), 'forwarded': why, 'events': kinds, 'writers': attempts, 'redundant': redundant, 'notes': len(new)}
     except Exception as exc:  # ponytail: a heads-up never fails the turn it reports on; the reason is logged
+        if _is_cancelled(cancellation):
+            return {'enabled': False, 'cancelled': True, 'notes': [], 'pace': None, 'log': None}
         new, row = [], {'failure': f'{type(exc).__name__}: {str(exc)[:120]}'}
-    judge_log('heads-up', {'ts': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'funnel': funnel(),
-                           **(observed or {}),
-                           'request_sha256': _digest(turn.get('request')), 'reply_sha256': _digest(turn.get('reply')),
-                           'steps': len(turn.get('steps') or []), 'reply_chars': len(turn.get('reply') or ''),
-                           **row, 'ms': round((time.monotonic() - started) * 1000)})
-    return new
+    log_row = {'ts': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'funnel': funnel(),
+               **(observed or {}),
+               'request_sha256': _digest(turn.get('request')), 'reply_sha256': _digest(turn.get('reply')),
+               'steps': len(turn.get('steps') or []), 'reply_chars': len(turn.get('reply') or ''),
+               **row, 'ms': round((time.monotonic() - started) * 1000)}
+    return {'enabled': True, 'notes': new, 'pace': next_pace, 'log': log_row}
+
+
+def commit(draft, *, pace=None):
+    """Apply a prepared heads-up draft to `pace` and `heads-up.jsonl`, returning its notes."""
+    if not isinstance(draft, dict) or not draft.get('enabled'):
+        return []
+    if pace is not None and isinstance(draft.get('pace'), dict):
+        pace.update(draft['pace'])
+    if isinstance(draft.get('log'), dict):
+        from .turn_engine import judge_log
+        judge_log('heads-up', draft['log'])
+    return list(draft.get('notes') or [])
+
+
+class SpeculativeHeadsUp:
+    """In-flight heads-up draft overlapping a turn audit; cancel on fix round, finish+commit on clean completion."""
+
+    def __init__(self, turn, *, seen=(), observed=None, pace=None):
+        self._token = _child_cancellation()
+        self._draft = None
+        self._cancelled = False
+        seen_copy = list(seen or ())
+        observed_copy = dict(observed) if observed is not None else None
+        pace_copy = copy.deepcopy(pace) if isinstance(pace, dict) else {}
+
+        def _run():
+            try:
+                self._draft = prepare(turn, seen=seen_copy, observed=observed_copy,
+                                      pace=pace_copy, cancellation=self._token)
+            finally:
+                _release_cancellation(self._token)
+
+        ctx = contextvars.copy_context()
+        self._thread = threading.Thread(target=ctx.run, args=(_run,), name='heads-up-speculative', daemon=True)
+        self._thread.start()
+
+    def cancel(self):
+        self._cancelled = True
+        self._token.cancel()
+
+    def finish(self, *, pace=None, keepalive=None, poll_seconds=15.0):
+        if self._cancelled:
+            return []
+        while self._thread.is_alive():
+            self._thread.join(poll_seconds if keepalive is not None else None)
+            if self._thread.is_alive() and keepalive is not None:
+                keepalive()
+        if self._cancelled:
+            return []
+        return commit(self._draft, pace=pace)
+
+
+def start_speculative(turn, *, seen=(), observed=None, pace=None):
+    """Start preparing a heads-up draft in a background thread (inheriting ContextVars); None when disabled."""
+    if not enabled() or not turn:
+        return None
+    return SpeculativeHeadsUp(turn, seen=seen, observed=observed, pace=pace)
+
+
+def notes(turn, *, seen=(), observed=None, pace=None):
+    """At most MAX_NOTES new notes for a completed `turn` (from_journal or from_messages), never one in `seen`.
+    `pace` is the conversation's dict that counts the turns since the writer last ran ('since') and keeps their
+    steps ('held')."""
+    draft = prepare(turn, seen=seen, observed=observed, pace=pace)
+    return commit(draft, pace=pace)
 
 
 def shown(session):

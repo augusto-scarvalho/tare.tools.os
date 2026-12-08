@@ -516,59 +516,98 @@ def _run_turn(messages, emit, default_root=None, local_models=None, cancellation
                 files = engine.tree_changes(root, before_tree, after_tree)
                 state['last_turn'] = {'before': before_tree, 'after': after_tree}
         checks = engine.turn_checks(runs, root)
-        fix_runs = []
-        if files and (result or {}).get('status') == 'PROPOSED':  # an unfinished turn has no answer to audit or fix
-            if not streamed['text'] and (result or {}).get('output'):
-                emit(result['output'])  # the answer comes before its audit
-                streamed['text'] = True
-            current = state['sessions'][-1]
-            implementer, _ = engine.available(current['route'])
-            record, fix = engine.audit_turn(files, root, engine.conversation_request(requests), implementer,
-                                            emit, checks=checks,
-                                            **({'cancellation': cancellation} if cancellation is not None else {}))
-            if record:
-                state.setdefault('audits', []).append({**record, 'turn': state['turns']})
-            if fix and implementer is not None and not _is_cancelled(cancellation):
-                emit(f"\n_tare · {current['route']} (fixing audit findings)_\n\n")
-                fix_tree = engine.snapshot(root)[0] if before_tree else None
-                fixed = native_agent.run_session(None, None, Path(current['session']), resume=True, follow_up=fix,
-                                                 message_id=uuid.uuid4().hex, on_progress=emit_text,
-                                                 on_activity=activity, cancellation=cancellation,
-                                                 terminal_client=engine.session_terminal(current['session']))
-                result = fixed or result
-                fix_runs = [(Path(current['session']), fixed)]
-                fix_files = engine.turn_changes(fix_runs, root)
-                if fix_tree:
-                    after_tree, _ = engine.snapshot(root)
-                    if after_tree:
-                        fix_files = engine.tree_changes(root, fix_tree, after_tree)
-                        state['last_turn']['after'] = after_tree
-                record, _ = engine.audit_turn(
-                    fix_files, root, fix, implementer, emit, checks=engine.turn_checks(fix_runs, root),
-                    **({'cancellation': cancellation} if cancellation is not None else {}),
-                )
-                if record:
-                    state.setdefault('audits', []).append({**record, 'turn': state['turns'], 'fix': True})
         from . import heads_up
-        if (result or {}).get('status') == 'PROPOSED' and heads_up.enabled() and not _is_cancelled(cancellation):  # what the reply left unsaid
+        spec_heads_up = None
+
+        def _start_speculative_heads_up(inv_runs):
+            if not heads_up.enabled() or _is_cancelled(cancellation):
+                return None
             try:
-                turn = heads_up.from_journal([(s, r['invocation_id']) for s, r in runs + fix_runs
-                                              if r and r.get('invocation_id')])
+                turn_rec = heads_up.from_journal([(s, r['invocation_id']) for s, r in inv_runs
+                                                  if r and r.get('invocation_id')])
             except (OSError, ValueError, KeyError, TypeError, StopIteration):
-                turn = None
-            new = heads_up.notes({**turn, 'request': requests[-1]},  # the user's words; earlier turns: the journal's
-                                 seen=state.get('heads_up', []), pace=state.setdefault('heads_up_pace', {}),
-                                 observed={'source': 'serve', 'chat': key, 'turn': state['turns'],
-                                           'route': state['sessions'][-1]['route']}) if turn else []
-            if new:
-                if not streamed['text'] and result.get('output'):
-                    emit(result['output'])  # the answer comes before its notes
+                return None
+            if not turn_rec:
+                return None
+            return heads_up.start_speculative(
+                {**turn_rec, 'request': requests[-1]},
+                seen=state.get('heads_up', []),
+                pace=state.get('heads_up_pace'),
+                observed={'source': 'serve', 'chat': key, 'turn': state['turns'],
+                          'route': state['sessions'][-1]['route']},
+            )
+
+        fix_runs = []
+        try:
+            if files and (result or {}).get('status') == 'PROPOSED':  # an unfinished turn has no answer to audit or fix
+                if not streamed['text'] and (result or {}).get('output'):
+                    emit(result['output'])  # the answer comes before its audit
                     streamed['text'] = True
-                emit(heads_up.shown_text(new))
-                state['heads_up'] = state.get('heads_up', []) + new
-                # The session did not see them; its next turn does, so "check that" has a referent.
-                state.setdefault('notes', []).append('tare showed the user these heads-up notes after your reply:\n'
-                                                     + '\n'.join('- ' + n for n in new))
+                current = state['sessions'][-1]
+                implementer, _ = engine.available(current['route'])
+                # Run heads-up preparation in parallel with the turn audit; discarded cleanly if the audit asks for a fix.
+                spec_heads_up = _start_speculative_heads_up(runs)
+                record, fix = engine.audit_turn(files, root, engine.conversation_request(requests), implementer,
+                                                emit, checks=checks,
+                                                **({'cancellation': cancellation} if cancellation is not None else {}))
+                if record:
+                    state.setdefault('audits', []).append({**record, 'turn': state['turns']})
+                if fix and implementer is not None and not _is_cancelled(cancellation):
+                    if spec_heads_up is not None:
+                        spec_heads_up.cancel()
+                        spec_heads_up = None
+                    emit(f"\n_tare · {current['route']} (fixing audit findings)_\n\n")
+                    fix_tree = engine.snapshot(root)[0] if before_tree else None
+                    fixed = native_agent.run_session(None, None, Path(current['session']), resume=True, follow_up=fix,
+                                                     message_id=uuid.uuid4().hex, on_progress=emit_text,
+                                                     on_activity=activity, cancellation=cancellation,
+                                                     terminal_client=engine.session_terminal(current['session']))
+                    result = fixed or result
+                    fix_runs = [(Path(current['session']), fixed)]
+                    fix_files = engine.turn_changes(fix_runs, root)
+                    if fix_tree:
+                        after_tree, _ = engine.snapshot(root)
+                        if after_tree:
+                            fix_files = engine.tree_changes(root, fix_tree, after_tree)
+                            state['last_turn']['after'] = after_tree
+                    if (result or {}).get('status') == 'PROPOSED':
+                        spec_heads_up = _start_speculative_heads_up(runs + fix_runs)
+                    record, _ = engine.audit_turn(
+                        fix_files, root, fix, implementer, emit, checks=engine.turn_checks(fix_runs, root),
+                        **({'cancellation': cancellation} if cancellation is not None else {}),
+                    )
+                    if record:
+                        state.setdefault('audits', []).append({**record, 'turn': state['turns'], 'fix': True})
+            if (result or {}).get('status') == 'PROPOSED' and heads_up.enabled() and not _is_cancelled(cancellation):  # what the reply left unsaid
+                if spec_heads_up is not None:
+                    new = spec_heads_up.finish(pace=state.setdefault('heads_up_pace', {}))
+                    spec_heads_up = None
+                else:
+                    try:
+                        turn = heads_up.from_journal([(s, r['invocation_id']) for s, r in runs + fix_runs
+                                                      if r and r.get('invocation_id')])
+                    except (OSError, ValueError, KeyError, TypeError, StopIteration):
+                        turn = None
+                    new = heads_up.notes({**turn, 'request': requests[-1]},  # the user's words; earlier turns: the journal's
+                                         seen=state.get('heads_up', []), pace=state.setdefault('heads_up_pace', {}),
+                                         observed={'source': 'serve', 'chat': key, 'turn': state['turns'],
+                                                   'route': state['sessions'][-1]['route']}) if turn else []
+                if new:
+                    if not streamed['text'] and result.get('output'):
+                        emit(result['output'])  # the answer comes before its notes
+                        streamed['text'] = True
+                    emit(heads_up.shown_text(new))
+                    state['heads_up'] = state.get('heads_up', []) + new
+                    # The session did not see them; its next turn does, so "check that" has a referent.
+                    state.setdefault('notes', []).append('tare showed the user these heads-up notes after your reply:\n'
+                                                         + '\n'.join('- ' + n for n in new))
+            elif spec_heads_up is not None:
+                spec_heads_up.cancel()
+                spec_heads_up = None
+        except BaseException:
+            if spec_heads_up is not None:
+                spec_heads_up.cancel()
+            raise
         first, last = state['sessions'][max(before - 1, 0)], state['sessions'][-1]
         if before:  # no duplicate paid shadow assessment for the initial routing decision
             engine.jev_shadow(requests[-1], {'source': 'serve', 'chat': key, 'turn': state['turns'], 'start_tier': first['tier'],
