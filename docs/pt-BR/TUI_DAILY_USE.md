@@ -42,12 +42,19 @@ revisão limitada quando o processo anterior tiver confirmado a limpeza local. O
 o uso anterior continuam registrados, inclusive cobranças remotas desconhecidas. A nova revisão
 usa a escolha atual de revisor; vereditos aceitos ou adversos continuam finais.
 
-Para uma entrega salva, `/recheck` repete as verificações do candidato e a auditoria independente
-sem chamar o coordenador nem o implementador. Use `/retry_delivery` quando um achado de auditoria
-exigir outra tentativa de implementação, e `/repair_plan` quando o plano salvo
-precisar de uma correção de escopo. Esses comandos preservam o candidato, os achados anteriores,
-o histórico e o uso já cobrado. Eles ainda exigem as permissões existentes e orçamento
-restante; uma verificação ou auditoria com falha mantém a entrega bloqueada.
+Se a entrega parar, abra `/tasks` para ver o que foi aplicado e como prosseguir.
+Após corrigir o ambiente de testes ou resolver uma interrupção da auditoria,
+`/recheck` verifica e audita a proposta salva sem chamar o coordenador ou o
+implementador. A auditoria ainda pode consumir orçamento. Se a revisão pediu
+mudanças, o Tare interrompe o comando antes de executar as verificações. Peça
+a correção na mesma conversa, use `/retry_delivery` para outra tentativa de
+implementação ou `/repair_plan` para corrigir o escopo do plano. As permissões,
+os gastos anteriores e o orçamento restante continuam valendo.
+
+Se o teto diário de API indicar uma linha danificada em `provider-spend.jsonl`,
+guarde uma cópia e confira a linha com o recibo original. As próximas cobranças
+ficam separadas. O Tare verifica o arquivo de novo na próxima tentativa.
+Modelos locais e assinaturas continuam fora desse teto.
 
 O símbolo ao lado do status fica animado enquanto um modelo ou ferramenta trabalha, inclusive
 nas esperas silenciosas antes do primeiro token. A aba do terminal acompanha a mesma atividade:
@@ -320,6 +327,14 @@ com uma nova contagem.
   moeda e os limites configurados; contagens ausentes e chamadas sem preço continuam
   explícitas. Abra
   o painel de novo depois que uma tarefa em execução terminar para ler os totais salvos.
+- `/outcome` ou **Task outcome** em `/tasks` abre um registro local opcional.
+  Salve uma vez por tarefa, mesmo se a configuração falhou antes da primeira
+  mensagem. Escolha como terminou e, se quiser, o motivo. **Undo last here**
+  desfaz o último registro exibido deste projeto. Esc fecha sem salvar. Os totais
+  incluem todas as tarefas registradas nos projetos. O arquivo local
+  `daily-use/outcomes.json` guarda um identificador aleatório, um hash do caminho
+  do projeto e as duas categorias. O registro dispensa chamadas a modelos e
+  não coleta arquivos nem mensagens.
 - `/tasks` mostra a execução atual e a atividade de ferramentas retida, agrupadas por
   sessão filha/etapa. Ele se atualiza enquanto está aberto e pode cancelar a **execução
   atual inteira**. Uma operação de ferramenta bem-sucedida não significa que uma tarefa foi aceita.

@@ -192,6 +192,81 @@ def test_daily_cap_read_error_pauses_only_api_routes_until_repaired(tmp_path, mo
     assert provider_spend.daily_cap_exceeded(api) is None
 
 
+def test_torn_charge_pauses_api_and_cannot_swallow_the_next_post(tmp_path, monkeypatch):
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path / 'state'))
+    api = _api_deployment()
+    now = time.time()
+    provider_spend.set_daily_cap(1, now)
+    ledger = provider_spend.folder() / 'provider-spend.jsonl'
+    torn = b'{"account":"openai-api","usd":0.'
+    ledger.write_bytes(torn)
+    before = provider_spend.daily_cap_status(now)
+    session = tmp_path / 'session'
+    call = {'call_id': 'after-crash', 'cost': {'currency': 'USD', 'known_amount': '0.40'}}
+    assert provider_spend.post_call(api, call, session, now) == 1
+    after = provider_spend.daily_cap_status(now)
+    for status in (before, after):
+        assert status['exceeded'] and status['spent_usd'] is None and status['remaining_usd'] is None
+        assert 'provider-spend.jsonl' in status['error'] and 'line 1' in status['error']
+    assert provider_spend.daily_cap_exceeded(api, now) is not None
+    assert provider_spend.daily_cap_exceeded(_sub_deployment(), now) is None
+    assert provider_spend.daily_cap_exceeded(_local_deployment(), now) is None
+    lines = ledger.read_bytes().splitlines()
+    assert lines[0] == torn and json.loads(lines[1])['call'] == 'after-crash'
+    assert provider_spend.post_call(api, call, session, now) == 0
+    # Simulate explicit reconciliation from a known receipt. The new charge survives verbatim.
+    restored = json.dumps({'at': now, 'account': 'openai-api', 'usd': 0.35}).encode()
+    ledger.write_bytes(restored + b'\n' + lines[1] + b'\n')
+    status = provider_spend.daily_cap_status(now)
+    assert not status['exceeded'] and status['spent_usd'] == pytest.approx(0.75)
+
+
+def test_complete_charge_without_newline_survives_next_post(tmp_path, monkeypatch):
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path / 'state'))
+    now = time.time()
+    provider_spend.set_daily_cap(1, now)
+    ledger = provider_spend.folder() / 'provider-spend.jsonl'
+    ledger.write_bytes(json.dumps({'at': now, 'account': 'openai-api', 'usd': 0.70}).encode())
+    assert provider_spend.spent_today(now) == pytest.approx(0.70)
+    call = {'call_id': 'next', 'cost': {'currency': 'USD', 'known_amount': '0.40'}}
+    assert provider_spend.record(_api_deployment(), [call], now) == 1
+    status = provider_spend.daily_cap_status(now)
+    assert status['exceeded'] and status['spent_usd'] == pytest.approx(1.10)
+
+
+@pytest.mark.parametrize('broken', [b'{}', b'null', b'{"account":"openai-api","at":123}',
+    b'{"account":"openai-api","at":123,"usd":NaN}', b'{"account":"openai-api","at":false,"usd":2}', b'\xff'])
+def test_invalid_charge_in_middle_pauses_daily_cap(tmp_path, monkeypatch, broken):
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path / 'state'))
+    provider_spend.set_daily_cap(1)
+    ledger = provider_spend.folder() / 'provider-spend.jsonl'
+    valid = b'{"at":123,"account":"openai-api","usd":0}\n'
+    ledger.write_bytes(valid + broken + b'\n' + valid)
+    status = provider_spend.daily_cap_status()
+    assert status['exceeded'] and 'line 2' in status['error']
+
+
+def test_independent_writers_preserve_a_torn_tail_and_all_later_charges(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path / 'state'))
+    provider_spend.set_daily_cap(10)
+    ledger = provider_spend.folder() / 'provider-spend.jsonl'
+    torn = b'{"account":"openai-api",'
+    ledger.write_bytes(torn)
+
+    def post(index):
+        call = {'call_id': str(index), 'cost': {'currency': 'USD', 'known_amount': '0.25'}}
+        return provider_spend.post_call(_api_deployment(), call, tmp_path / str(index))
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert sum(pool.map(post, range(8))) == 8
+    first, *rest = ledger.read_bytes().splitlines()
+    assert first == torn and len(rest) == 8
+    assert {json.loads(line)['call'] for line in rest} == {str(i) for i in range(8)}
+    assert provider_spend.daily_cap_status()['exceeded']
+
+
 def test_session_charge_survives_a_lost_or_stale_marker_without_double_posting(tmp_path, monkeypatch):
     monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path / 'state'))
     api = _api_deployment()

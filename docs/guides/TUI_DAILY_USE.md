@@ -40,12 +40,18 @@ review when the previous process has confirmed local cleanup. The candidate and
 earlier usage remain recorded, including unknown remote charges. The new review
 uses the current reviewer choice; accepted or adverse verdicts stay final.
 
-For a saved delivery, `/recheck` repeats the candidate's checks and independent audit
-without calling the coordinator or implementer. Use `/retry_delivery` when an audit
-finding requires another implementation attempt, and `/repair_plan` when the saved
-plan needs a scope correction. These commands retain the candidate, previous findings,
-history and charged usage. They still require the existing permissions and remaining
-budget; a failed check or audit keeps the delivery blocked.
+When delivery stops, open `/tasks` to see what was applied and the next step.
+After fixing a check environment or an interrupted review, `/recheck` runs checks
+and review on the saved candidate without calling the coordinator or implementer.
+Review can still use budget. A review requesting changes blocks a recheck before
+dispatch. Ask for a correction in the same conversation, use `/retry_delivery` for
+another implementation attempt or `/repair_plan` for a missing part of the scope.
+The existing permissions, prior charges and remaining budget still apply.
+
+If the daily API cap reports a damaged line in `provider-spend.jsonl`, keep a copy
+and reconcile that line with its original receipt. Later charges stay separate.
+The next admission checks the file again. Local models and subscriptions remain
+outside this cap.
 
 The symbol beside the status animates while a model or tool is working, including
 silent waits before the first token. The terminal tab follows the same activity:
@@ -312,6 +318,13 @@ nothing is lost, and sending any message continues the conversation with a new c
   currency and configured limits; missing counts and unpriced calls remain
   explicit. Reopen
   the panel after a running task finishes to read its saved totals.
+- `/outcome` or **Task outcome** in `/tasks` opens an optional local report.
+  Save once per task, even if setup failed before the first message. Select how it
+  ended and optionally why. **Undo last here** removes the latest report shown
+  for this project. Esc closes without saving. Totals cover all reported tasks
+  across projects. The file `daily-use/outcomes.json` under local storage contains
+  a random report ID, a project path hash and the two categories. No prompts or
+  files are collected. Recording a report makes no model calls.
 - `/tasks` shows the current execution and retained tool activity grouped by
   child session/stage. It refreshes while open and can cancel the **whole current
   execution**. A successful tool operation does not mean that a task was accepted.

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from relay import frugal_assurance, work_units
+from relay import frugal_assurance, trajectory_scanner, work_units
 
 
 def _revise(claims, *, route='cheap-model', repeated_flags=None):
@@ -20,6 +20,81 @@ def _revise(claims, *, route='cheap-model', repeated_flags=None):
         'route': route,
         'audit': {'verdict': 'REVISE', 'findings': findings},
     }
+
+
+def _write_receipt(root, name, started, result):
+    path = root / 'units' / name / 'receipt.json'
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({'unit': {'key': 'u'}, 'started': started,
+                                'result': result, 'rungs': [{'audit': result['audit']}]}), encoding='utf-8')
+
+
+@pytest.mark.parametrize('first,second', [
+    (9, 10),
+    ('2026-10-25T10:00:00+00:00', '2026-10-25T07:00:01-03:00'),
+    (9, '1970-01-01T00:00:10Z'),
+])
+def test_revision_order_uses_time_not_directory_or_lexical_order(tmp_path, first, second):
+    _write_receipt(tmp_path, 'z', first, _revise(['first', 'second']))
+    _write_receipt(tmp_path, 'a', second, _revise(['second']))
+    summary = frugal_assurance.summarize_custody(tmp_path)
+    scan, warnings = trajectory_scanner._scan_unit_audit_friction(tmp_path)
+    assert not warnings and summary['progressed_revisions'] == 1
+    for key in ('stalled_revisions', 'repeated_revisions', 'repeated_halts'):
+        assert summary[key] == scan[key] == 0
+
+
+def test_bad_or_equal_receipt_times_have_deterministic_path_order(tmp_path):
+    for name, stamp in [('a', 'invalid'), ('b', None), ('c', False), ('d', float('nan'))]:
+        _write_receipt(tmp_path, name, stamp, _revise([name]))
+    assert [r['result']['audit']['findings'][0]['claim']
+            for r in frugal_assurance._receipt_rows(tmp_path)] == list('abcd')
+
+
+def test_shared_review_usage_is_counted_once_within_and_across_custodies(tmp_path):
+    root = tmp_path / 'agent-sessions'
+    session = tmp_path / 'audit'
+    session.mkdir()
+    (session / 'usage.json').write_text(json.dumps({
+        'calls': [{'call_id': 'a'}, {'call_id': 'b'}, {'execution': 'not_started'}],
+        'timing': {'observed_operation_ms': 17.25},
+        'known_cost_by_currency': {'USD': '0.12'}, 'unpriced_or_partial_calls': 1,
+    }), encoding='utf-8')
+    result = _revise(['first'])
+    result['audit']['session'] = str(session)
+    for custody, name in [('a', '1'), ('a', '2'), ('b', '3')]:
+        _write_receipt(root / custody, name, 1, result)
+    result['audit']['session'] = str(tmp_path / 'missing')
+    _write_receipt(root / 'b', '4', 2, result)
+    single = frugal_assurance.summarize_custody(root / 'a')
+    combined = frugal_assurance.summarize_storage(tmp_path)
+    assert single['audits_total'] == 2 and single['audit_reused_references'] == 1
+    assert combined['audits_total'] == 4 and combined['audit_reused_references'] == 2
+    assert combined['audit_sessions_distinct'] == 2 and combined['audit_missing_usage_sessions'] == 1
+    for summary in (single, combined):
+        assert summary['audit_usage_sessions_observed'] == 1
+        assert summary['audit_calls'] == 2 and summary['audit_unpriced_calls'] == 1
+        assert summary['audit_operation_ms'] == 17.25 and summary['audit_usd'] == '0.12'
+
+
+def test_legacy_incomplete_and_replayed_refusal_do_not_invent_a_stall(tmp_path):
+    refusal = _revise(['bug'])
+    refusal['candidate'] = {'sha256': 'a'*64}
+    refusal['audit']['session'] = 'review-1'
+    _write_receipt(tmp_path, 'a', 1, refusal)
+    _write_receipt(tmp_path, 'b', 2, refusal)
+    incomplete = _revise([])
+    incomplete['audit']['verdict'] = 'INCONCLUSIVE'
+    _write_receipt(tmp_path, 'c', 3, incomplete)
+    _write_receipt(tmp_path, 'd', 4, refusal)
+    summary = frugal_assurance.summarize_custody(tmp_path)
+    scan, _ = trajectory_scanner._scan_unit_audit_friction(tmp_path)
+    assert summary['audits_total'] == 4 and summary['replayed_revisions'] == 1
+    assert summary['max_consecutive_refusals'] == 1
+    assert summary['stalled_revisions'] == scan['stalled_revisions'] == 0
+    refusal['candidate']['sha256'] = 'b'*64
+    _write_receipt(tmp_path, 'e', 5, refusal)
+    assert frugal_assurance.summarize_custody(tmp_path)['repeated_halts'] == 1
 
 
 def test_audit_stop_allows_partial_fix_that_strictly_reduces_findings_and_halts_on_stall(tmp_path):

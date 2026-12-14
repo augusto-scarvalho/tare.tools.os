@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 483,
+  "total_modules": 484,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -11,8 +11,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "Read-only Frugal Assurance marginal-value accounting over custody receipts (AQA-03).",
-      "size_bytes": 10760,
-      "sha256": "7faad3c9ede7ba8d87f938fbd073a40b568afeaf8feb9afb80c9393974299a9b"
+      "size_bytes": 12594,
+      "sha256": "69b203c7117bfe0a304bfa11b2a6aa441893515bfdd5449cfc3369d62f6518ed"
     },
     {
       "name": "skill_sanitizer.py",
@@ -2351,8 +2351,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns experience and flow selection; native text inference and execution owners are reused.",
-      "size_bytes": 21682,
-      "sha256": "e5832cc69bcb04674ef44bf48fe75da5e18ac2e2e8291dfa760cc0b3624e6e1d"
+      "size_bytes": 21875,
+      "sha256": "2df4b10fa333f207bb27771d35d5f27796affaab5cfc522d055143adf43bb073"
     },
     {
       "name": "console_fleet.py",
@@ -2441,8 +2441,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS presents existing conversation checkpoints; execution and recovery remain with their owners.",
-      "size_bytes": 32307,
-      "sha256": "64e53550c0a23f8f04876b53a15e93bdd0086d8649efd0ede4349db02d54ee35"
+      "size_bytes": 32435,
+      "sha256": "b82848c9e19effc2701f2805c47ea8a6751c3d2321bede79555bb24993cd94b9"
     },
     {
       "name": "console_output.py",
@@ -2601,8 +2601,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator views and draft composition; Runtime retains execution authority.",
-      "size_bytes": 49250,
-      "sha256": "2718d8cd557e5e62b0287519cdebbb5c5ae2304ab44b03de255380e7e07e4c5b"
+      "size_bytes": 54273,
+      "sha256": "5429709baccec31698b2818dedf3b038359176d5ff14346073d0fdd47da1cb37"
     },
     {
       "name": "console_workflows.py",
@@ -2691,8 +2691,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 190357,
-      "sha256": "5f4c63e0b222ac43eea65abbe1af0a690d50ce83cde3d86311bca16f31a38da1"
+      "size_bytes": 192763,
+      "sha256": "1548aa2ea885563ae0351b23dabfc398d616a73a9f07dea85c0b4edea9365374"
     },
     {
       "name": "conversation_workspace.py",
@@ -3051,8 +3051,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 65594,
-      "sha256": "c29e2d7f3933a8c1233af716b321205f8e39b6796d1f59ef1112ee104cd3bbe8"
+      "size_bytes": 65394,
+      "sha256": "cd8940472573db3f75df578076594b5a004cbba4205c146cd349d11cc5913fe9"
     },
     {
       "name": "guidance_eval.py",
@@ -3821,8 +3821,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 35020,
-      "sha256": "4f5e861edf3c5a6b9a9c6563eab98985b5e90775925adab1372661186634393e"
+      "size_bytes": 36114,
+      "sha256": "8f3c4784db0368f8197e89635dcd451d63c04507ea4b0f05be9e00f4de183336"
     },
     {
       "name": "push_preflight.py",
@@ -4361,8 +4361,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "Read-only failure/shortcut/process-violation projection over recorded custody without a parallel telemetry store.",
-      "size_bytes": 37736,
-      "sha256": "494b6e39fd417b1f391f9e5752d4541083728f5cdeef4b7bd2a84785f263a40d"
+      "size_bytes": 35699,
+      "sha256": "0d2305d37ba3f68ffff54663dc3992088c70706e9a3cd60025d267cb7243b0a8"
     },
     {
       "name": "triage_qualification.py",
@@ -4681,8 +4681,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 190935,
-      "sha256": "51ccd14efae775352b42cace1a7387aa56e1471b8687977faff3479d922afbf4"
+      "size_bytes": 191152,
+      "sha256": "00b8fe7e9135d7e68ea1a1b0ba3ea0d439c34484467331f91826212b5184b361"
     },
     {
       "name": "worker_wait.py",
@@ -4833,6 +4833,16 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 31787,
       "sha256": "7eb0441dd06a28a62bba2c453a09d1fbc7e4aa876a11e68b68f7f23206485e8b"
+    },
+    {
+      "name": "daily_use.py",
+      "path": "tare.tools.os/relay/daily_use.py",
+      "summary": "Opt-in local task outcomes and reasons for switching tools.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 3173,
+      "sha256": "dcd49e728a0a97639ea52a05ed8288bb572c1b8ea6b8cde8e955f01c9fa50e33"
     }
   ]
 }

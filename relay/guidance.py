@@ -699,7 +699,6 @@ def _read_real(endpoint, last):
                     try:
                         from .turn_engine import usage_account
                         acct = usage_account(deployment) or 'guidance-reading'
-                        provider_spend.folder().mkdir(parents=True, exist_ok=True)
                         row = {
                             'at': time.time(),
                             'account': acct,
@@ -710,8 +709,7 @@ def _read_real(endpoint, last):
                             **({'tokens': tokens} if tokens else {}),
                             **({'equivalent': float(reported_usd)} if reported_usd and reported_usd > 0 else {'unpriced': True}),
                         }
-                        with open(provider_spend.folder()/'provider-spend.jsonl', 'a', encoding='utf-8') as ledger:
-                            ledger.write(json.dumps(row) + '\n')
+                        provider_spend.append_spend_rows([row])
                         posted = 1
                     except Exception:
                         pass

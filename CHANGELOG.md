@@ -4,6 +4,13 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Pause capped API routes on a damaged spend record and identify its line. Preserve interrupted writes
+  separately from later charges across all ledger writers.
+- Keep saved review refusals from consuming checks again through `/recheck`. Show recovery guidance and
+  partial deliveries in `/tasks`. Add optional local task reports in `/outcome`.
+- Order audit receipts by time, count cumulative usage once per review session and separate replayed
+  decisions from stalled corrections. Track solo use separately from external beta qualification.
+
 - Record HTTP procedure and skill assistance costs before the next call. Recover session charges after an
   interrupted marker write and pause billed API routes when the daily limit or its ledger cannot be read.
 - Keep discovered Codex profiles and API mirrors when an older client overwrites a shared catalogue. Clarify
