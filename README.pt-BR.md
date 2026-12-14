@@ -1,8 +1,8 @@
 # tare.tools.os
 
-O **Tare** é um workspace de terminal onde você conversa com um agente de programação em linguagem natural, e ele
-faz o trabalho por meio de papéis separados e auditáveis: explora o projeto, planeja a mudança, implementa numa
-cópia privada, roda os seus checks, pede a revisão de um modelo independente e só então aplica o resultado.
+O **Tare** é um workspace de terminal onde você descreve uma tarefa de programação em linguagem natural.
+O Tare explora o projeto, planeja a mudança e implementa tudo numa cópia privada. Ele roda os seus checks
+e pede uma revisão antes de aplicar o resultado.
 
 [![Licença: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-brightgreen.svg)](https://python.org)
@@ -14,17 +14,19 @@ do TUI têm versão em português em [docs/pt-BR](docs/pt-BR/).
 
 ## O que ele faz
 
-- **Uma conversa, papéis separados.** Um coordenador responde perguntas direto e encaminha o trabalho de verdade:
-  um explorador investiga, um planner escreve o plano, um implementer edita uma cópia candidata, o host roda os
-  checks do projeto e um auditor de outra família de modelos revisa. Você aprova a escrita no projeto uma vez por
-  tarefa. Veja [uma conversa e seus papéis](docs/guides/CONVERSATION_ROLES.md).
+- **Uma conversa, papéis separados.** Um coordenador responde perguntas e delega o trabalho. Um explorador
+  investiga, um planner escreve o plano, um implementer edita uma cópia candidata, o host roda os checks e um
+  auditor revisa o resultado. Por padrão, o Tare prefere outro fornecedor. A revisão de outro modelo do mesmo
+  fornecedor pode valer se o domínio de viés for diferente. O Tare sinaliza essa revisão como não independente.
+  Veja [uma conversa e seus papéis](docs/guides/CONVERSATION_ROLES.md).
 - **Seus modelos, suas contas.** Modelos locais por um gateway compatível com OpenAI, as CLIs oficiais do Claude,
   do Codex e do AGY com o seu login, ou APIs HTTP (OpenRouter, OpenCode, Bedrock, OpenAI). Em todos os casos, o Tare controla
   o loop do agente, as ferramentas e as permissões. Veja [inferência por CLI](docs/guides/VENDOR_CLI_INFERENCE.md)
   e [provedores HTTP](docs/guides/HTTP_API_PROVIDERS.md).
-- **Evidência, não promessa.** Cada chamada de modelo, efeito de ferramenta, check e revisão fica registrado. Uma
-  mudança só é aplicada depois que os checks passam e uma revisão independente aceita, e uma execução interrompida
-  nunca é repetida em silêncio.
+- **Evidências e aprovação.** O Tare registra as chamadas de modelo, os efeitos das ferramentas, os checks e as
+  revisões. Você aprova a escrita no projeto por tarefa. Com `--local_only`, uma revisão da mesma família exige
+  uma confirmação adicional na TUI depois que os checks passam. Sem ela, a mudança fica pendente. O Tare nunca
+  repete uma execução interrompida em silêncio.
 - **Skills procedurais derivadas de qualquer CLI local.** Importe qualquer skill local e deixe o Tare analisar a CLI
   dela, derivar um spec declarativo puro no seu storage local, prová-lo num probe isolado e executar os passos
   determinísticos no host (`observe -> dry-run -> apply -> verify`) deixando o modelo focado no planejamento e na

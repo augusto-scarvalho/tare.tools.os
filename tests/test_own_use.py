@@ -134,7 +134,8 @@ def test_the_line_counts_what_it_could_not_value_and_formats_small_token_counts(
     assert '1 call (950 tokens)' in provider_quota.own_use_line(small)
 
 
-def test_quota_shows_the_line_after_the_refused_call_note_and_json_carries_own_use(providers, capsys):
+def test_quota_shows_the_line_after_the_refused_call_note_and_json_carries_own_use(providers, capsys, monkeypatch):
+    monkeypatch.setattr(provider_quota.time, 'time', lambda: NOW)
     provider_spend.record(API, [call(0.5, basis='provider_reported', id='a')], NOW - DAY)
     turn_engine.note_usage_limit(API, resets_at=NOW + 3600, now=NOW)
     report = provider_quota.refresh(now=NOW)

@@ -1,8 +1,8 @@
 # tare.tools.os
 
-**Tare** is a terminal workspace where you talk to a coding agent in plain language and it gets the work done
-through separate, accountable roles: it explores your project, plans a change, implements it in a private copy,
-runs your checks, has an independent model review the result, and only then applies it.
+**Tare** is a terminal workspace where you describe a coding task in plain language. Tare explores your project,
+plans the change and implements it in a private copy. It runs your checks and requests a review before applying
+the result.
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-brightgreen.svg)](https://python.org)
@@ -13,16 +13,18 @@ runs your checks, has an independent model review the result, and only then appl
 
 ## What it does
 
-- **One conversation, separate roles.** A coordinator answers questions directly and routes real work: an explorer
+- **One conversation, separate roles.** A coordinator answers questions directly and delegates work. An explorer
   investigates, a planner writes the plan, an implementer edits a candidate copy, the host runs your project's
-  checks, and an auditor from a different model family reviews it. You approve project writes once per task. See
+  checks, and an auditor reviews the result. By default, Tare prefers a different vendor. A review by another
+  model from the same vendor can count when its bias domain differs. Tare labels that review as non-independent. See
   [one chat and its execution roles](docs/guides/CONVERSATION_ROLES.md).
 - **Your models, your accounts.** Local models through an OpenAI-compatible gateway, the official Claude, Codex and
   AGY command-line tools with your own logins, or HTTP APIs (OpenRouter, OpenCode, Bedrock, OpenAI). Tare owns the agent
   loop, tools and permissions in every case. See [vendor CLI inference](docs/guides/VENDOR_CLI_INFERENCE.md) and
   [HTTP API providers](docs/guides/HTTP_API_PROVIDERS.md).
-- **Evidence, not claims.** Every model call, tool effect, check and review is journaled. A change is applied only
-  after its checks pass and an independent review accepts it, and an interrupted run is never silently replayed.
+- **Evidence and approval.** Tare records model calls, tool effects, checks and reviews. You approve project writes
+  per task. A same-family review under `--local_only` requires a separate confirmation in the TUI after checks pass.
+  Without that confirmation the change stays pending. Tare never silently replays an interrupted run.
 - **Procedural skills, derived from any local CLI.** Import any local skill bundle and let Tare analyze its CLI,
   derive a pure-data local procedure spec, verify it with an isolated contract probe, and run deterministic host
   plumbing (`observe -> dry-run -> apply -> verify`) around creative model planning/review — with zero skill-specific

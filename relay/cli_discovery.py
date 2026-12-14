@@ -26,6 +26,10 @@ import tempfile
 import urllib.request
 from urllib.parse import urlsplit
 
+from packaging.version import InvalidVersion, Version
+
+from .relay_io import sha256_hex, write_json_atomic
+
 TEMPLATES = Path(__file__).with_name('native_deployments')/'vendor_cli_templates.json'
 # Name on PATH, then the vendors' default Windows install folders.
 LOCATIONS = {
@@ -56,14 +60,67 @@ def deployment(template, executable):
     return value
 
 
-def codex_catalog():
-    """The models Codex lists for the signed-in account and installed version, or None."""
-    home = Path(os.environ.get('CODEX_HOME') or Path.home()/'.codex')
+def _codex_version(value):
     try:
-        models = json.loads((home/'models_cache.json').read_text(encoding='utf-8'))['models']
-    except (OSError, ValueError, KeyError, TypeError):
+        return Version(str(value))
+    except InvalidVersion:
         return None
-    return models if isinstance(models, list) and models else None
+
+
+def _codex_record(model, *, for_profile):
+    if not isinstance(model, dict) or not isinstance(model.get('slug'), str) or not model['slug']:
+        return False
+    if not isinstance(model.get('visibility'), str):
+        return False
+    if not for_profile or model['visibility'] != 'list' or not model['slug'].startswith('gpt-'):
+        return True
+    levels = model.get('supported_reasoning_levels')
+    return (type(model.get('context_window')) is int and model['context_window'] > 0
+            and isinstance(levels, list) and all(isinstance(level, dict) for level in levels))
+
+
+def _codex_login_stamp(home, data):
+    """A cache identity can vary between clients. Compare login file metadata without opening the file."""
+    try:
+        stat = (home/'auth.json').stat()
+    except OSError:  # A keyring-backed login has no file to compare.
+        return sha256_hex(json.dumps(data.get('identity'), sort_keys=True))
+    return sha256_hex(f'{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}')
+
+
+def codex_models(cache, executable=None):
+    """Use one snapshot for CLI profiles and API mirrors. Older clients can overwrite the shared Codex file."""
+    home = Path(os.environ.get('CODEX_HOME') or Path.home()/'.codex')
+    home_key = sha256_hex(os.path.normcase(str(home.resolve())))
+    held = cache.get('codex_catalog') or {}
+    if (not isinstance(held, dict) or held.get('home') != home_key or not isinstance(held.get('ids'), list)
+            or (executable and held.get('fingerprint') != fingerprint(executable))):
+        held = {}
+    try:
+        data = json.loads((home/'models_cache.json').read_text(encoding='utf-8'))
+        models = data['models']
+    except (OSError, ValueError, KeyError, TypeError):
+        models = None
+    if not (isinstance(models, list) and models and all(
+            _codex_record(m, for_profile=bool(executable or held)) for m in models)):
+        return {'keep': bool(held), 'ids': held.get('ids', []), 'models': None}
+    login = _codex_login_stamp(home, data)
+    previous = _codex_version(held.get('version')) if held.get('login') == login else None
+    version = _codex_version(data.get('client_version'))
+    if previous and (not version or version < previous):
+        return {'keep': True, 'ids': held['ids'], 'models': None}
+    ids = [m['slug'] for m in models if m.get('visibility') == 'list']
+    if executable:
+        # Save only the names needed for replacement suggestions. Exact records stay in managed CLI profiles.
+        cache['codex_catalog'] = {'fingerprint': fingerprint(executable), 'home': home_key, 'login': login,
+                                  'version': str(version) if version else None, 'ids': ids}
+    return {'models': models, 'ids': ids}
+
+
+def codex_slugs():
+    """Use the same client-version rule for the model picker as for discovery."""
+    reading = codex_models(_read_cache())
+    return reading['ids'] if reading['models'] or reading.get('keep') else None
 
 
 def claude_aliases(executable):
@@ -257,7 +314,7 @@ def cli_ids(endpoint, reading):
     from .vendor_models import AGY_EFFORT
     if endpoint == 'cli://codex':
         own = 'gpt-'
-        found = [m.get('slug') for m in codex_catalog() or [] if isinstance(m, dict) and m.get('visibility') == 'list']
+        found = reading['ids']
     elif endpoint == 'cli://claude':
         own = 'claude-'
         found = list(((reading or {}).get('models') or {}).values())
@@ -387,7 +444,7 @@ def api_mirror(cache, listed, managed):
 def desired_profiles(templates, endpoint, executable, reading=None):
     wanted = {name: deployment(template, executable) for name, template in templates.items()
               if template['native_profile']['endpoint'] == endpoint}
-    models = codex_catalog() if endpoint == 'cli://codex' else None
+    models = reading['models'] if endpoint == 'cli://codex' and reading else None
     if models:
         from .native_profiles import local_path
         from .native_generation import load_deployment
@@ -477,15 +534,19 @@ def fingerprint(executable):
     return [executable, stat.st_size, stat.st_mtime_ns]
 
 
-def proven(endpoint, executable):
-    """Record a CLI that answered a proof (tare setup --prove), so discovery offers its models."""
+def _read_cache():
     try:
         cache = json.loads(cache_file().read_text(encoding='utf-8'))
+        return cache if isinstance(cache, dict) else {}
     except (OSError, ValueError):
-        cache = {}
+        return {}
+
+
+def proven(endpoint, executable):
+    """Record a CLI that answered a proof (tare setup --prove), so discovery offers its models."""
+    cache = _read_cache()
     cache[endpoint] = {'fingerprint': fingerprint(executable), 'checked_at': datetime.now(timezone.utc).isoformat()}
-    cache_file().parent.mkdir(parents=True, exist_ok=True)
-    cache_file().write_text(json.dumps(cache, indent=1), encoding='utf-8')
+    write_json_atomic(cache_file(), cache)
 
 
 LOGIN = {'cli://codex': (['login', 'status'], 'codex login'), 'cli://claude': (['auth', 'status'], 'claude auth login')}
@@ -514,11 +575,7 @@ def discover():
     """Offer the models of every installed CLI this machine does not decline, without spending a call: a proof
     (tare setup --prove, /setup) is the owner's choice, and a CLI that answered one is 'ready'."""
     templates = json.loads(TEMPLATES.read_text(encoding='utf-8'))
-    cache_path = cache_file()
-    try:
-        cache = json.loads(cache_path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        cache = {}
+    cache = _read_cache()
     report = []
     listed = set()
     from .environment import allows
@@ -537,7 +594,9 @@ def discover():
             continue
         row['status'] = 'ready' if cache.get(endpoint, {}).get('fingerprint') == fingerprint(executable) else 'found'
         managed = cache.setdefault('managed', {})
-        reading = {'cli://claude': alias_models, 'cli://agy': agy_models}.get(endpoint, lambda *a: None)(cache, executable)
+        reading = {'cli://claude': alias_models, 'cli://agy': agy_models, 'cli://codex': codex_models}[endpoint](cache, executable)
+        if endpoint == 'cli://codex' and reading.get('keep'):
+            continue  # Neither retire nor authorize models from a stale reading.
         wanted = desired_profiles(templates, endpoint, executable, reading)
         listed |= cli_ids(endpoint, reading)
         for name, value in sorted(wanted.items()):
@@ -559,8 +618,7 @@ def discover():
                 row['removed'].append(name)
     if row['added'] or row['updated'] or row['removed']:
         report.append(row)
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    cache_path.write_text(json.dumps(cache, indent=1), encoding='utf-8')
+    write_json_atomic(cache_file(), cache)
     return report
 
 

@@ -812,7 +812,9 @@ def render(report, now=None):
             lines += ['    ' + note for note in account.get('notes', [])]
     from . import provider_spend
     cap = report['daily_cap'] if 'daily_cap' in report else provider_spend.daily_cap_status(now)
-    if isinstance(cap, dict):
+    if isinstance(cap, dict) and cap.get('error'):
+        lines += ([''] if lines else []) + ['Daily API spend cap', '  ' + cap['error']]
+    elif isinstance(cap, dict):
         state = 'reached - API routes paused until ' + clock(cap['resets_at'], now) if cap.get('exceeded') else (
             f"US$ {cap['remaining_usd']:.2f} left today (resets {clock(cap['resets_at'], now)})"
         )
@@ -868,7 +870,7 @@ def main(argv=None):
                 provider_spend.set_daily_cap(None)
             else:
                 provider_spend.set_daily_cap(float(raw_cap))
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
             parser.error(str(exc))
     synced = None
     if args.sync:
@@ -884,6 +886,8 @@ def main(argv=None):
                 print(json.dumps({'daily_cap': cap}, indent=2))
             elif cap is None:
                 print('Daily API spend cap cleared (unlimited).')
+            elif cap.get('error'):
+                print(cap['error'])
             else:
                 print(f"Daily API spend cap set to US$ {cap['limit_usd']:.2f} UTC/day (spent US$ {cap['spent_usd']:.2f} today).")
             return 0

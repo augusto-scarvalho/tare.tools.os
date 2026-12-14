@@ -9,6 +9,7 @@ from textual.widgets import Button, OptionList, Select, Static, TabbedContent, T
 
 from relay import environment, execution_scope, native_catalog, native_routes, turn_engine, web_research, work_audit
 from relay.console_route_matrix import ProveDialog, RouteMatrix
+from test_console_entry import until
 from relay.console_routes import RoutesPanel
 from relay.native_console import WorkConsole
 from test_cross_vendor_auditors import install, pool  # noqa: F401
@@ -593,6 +594,12 @@ def prover(monkeypatch, ok=True, failed=None):
     return calls
 
 
+async def wait_prove_dialog(app, pilot):
+    await until(pilot, lambda: (isinstance(app.screen, ProveDialog) and app.screen.is_mounted
+                                and app.screen.query('#prove-go') and app.screen.query('#prove-cancel')))
+    return app.screen
+
+
 async def proved(pilot, panel, status, answer):
     """Wait for the status line to carry `answer`: the proof and the reload run in worker threads."""
     for _ in range(600):
@@ -610,8 +617,7 @@ def test_a_pin_only_cell_is_proven_from_the_matrix_after_a_confirmation_naming_t
     async def steps(app, pilot, panel, cell, status):
         assert await cell('claude/fable', 'claude-code', 'p') == '[x]!'  # on, but a rule holds it
         assert 'press p to prove it once' in status() and not panel.query_one('#matrix-prove', Button).disabled
-        dialog = app.screen
-        assert isinstance(dialog, ProveDialog)
+        dialog = await wait_prove_dialog(app, pilot)
         shown = ' '.join(dialog.lines)
         assert FABLE in shown and 'one minimal call: fixture cost' in shown
         assert calls == []  # nothing is called before Prove
@@ -633,11 +639,8 @@ def test_the_prove_button_opens_the_same_confirmation_as_the_key(pool, tmp_path,
         table.move_cursor(row=table.get_row_index('claude/fable'), column=table.get_column_index('claude-code'))
         await pilot.pause()
         panel.query_one('#matrix-prove', Button).press()
-        for _ in range(50):
-            await pilot.pause(0.1)
-            if isinstance(app.screen, ProveDialog):
-                break
-        assert isinstance(app.screen, ProveDialog) and FABLE in ' '.join(app.screen.lines) and calls == []
+        dialog = await wait_prove_dialog(app, pilot)
+        assert FABLE in ' '.join(dialog.lines) and calls == []
         await pilot.press('escape')
     journey(tmp_path, steps)
 
@@ -648,13 +651,13 @@ def test_cancel_and_esc_call_nothing(pool, tmp_path, monkeypatch):
 
     async def steps(app, pilot, panel, cell, status):
         await cell('claude/fable', 'claude-code', 'p')
-        assert isinstance(app.screen, ProveDialog)
+        await wait_prove_dialog(app, pilot)
         await pilot.press('escape')
-        await pilot.pause()
-        assert app.screen is panel
+        await until(pilot, lambda: app.screen is panel)
         await cell('claude/fable', 'claude-code', 'p')
-        app.screen.query_one('#prove-cancel', Button).press()
-        await pilot.pause()
+        dialog = await wait_prove_dialog(app, pilot)
+        dialog.query_one('#prove-cancel', Button).press()
+        await until(pilot, lambda: app.screen is panel)
         assert app.screen is panel and calls == [] and 'proofs' not in environment.read()
         assert str(panel.query_one('#matrix-table').get_cell('claude/fable', 'claude-code')) == '[x]!'
     journey(tmp_path, steps)
@@ -671,7 +674,8 @@ def test_a_failed_proof_says_why_and_the_cell_stays_as_it_was(pool, tmp_path, mo
 
     async def steps(app, pilot, panel, cell, status):
         await cell('claude/fable', 'claude-code', 'p')
-        app.screen.query_one('#prove-go', Button).press()
+        dialog = await wait_prove_dialog(app, pilot)
+        dialog.query_one('#prove-go', Button).press()
         await proved(pilot, panel, status, answer)
         assert calls == [FABLE]
         assert str(panel.query_one('#matrix-table').get_cell('claude/fable', 'claude-code')) == '[x]!'
@@ -698,7 +702,8 @@ def test_an_unsaved_tick_survives_a_proof_and_save_writes_the_tick_and_keeps_the
     async def steps(app, pilot, panel, cell, status):
         assert await cell('claude/opus', 'claude-code') == '[ ]'  # unsaved
         await cell('claude/fable', 'claude-code', 'p')
-        app.screen.query_one('#prove-go', Button).press()
+        dialog = await wait_prove_dialog(app, pilot)
+        dialog.query_one('#prove-go', Button).press()
         await proved(pilot, panel, status, 'answered and did the task; used automatically')
         table = panel.query_one('#matrix-table')
         assert str(table.get_cell('claude/opus', 'claude-code')) == '[ ]' and panel.query_one(RouteMatrix).dirty()
@@ -761,15 +766,6 @@ def test_prove_all_proves_available_pending_routes_across_roles_and_fits_compact
     monkeypatch.setattr(environment, 'prove', prove)
 
     async def steps(app, pilot, panel, cell, status):
-        async def wait_prove_dialog():
-            for _ in range(200):
-                await pilot.pause(0.05)
-                if (isinstance(app.screen, ProveDialog) and app.screen.is_mounted
-                        and app.screen.query('#prove-go') and app.screen.query('#prove-cancel')):
-                    await pilot.pause()
-                    return app.screen
-            raise AssertionError(f'ProveDialog did not mount in 10 s: {app.screen!r}')
-
         matrix = panel.query_one(RouteMatrix)
         assert sorted(matrix.provable_all()) == sorted(available_targets)
         assert panel.query_one('#matrix-save', Button).region and panel.region.contains_region(
@@ -782,7 +778,7 @@ def test_prove_all_proves_available_pending_routes_across_roles_and_fits_compact
         table.move_cursor(row=0, column=0)  # vendor header row
         await pilot.pause()
         await pilot.press('P')
-        dialog = await wait_prove_dialog()
+        dialog = await wait_prove_dialog(app, pilot)
         shown = ' '.join(dialog.lines)
         assert FABLE in shown and 'openai-api-gpt-6-1-terra' in shown and calls == []
         await pilot.press('escape')
@@ -792,7 +788,7 @@ def test_prove_all_proves_available_pending_routes_across_roles_and_fits_compact
         # Confirm via button: unsaved tick stays, all available pin-only routes across roles are proven once.
         assert await cell('claude/opus', 'claude-code') == '[ ]'
         panel.query_one('#matrix-prove-all', Button).press()
-        dialog = await wait_prove_dialog()
+        dialog = await wait_prove_dialog(app, pilot)
         dialog.query_one('#prove-go', Button).press()
         await pilot.pause()
         await proved(pilot, panel, status, 'Proved 2 of 2 route(s).')
@@ -829,20 +825,11 @@ def test_matrix_prove_skips_unpreviewed_and_changed_routes_after_confirmation(po
     monkeypatch.setattr(environment, 'prove', prove)
 
     async def steps(app, pilot, panel, cell, status):
-        async def wait_prove_dialog():
-            for _ in range(200):
-                await pilot.pause(0.05)
-                if (isinstance(app.screen, ProveDialog) and app.screen.is_mounted
-                        and app.screen.query('#prove-go') and app.screen.query('#prove-cancel')):
-                    await pilot.pause()
-                    return app.screen
-            raise AssertionError(f'ProveDialog did not mount in 10 s: {app.screen!r}')
-
         # 1. Preview has terra unavailable; terra reappears before user clicks Prove -> must NOT be proved.
         saved_terra = live[terra]
         live[terra] = None
         panel.query_one('#matrix-prove-all', Button).press()
-        dialog = await wait_prove_dialog()
+        dialog = await wait_prove_dialog(app, pilot)
         shown = ' '.join(dialog.lines)
         assert f'{FABLE}: cost for fable' in shown and f'{terra}: cannot be proven: unavailable' in shown
         live[terra] = saved_terra  # reappears after dialog opened without cost
@@ -854,7 +841,7 @@ def test_matrix_prove_skips_unpreviewed_and_changed_routes_after_confirmation(po
         # 2. Now only terra remains pending; its cost/model changes before Prove -> skipped with zero calls.
         calls.clear()
         panel.query_one('#matrix-prove-all', Button).press()
-        dialog = await wait_prove_dialog()
+        dialog = await wait_prove_dialog(app, pilot)
         assert f'{terra}: cost for terra' in ' '.join(dialog.lines)
         costs[terra] = 'cost spiked after dialog opened'
         dialog.query_one('#prove-go', Button).press()

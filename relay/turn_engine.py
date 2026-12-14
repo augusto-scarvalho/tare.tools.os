@@ -620,14 +620,15 @@ def available(name, probe=True):
         seconds = (min(86400, max(0, round(delay)))
                    if math.isfinite(delay) and delay <= 7*86400 else USAGE_LIMIT_DEFAULT_SECONDS)
         from .provider_quota import balance_spent
-        from .provider_spend import account, daily_cap_exceeded, daily_cap_status
-        daily_hit = daily_cap_exceeded(deployment, now)
-        daily_info = daily_cap_status(now) if daily_hit else None
+        from .provider_spend import account, daily_cap_status
+        daily_info = daily_cap_status(now) if account(deployment) else None
+        if daily_info and daily_info.get('error'):
+            return None, Unavailable(daily_info['error'], 'QUOTA_EXHAUSTED')
         return None, Unavailable(
             f"{usage_account(deployment)} usage limit reached; retry in {seconds}s" if usage_account(deployment) else
             f"daily API spend cap reached (US$ {daily_info['spent_usd']:.2f} / US$ {daily_info['limit_usd']:.2f} UTC today); "
             f"resets in {seconds}s or adjust with tare quota --daily-cap"
-            if daily_info else
+            if daily_info and daily_info['exceeded'] else
             f"{account(deployment)} has no balance left; it is used again once tare quota (/quota) shows one"
             if balance_spent(deployment) else
             f"{account(deployment)} refused a call for lack of credit; retry in {seconds}s",

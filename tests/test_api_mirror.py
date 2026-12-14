@@ -50,11 +50,16 @@ def world(pool, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(cli_discovery, 'api_key', lambda name: w.keys.get(name))
     monkeypatch.setattr(cli_discovery, 'api_listing', w.listing)
 
-    def codex(*slugs):  # Codex's own catalogue for the signed-in account
+    def codex(*slugs, version=None, identity=None):  # Codex's own catalogue for the signed-in account
         (tmp_path/'codex').mkdir(exist_ok=True)
         records = [{'slug': s, 'visibility': 'list', 'default_reasoning_level': 'high', 'context_window': 400000,
                     'supported_reasoning_levels': [{'effort': e} for e in ('low', 'medium', 'high', 'xhigh')]} for s in slugs]
-        (tmp_path/'codex'/'models_cache.json').write_text(json.dumps({'models': records}), encoding='utf-8')
+        data = {'models': records}
+        if version:
+            data['client_version'] = version
+        if identity:
+            data['identity'] = identity
+        (tmp_path/'codex'/'models_cache.json').write_text(json.dumps(data), encoding='utf-8')
     w.codex = codex
     return w
 
@@ -155,6 +160,62 @@ def test_only_whitelisted_ids_are_looked_up_so_snapshots_and_non_chat_ids_never_
     world.listing.ids[HOSTS['ANTHROPIC_API_KEY']] = ['claude-haiku-4-5-20251001', 'claude-fable-5-4']
     assert mirror()['added'] == [OPENAI['name']]
     assert not [n for n in native_profiles.names() if 'realtime' in n or '20251001' in n or '6-3' in n or '5-4' in n]
+
+
+@pytest.mark.parametrize('change', ['retirement', 'account', 'executable'])
+def test_an_older_codex_client_cannot_retire_current_profiles_or_their_api_mirrors(world, tmp_path, change):
+    current, older = 'gpt-6.3-astra', 'gpt-6.2-astra'
+    cli, api = 'codex-cli-gpt-6-3-astra', 'openai-api-gpt-6-3-astra'
+    world.listing.ids[HOSTS['OPENAI_API_KEY']] = [current, older]
+    world.codex(current, older, version='0.177.4', identity='private-account-a')
+    cli_discovery.discover()
+    before = profile(cli), profile(api)
+    assert 'private-account-a' not in cli_discovery.cache_file().read_text(encoding='utf-8')
+
+    world.codex(older, version='0.174.0', identity='private-account-a')
+    report = cli_discovery.discover()
+    assert not any(row['removed'] for row in report)
+    assert (profile(cli), profile(api)) == before
+    assert older in environment.older_models()
+    world.codex(current, older, version='0.177.4', identity='private-account-a')
+    assert not any(row['added'] for row in cli_discovery.discover())
+
+    if change == 'executable':
+        (tmp_path/'codex.exe').write_bytes(b'deliberate downgrade')
+    world.codex(older, version='0.177.4' if change == 'retirement' else '0.174.0',
+                identity='private-account-b' if change == 'account' else 'private-account-a')
+    removed = {name for row in cli_discovery.discover() for name in row['removed']}
+    assert {cli, api} <= removed
+    assert older not in environment.older_models()
+
+
+def test_codex_cache_identity_can_change_between_clients_for_the_same_login(world, tmp_path):
+    world.codex('gpt-6.3-astra', 'gpt-6.2-astra', version='0.177.4', identity='new-client-cache')
+    login = tmp_path/'codex'/'auth.json'
+    login.write_bytes(b'fixture')
+    cli_discovery.discover()
+    world.codex('gpt-6.2-astra', version='0.174.0', identity='other-client-cache')
+    assert not any(row['removed'] for row in cli_discovery.discover())
+    assert 'gpt-6.2-astra' in environment.older_models()
+    login.write_bytes(b'new login fixture')
+    removed = {name for row in cli_discovery.discover() for name in row['removed']}
+    assert 'codex-cli-gpt-6-3-astra' in removed
+    assert 'gpt-6.2-astra' not in environment.older_models()
+
+
+def test_partial_codex_cache_cannot_retire_a_managed_profile(world, tmp_path):
+    world.codex('gpt-6.3-astra', version='0.177.4')
+    cli_discovery.discover()
+    cli = 'codex-cli-gpt-6-3-astra'
+    before = profile(cli)
+    for incomplete in ('{', '{"models":[]}', '{"models":[null]}',
+                       '{"client_version":"0.177.4","models":[{"slug":"gpt-6.2-astra","visibility":"list"}]}'):
+        (tmp_path/'codex'/'models_cache.json').write_text(incomplete, encoding='utf-8')
+        assert not any(row['removed'] for row in cli_discovery.discover())
+        assert profile(cli) == before
+    world.codex('gpt-6.2-astra', version='0.174.0')
+    cli_discovery.discover()
+    assert profile(cli) == before
 
 
 def test_the_list_is_read_once_a_day(world):

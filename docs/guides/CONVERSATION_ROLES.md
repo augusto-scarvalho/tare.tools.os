@@ -11,7 +11,7 @@ form is required for each message.
 | Investigation | Read/search or delegate bounded exploration; report findings. |
 | Run an existing configured check | Host verifier, in a private candidate; no implementation. |
 | Plan only | Separate read-only planner; stop with the saved plan. |
-| Deliver a change | Planner → implementer → host checks → independent auditor → apply. |
+| Deliver a change | Planner → implementer → host checks → auditor → apply once approved. |
 | Implement the previous plan | Continue the same demand and use its saved plan. |
 | Fix an audit finding | Reuse the plan and rejected candidate while criteria still match. |
 | Change the goal or criteria | Revise the demand and plan the changed scope. |
@@ -46,10 +46,15 @@ use this path. CI, application and publication remain subsequent host gates.
 `/delegation` selects the separate planner for new chats. Without an explicit
 planner choice, the host selects an available configured planner with at least
 high reasoning. Explicit planner choices and provider-spending restrictions remain in
-force. The implementer uses the existing eligible role routes; independent review
-uses the existing frontier and producer-exclusion policy. If no independent
-auditor is available, implementation waits before spending on the implementer.
-Pro models are not selected automatically by this flow.
+force. By default, Tare prefers an eligible auditor from another vendor. A different model from the same
+vendor can review the change if it has a different bias domain. Its verdict counts and the receipt identifies
+the review as non-independent. When no eligible auditor is available, Tare waits before spending on the
+implementer. Pro models are never selected automatically by this flow.
+
+Under [the local-only exception](DELEGATION_POLICY.md), a same-family audit requires your confirmation in
+the TUI after checks pass, even if the auditor accepts. If the audit leaves only open items and no findings,
+you can explicitly approve the candidate yourself. The receipt records your decision. Without confirmation,
+including in headless runs, the candidate stays unapplied.
 
 A conversation's selected connection can also be named for its separate
 implementer when absent from the default ladder. Availability, billing and

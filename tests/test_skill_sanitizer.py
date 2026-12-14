@@ -799,8 +799,9 @@ def test_assist_refuses_hollow_rewrite_dropped_script_or_model_decline(tmp_path:
 
 
 def test_default_assist_call_uses_tool_free_native_generation(monkeypatch: pytest.MonkeyPatch) -> None:
-    from relay import execution_scope, native_generation
+    from relay import execution_scope, native_generation, provider_spend
     called = {}
+    monkeypatch.setattr(provider_spend, 'record_receipt', lambda dep, receipt: called.setdefault('posted', (dep, receipt)))
     monkeypatch.setattr(execution_scope, 'admit', lambda dep, role: called.setdefault('admit', (dep, role)))
 
     def fake_generate_text(dep, model_id, prompt, timeout, *, system=None, credential_resolver=None, **_kw):
@@ -812,6 +813,7 @@ def test_default_assist_call_uses_tool_free_native_generation(monkeypatch: pytes
     out = sanitizer._default_assist_call(dep, 'hello', timeout_s=45, system='sys')
     assert out == '{"action": "decline", "reason": "ok"}'
     assert called['admit'] == (dep, 'implementer')
+    assert called['posted'] == (dep, {'returncode': 0})
     assert called['gen'][1] == 'm1' and called['gen'][3] == 45 and called['gen'][4] == 'sys'
 
 

@@ -48,6 +48,12 @@ may expose agent modes as well as reasoning: `ultra` and Claude `ultracode` are
 excluded. Tare keeps the agent loop, tools and flows. No automatic connection,
 account, model or paid API fallback is introduced.
 
+Several Codex clients can share `models_cache.json`. Once Tare has seen a versioned catalogue for the same
+Codex home, login and executable, it keeps managed profiles and API mirrors when an older client
+overwrites that file. A complete listing from the same or a newer version can retire a model. Changing the
+login file or replacing the executable starts a fresh comparison. Discovery uses only file metadata for this
+check. Where no login file exists, it uses the cache identity supplied by Codex.
+
 ## Additional vendor models
 
 `scripts/configure_vendor_models.py` expands existing local connections using

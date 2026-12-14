@@ -6,19 +6,19 @@
   "modules": [
     {
       "name": "frugal_assurance.py",
-      "path": "relay/frugal_assurance.py",
+      "path": "tare.tools.os/relay/frugal_assurance.py",
       "summary": "Ways of working, phase 2: a child implementer in a worktree; tare verifies and applies.",
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "Read-only Frugal Assurance marginal-value accounting over custody receipts (AQA-03).",
-      "size_bytes": 183593,
-      "sha256": ""
+      "size_bytes": 10760,
+      "sha256": "7faad3c9ede7ba8d87f938fbd073a40b568afeaf8feb9afb80c9393974299a9b"
     },
     {
       "name": "skill_sanitizer.py",
-      "path": "relay/skill_sanitizer.py",
-      "size_bytes": 74220,
-      "sha256": "3def0386770268b74241459c5706e39f61af5603a203b33930d70e06cc6586ed",
+      "path": "tare.tools.os/relay/skill_sanitizer.py",
+      "size_bytes": 74307,
+      "sha256": "5fe7b17060a28ab0a3e3b3138769ec35d5e2c172d3c891daaca385d799df0eb4",
       "summary": "Reviewable derived skill sanitization preserving originals and risk diffs (SKL-05 / PA-04).",
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
@@ -2181,8 +2181,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns console model choices and local profiles; the Kernel still owns CLI preflight and inference.",
-      "size_bytes": 29891,
-      "sha256": "dde3fcb6a321fd1e132b36f3f06097cd7f06934f92f38c5edd7b3608b52bfaf8"
+      "size_bytes": 32511,
+      "sha256": "9d34628dc8471d91807be2668ee2e40637c5fe36473626d7eb81dcce60ebd769"
     },
     {
       "name": "cli_qualification.py",
@@ -2841,8 +2841,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 94660,
-      "sha256": "163b0dda1a3a2efffbebec0e9d183c2655410d3cbc78f789cfa1de800f8cb8a4"
+      "size_bytes": 94575,
+      "sha256": "c2756416a1c39a3c1024611c692a3db4dae7dc7f43d1237c7c77f3a8e00ca7d4"
     },
     {
       "name": "evidence_set.py",
@@ -3811,8 +3811,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 51652,
-      "sha256": "7b3c0638f3d8f2581c7007b77a379c4aadff04ab30a34d6758bfe1bf3ed5e792"
+      "size_bytes": 51875,
+      "sha256": "97900091cde0b293bea0df28221d0b7126bea088e1ade0996e9ac293a6b0d35d"
     },
     {
       "name": "provider_spend.py",
@@ -3821,8 +3821,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 32701,
-      "sha256": "2064dfea0bfe23cdaddd0527d78c7eb06c221e44faec59cfc11acb0e46e13312"
+      "size_bytes": 35020,
+      "sha256": "4f5e861edf3c5a6b9a9c6563eab98985b5e90775925adab1372661186634393e"
     },
     {
       "name": "push_preflight.py",
@@ -4191,8 +4191,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 181035,
-      "sha256": "f7751f1cf80195885b2a9bac27d69fa5c46a46d107d80ab8d2d86a835a7f4960"
+      "size_bytes": 181139,
+      "sha256": "f7bf39379c7782b76c874942d4b081e215174032c1dd7608ad05a13189662876"
     },
     {
       "name": "skill_procedure_deriver.py",
@@ -4401,8 +4401,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns the product turn coordination shared by its frontends; the agent loop stays in the runtime.",
-      "size_bytes": 150689,
-      "sha256": "cdfb0eb69c73b94c8378a07bf11f3dffc829111d4539fa204471eb21602852ee"
+      "size_bytes": 150778,
+      "sha256": "b386f4e707d6731c2413c22950d8655420f79ac84ba00be2a8b59603842831d2"
     },
     {
       "name": "user_refutation.py",

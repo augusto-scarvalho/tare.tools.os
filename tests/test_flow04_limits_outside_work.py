@@ -160,6 +160,85 @@ def test_daily_spend_cap_aggregates_utc_day_across_api_accounts_and_cli(tmp_path
     assert provider_spend.daily_cap() is None
 
 
+@pytest.mark.parametrize('broken', ['invalid-json', 'invalid-amount', 'cap-unreadable', 'ledger-unreadable'])
+def test_daily_cap_read_error_pauses_only_api_routes_until_repaired(tmp_path, monkeypatch, broken):
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path / 'state'))
+    monkeypatch.setenv('OPENAI_API_KEY', 'fixture')
+    api = _api_deployment()
+    monkeypatch.setattr('relay.native_catalog.select', lambda name: api)
+    monkeypatch.setattr('relay.native_catalog.resolve_host_mode', lambda dep: dep)
+    monkeypatch.setattr('relay.environment.allows', lambda dep: (True, None))
+    provider_spend.set_daily_cap(1)
+    folder = provider_spend.folder()
+    path = folder / ('provider-spend.jsonl' if broken == 'ledger-unreadable' else 'daily-spend-cap.json')
+    if broken.endswith('unreadable'):
+        if path.exists():
+            path.unlink()
+        path.mkdir()  # opening a directory as a file raises on both Windows and Linux
+    else:
+        path.write_text('{' if broken == 'invalid-json' else '{"usd": -1, "set_at": 0}', encoding='utf-8')
+
+    status = provider_spend.daily_cap_status()
+    assert status['exceeded'] and status['error'] and status['remaining_usd'] is None
+    assert provider_spend.daily_cap_exceeded(api)
+    assert provider_spend.daily_cap_exceeded(_sub_deployment()) is None
+    assert provider_spend.daily_cap_exceeded(_local_deployment()) is None
+    assert status['error'] in provider_quota.render({'observed_at': time.time(), 'accounts': []})
+    selected, reason = turn_engine.available('openai-test', probe=False)
+    assert selected is None and status['error'] in str(reason)
+    if path.is_dir():
+        path.rmdir()
+    provider_spend.set_daily_cap(1)
+    assert provider_spend.daily_cap_exceeded(api) is None
+
+
+def test_session_charge_survives_a_lost_or_stale_marker_without_double_posting(tmp_path, monkeypatch):
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path / 'state'))
+    api = _api_deployment()
+    session = tmp_path / 'session'
+    marker = session / 'spend-posted.json'
+    first, second = [{'call_id': cid, 'cost': {'currency': 'USD', 'known_amount': '0.40'}} for cid in ('a', 'b')]
+    assert provider_spend.post_call(api, first, session) == 1
+    stale = marker.read_bytes()
+    assert provider_spend.post_call(api, second, session) == 1
+    marker.write_bytes(stale)  # process stopped after appending b, before publishing the marker
+    usage = {'calls': [first, second]}
+    assert provider_spend.post(api, usage, session) == 0
+    marker.unlink()
+    assert provider_spend.post_call(api, first, session) == 0
+    marker.write_text('{', encoding='utf-8')
+    assert provider_spend.post(api, usage, session) == 0
+    assert provider_spend.spent_today() == pytest.approx(0.80)
+    assert provider_spend.post_call(api, first, tmp_path / 'another-session') == 1
+    assert provider_spend.spent_today() == pytest.approx(1.20)
+
+
+def test_session_charge_survives_marker_write_failure_and_concurrent_replay(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path / 'state'))
+    api = _api_deployment()
+    session = tmp_path / 'session'
+    first, second = [{'call_id': cid, 'cost': {'currency': 'USD', 'known_amount': '0.40'}} for cid in ('a', 'b')]
+
+    def interrupted(path, value):
+        assert path == session / 'spend-posted.json'
+        raise OSError('interrupted marker update')
+
+    with monkeypatch.context() as fault:
+        fault.setattr(provider_spend, 'write_json_atomic', interrupted)
+        assert provider_spend.post_call(api, first, session) == 1
+        assert provider_spend.post(api, {'calls': [first, second]}, session) == 1
+
+    third = {**first, 'call_id': 'c'}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        calls = pool.submit(provider_spend.post, api, {'calls': [first, second, third]}, session)
+        immediate = pool.submit(provider_spend.post_call, api, third, session)
+        assert calls.result() + immediate.result() == 1
+    assert provider_spend.spent_today() == pytest.approx(1.20)
+    assert provider_spend.post_call(api, third, session) == 0
+
+
 def test_daily_spend_cap_blocks_direct_generation_and_mid_session_calls(tmp_path, monkeypatch):
     from relay import native_generation
 

@@ -170,6 +170,8 @@ def test_memory_slash_command_registered() -> None:
 
 
 def test_memory_panel_tui_lifecycle_focus_and_consolidation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from test_console_entry import until
+
     project, storage = _setup_workspace(tmp_path, monkeypatch)
     ag = mem.create_note(
         project,
@@ -220,9 +222,9 @@ def test_memory_panel_tui_lifecycle_focus_and_consolidation(tmp_path: Path, monk
             assert app.focused is not None and not getattr(app.focused, 'disabled', False)
 
             # 3. Attempt withdraw without reason -> refused and focuses #mem-action-input.
+            reason = panel.query_one('#mem-action-input', Input)
             panel.query_one('#mem-withdraw', Button).press()
-            await pilot.pause()
-            assert app.focused is panel.query_one('#mem-action-input', Input)
+            await until(pilot, lambda: app.focused is reason)
             assert mem.inspect_note(project, ag['note_id'], storage_dir=storage)['evaluation']['status'] == 'active'
 
             # 4. Provide reason and withdraw -> v2 tombstone recorded and focus moves to safe control.
