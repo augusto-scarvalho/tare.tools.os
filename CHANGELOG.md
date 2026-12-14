@@ -4,6 +4,8 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Keep recovery drafts out of the message queue when a conversation or a message save is in progress.
+
 - Update the open `/tasks` panel when a run ends and guard against stale cancellation requests.
   Offer editable recovery commands for saved candidates and keep blocked commands in the composer.
   Keep local navigation available when the selected local model is disabled.
