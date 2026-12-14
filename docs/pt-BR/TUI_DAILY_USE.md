@@ -43,6 +43,15 @@ o uso anterior continuam registrados, inclusive cobranças remotas desconhecidas
 usa a escolha atual de revisor; vereditos aceitos ou adversos continuam finais.
 
 Se a entrega parar, abra `/tasks` para ver o que foi aplicado e como prosseguir.
+Você pode deixar o painel aberto enquanto o Tare trabalha. Ao fim da execução,
+**Task outcome** substitui **Cancel execution**. Selecione **Current execution**
+para ver o resultado. Se a primeira mensagem não pôde ser enviada por falta de
+um modelo disponível, confira `/model` ou `/setup`. A mensagem fica no campo de texto.
+Quando o Tare oferecer **Draft /recheck** ou **Draft /repair_plan**, use o botão
+para preencher o campo de mensagem vazio. O Tare preserva o texto e os arquivos já
+selecionados. Confira a causa da falha e o orçamento restante antes de pressionar
+**Enter** para executar o comando.
+
 Após corrigir o ambiente de testes ou resolver uma interrupção da auditoria,
 `/recheck` verifica e audita a proposta salva sem chamar o coordenador ou o
 implementador. A auditoria ainda pode consumir orçamento. Se a revisão pediu
@@ -337,7 +346,11 @@ com uma nova contagem.
   não coleta arquivos nem mensagens.
 - `/tasks` mostra a execução atual e a atividade de ferramentas retida, agrupadas por
   sessão filha/etapa. Ele se atualiza enquanto está aberto e pode cancelar a **execução
-  atual inteira**. Uma operação de ferramenta bem-sucedida não significa que uma tarefa foi aceita.
+  atual inteira**. Após pedir o cancelamento, espere a confirmação. As alterações
+  já feitas permanecem no projeto. Se mudar de conversa ou iniciar outra execução,
+  reabra `/tasks`. O painel antigo não pode cancelar a nova execução. Você pode
+  abrir `/tasks` e `/outcome` mesmo com o modelo local selecionado desativado.
+  Uma operação de ferramenta bem-sucedida não significa que uma tarefa foi aceita.
   É o histórico observado pelo console atual, não um registro global de agentes
   em segundo plano. O perfil e os totais registrados de chamadas/tokens/cache aparecem quando disponíveis;
   a quota de assinatura fica no `/usage`.

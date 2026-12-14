@@ -4,6 +4,10 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Update the open `/tasks` panel when a run ends and guard against stale cancellation requests.
+  Offer editable recovery commands for saved candidates and keep blocked commands in the composer.
+  Keep local navigation available when the selected local model is disabled.
+
 - Recognize a Windows sandbox timeout at Python's TCP connect and keep the failed check blocked.
   Explicitly test Windows drive-root denial after Node resolves linked packages.
 

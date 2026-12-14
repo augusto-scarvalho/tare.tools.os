@@ -2106,9 +2106,6 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
     def execute(self, resume, *, replan=False, expected_sequence=None, assistant=False, resume_only=False, continuation=None,
                 recheck_candidate=False,retry_delivery=False,repair_plan=False, reattest=False):
         selected=self.selection()
-        refusal = None if continuation else self.local_gpu_refusal(selected, resume)
-        if refusal:
-            self.set_status(refusal); return
         parts = selected.prompt.strip().split(maxsplit=1)
         head, path = (parts[0].lower(), parts[1] if len(parts)>1 else '') if parts else ('', '')
         if selected.mode == 'assistant' and not resume_only and self.dispatch_conversation_command(head, path):
@@ -2122,6 +2119,11 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
             self.query_one('#prompt',TextArea).clear()
             self.action_attach(path.strip().strip('"') or None)
             return
+        # Local navigation stays available even when the selected model cannot run.
+        # Commands that start a saved turn re-enter execute with resume_only=True.
+        refusal = None if continuation else self.local_gpu_refusal(selected, resume)
+        if refusal:
+            self.set_status(refusal); return
         if self.busy:
             if self.selection().mode == 'assistant':
                 self.send_operator_message()
@@ -2202,9 +2204,12 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
                 self.query_one('#ship', Input).value = self.active.ship
             recovery = replace(self.active, prompt='', context_paths=[], context_root='', attachments=[],
                                attachment_root='', attachment_project='') if self.active.mode == 'session' else self.active
+            submitted_command = resume_only and selected.prompt.strip().lower() == (
+                '/recheck' if recheck_candidate else '/retry_delivery' if retry_delivery else
+                '/repair_plan' if repair_plan else '/resume')
             if resume_only:
                 recovery = replace(selected, mode='session', session=self.active.session,
-                    prompt='' if selected.prompt.strip().lower() == '/resume' else selected.prompt)
+                    prompt='' if submitted_command else selected.prompt)
             invocation_id = uuid4().hex
             self.active_invocation = invocation_id  # the turn an audit reviews
             if invocation_id:
@@ -2218,7 +2223,7 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
                 'demand_sequence': expected_sequence is not None}, selection=recovery)
             if assistant and not resume_only:
                 self.say(user_message)
-            if resume_only and selected.prompt.strip().lower() == '/resume':
+            if submitted_command:
                 self.record_input_history(selected.prompt.strip())
                 self.query_one('#prompt', TextArea).clear()
             if not resume_only and not continuation and self.active.prompt.strip():
