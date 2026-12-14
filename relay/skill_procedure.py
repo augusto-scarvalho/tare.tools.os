@@ -3646,6 +3646,7 @@ def make_model_hooks(
                     )
                 from .execution_scope import admit
                 from .native_generation import generate_text, vault_secret
+                from .provider_spend import record_receipt
 
                 admit(dep, role)
                 model_id = (dep.get('native_profile') or {}).get('model')
@@ -3659,6 +3660,7 @@ def make_model_hooks(
                     system=system,
                     credential_resolver=vault_secret,
                 )
+                record_receipt(dep, receipt)
                 if not ok:
                     failure = (receipt or {}).get('failure_class') if isinstance(receipt, dict) else None
                     raise RuntimeError(f'HTTP text generation failed: {failure or "UNKNOWN"}')

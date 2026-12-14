@@ -63,6 +63,7 @@ def _default_assist_call(deployment: dict[str, Any], prompt: str, *, timeout_s: 
     """Strictly tool-free (`tool_specs_json="{}"`, `response_mode="text"`) single-turn call via native_generation."""
     from .execution_scope import admit
     from .native_generation import generate_text, vault_secret
+    from .provider_spend import record_receipt
     admit(deployment, 'implementer')
     model_id = (deployment.get('native_profile') or {}).get('model')
     if not model_id:
@@ -75,6 +76,7 @@ def _default_assist_call(deployment: dict[str, Any], prompt: str, *, timeout_s: 
         system=system,
         credential_resolver=vault_secret,
     )
+    record_receipt(deployment, receipt)
     if not ok:
         raise RuntimeError(f"Tool-free assist generation failed: {receipt.get('failure_class') or 'UNKNOWN'}")
     return answer

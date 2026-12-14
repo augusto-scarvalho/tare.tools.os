@@ -136,11 +136,14 @@ new count. `--max-stagnant-turns unlimited` still removes the stop.
 
 Also holding (machine-wide daily cap and Cancel escalation):
 
-- An optional machine-wide daily USD ceiling (`tare quota --daily-cap AMOUNT|off`, UTC day) caps total billed API
-  spend recorded by tare across sessions and direct calls (`provider-spend.jsonl` plus in-flight session calls), and
-  is not lifted by session `--unlimited`. Subscriptions and local models are unaffected, so auto-routing can fall back
-  to them. As with per-account balances, tare only sees its own recorded API usage (external use of the same key or
-  unpriced provider billing adjustments stay outside tare's view).
+- Set a machine-wide daily API limit with `tare quota --daily-cap AMOUNT` or clear it with `tare quota --daily-cap off`.
+  Before each billed call, tare checks the current UTC day's recorded charges across sessions and direct calls.
+  Completed calls count while their session is still open. A call already admitted can take the total over the
+  limit, especially when several sessions run concurrently. External use of a key and unpriced charges are outside
+  this total. A session's `--unlimited` setting leaves the daily limit in force.
+  If the cap file is invalid or unreadable, or tare cannot read the ledger with a cap set, billed API routes pause.
+  Check `tare quota` for the affected file. Tare checks again on the next request. Subscriptions and local models
+  remain available.
 - Cancel and Quit in the TUI first request graceful termination so normal runs can record a cancellation receipt, and
   escalate to forced process-tree termination on a second Cancel or after a bounded grace window (`15 s` on Cancel,
   `10 s` on Quit) when a child stays wedged (including active background runs). Forced termination never fabricates a

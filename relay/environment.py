@@ -85,18 +85,22 @@ def _templates():
 def older_models():
     """The Codex models its catalogue still lists that newer ones replace (vendor_models.older), read once per
     change of the catalogue; nothing without one."""
-    from .cli_discovery import codex_catalog
+    from .cli_discovery import cache_file, codex_slugs
     from .vendor_models import older
     home = Path(os.environ.get('CODEX_HOME') or Path.home()/'.codex')/'models_cache.json'
-    try:
-        stamp = (str(home), home.stat().st_mtime_ns)
-    except OSError:
-        stamp = ('shipped templates',)  # Codex never ran here: discovery offers the shipped models
+
+    def stamp_for(path):
+        try:
+            return str(path), path.stat().st_mtime_ns
+        except OSError:
+            return str(path), None
+
+    stamp = stamp_for(home), stamp_for(home.with_name('auth.json')), stamp_for(cache_file())
     if stamp not in _older:
-        catalog = codex_catalog() if stamp[0] != 'shipped templates' else None
-        slugs = [m['slug'] for m in catalog if m.get('visibility') == 'list'] if catalog else [
-            t['native_profile']['model'] for t in _templates().values()
-            if t['native_profile']['endpoint'] == 'cli://codex']
+        slugs = codex_slugs()
+        if slugs is None:
+            slugs = [t['native_profile']['model'] for t in _templates().values()
+                     if t['native_profile']['endpoint'] == 'cli://codex']
         _older.clear()
         _older[stamp] = older([s for s in slugs if str(s).startswith('gpt-')])
     return _older[stamp]
@@ -763,14 +767,14 @@ def configured_routes():
 def replacements(value=None):
     """Routes the owner named that run a model a newer one now replaces, and the route for the newer model:
     [{'where', 'route', 'model', 'newer', 'to', 'ready'}]; a pair the owner chose to keep is not asked again."""
-    from .cli_discovery import codex_catalog
+    from .cli_discovery import codex_slugs
     from .native_catalog import select
     from .native_profiles import local_path
     from .vendor_models import newest
     value = read() if value is None else value
     if 'error' in value:
         return []
-    slugs = [m['slug'] for m in codex_catalog() or [] if m.get('visibility') == 'list']
+    slugs = codex_slugs() or []
     kept = (value.get('clis') or {}).get('kept') or {}
     found = []
     for where, name in configured_routes():

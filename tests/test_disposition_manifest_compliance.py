@@ -76,7 +76,7 @@ def test_disposition_manifest_structure_and_completeness():
 
     relay_fs = {name for name in os.listdir(RELAY_DIR) if name.endswith(".py")}
     manifest_relay = {
-        module["name"] for module in modules if "relay" in module["path"]
+        module["name"] for module in modules if module["path"] == f"tare.tools.os/relay/{module['name']}"
     }
     assert relay_fs == manifest_relay, (
         f"relay filesystem/manifest difference: {relay_fs ^ manifest_relay}"

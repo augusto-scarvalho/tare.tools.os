@@ -142,6 +142,8 @@ def test_failed_dispatch_never_follows_a_previous_success(tmp_path, monkeypatch)
 
 
 def test_start_shortcut_respects_disabled_primary_action(tmp_path):
+    from test_console_entry import until
+
     async def scenario():
         app = WorkConsole(tmp_path, backend=LocalBackend())
         async with app.run_test(size=(120, 40)) as pilot:
@@ -151,7 +153,8 @@ def test_start_shortcut_respects_disabled_primary_action(tmp_path):
             app.action_start(); await pilot.pause()
             assert not calls
             button.disabled = False
-            app.action_start(); await pilot.pause()
+            app.action_start()
+            await until(pilot, lambda: bool(calls))
             assert calls == [False]
     asyncio.run(scenario())
 

@@ -10,9 +10,12 @@ that lapses on a day and never renews (a cloud's promotional credit) is stated w
 import calendar
 import json
 import math
+import os
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from .relay_io import sha256_hex, write_json_atomic
 
 # The account an API credential is billed to. A subscription or a local model has none.
 ACCOUNTS = {'OPENAI_API_KEY': 'openai-api', 'ANTHROPIC_API_KEY': 'anthropic-api', 'GEMINI_API_KEY': 'gemini-api',
@@ -60,41 +63,74 @@ def no_credit(deployment, failed, observations):
 def _read_spend_marker(marker):
     try:
         data = json.loads(marker.read_text(encoding='utf-8'))
-        done = int(data.get('calls', 0)) if isinstance(data, dict) else 0
-        ids = set(str(x) for x in (data.get('call_ids') or ()) if isinstance(x, str) and x) if isinstance(data, dict) else set()
-        return done, ids
+        if not isinstance(data, dict):
+            return 0, set(), 0
+        done = max(0, int(data.get('calls', 0)))
+        ids = {x for x in (data.get('call_ids') or ()) if isinstance(x, str) and x}
+        offset = data.get('ledger_offset', 0)
+        return done, ids, offset if type(offset) is int and offset >= 0 else 0
     except (OSError, ValueError, KeyError, TypeError):
-        return 0, set()
+        return 0, set(), 0
+
+
+def _recover_charges(key, seen, offset):
+    """Recover this session's call IDs after a lost marker update. Normally only the latest append is read."""
+    try:
+        ledger = (folder()/'provider-spend.jsonl').open('rb')
+    except FileNotFoundError:
+        return 0
+    with ledger:
+        if offset <= os.fstat(ledger.fileno()).st_size:
+            ledger.seek(offset)
+        needle = key.encode('ascii')
+        for line in ledger:
+            if needle not in line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get('session') == key and isinstance(row.get('call'), str):
+                seen.add(row['call'])
+        return ledger.tell()
+
+
+def _post_api(deployment, calls, session, now, *, immediate=False):
+    """Serialize replay and append for one session. The ledger survives a crash before marker replacement."""
+    from .conversation_permissions import decision_lock
+    marker = Path(session)/'spend-posted.json'
+    key = sha256_hex(os.path.normcase(str(marker.parent.resolve())))
+    lock = marker.parent/'spend-lock'
+    lock.mkdir(parents=True, exist_ok=True)
+    with decision_lock(lock):
+        done, seen, offset = _read_spend_marker(marker)
+        offset = _recover_charges(key, seen, offset)
+        pending = [call for call in (calls if immediate else calls[done:]) if call.get('call_id') not in seen]
+        posted = record(deployment, pending, now, session_key=key)
+        # Keep the cursor before this append. The next pass sees only charges that actually made it to disk.
+        if immediate and posted and isinstance(calls[0].get('call_id'), str):
+            seen.add(calls[0]['call_id'])
+        try:
+            write_json_atomic(marker, {'calls': done if immediate else max(done, len(calls)),
+                                       'call_ids': sorted(seen), 'ledger_offset': offset})
+        except OSError:
+            pass  # The previous cursor (or zero) replays the missing IDs from the ledger.
+        return posted
 
 
 def post_call(deployment, call, session, now=None):
-    """Immediately append one completed session call to provider-spend.jsonl with its own UTC timestamp.
-
-    Recorded call_ids are stored in `<session>/spend-posted.json` so the end-of-invocation `post()` never
-    double-counts them while concurrent sessions immediately see completed charges against the daily cap.
-    """
-    call_id = call.get('call_id') if isinstance(call, dict) else None
-    marker = Path(session)/'spend-posted.json'
-    done, seen = _read_spend_marker(marker)
-    if isinstance(call_id, str) and call_id and call_id in seen:
-        return 0
-    posted = record(deployment, [call], now=now)
-    if isinstance(call_id, str) and call_id:
-        seen.add(call_id)
-        try:
-            marker.parent.mkdir(parents=True, exist_ok=True)
-            marker.write_text(json.dumps({'calls': done, 'call_ids': sorted(seen)}), encoding='utf-8')
-        except OSError:
-            pass
-    return posted
+    """Make a completed API call visible to the daily cap before the next admission."""
+    return _post_api(deployment, [call], session, now, immediate=True)
 
 
 def post(deployment, usage, session, now=None, since=None):
     """Add to the ledger the dollars of this session's calls that were not added yet (a session is resumed and its
     usage report is cumulative, so the session keeps how many calls it already posted)."""
     calls = usage.get('calls') or []
+    if account(deployment):
+        return _post_api(deployment, calls, session, now)
     marker = Path(session)/'spend-posted.json'
-    done, seen = _read_spend_marker(marker)
+    done, seen, _ = _read_spend_marker(marker)
     remaining_seen = set(seen)
     pending = []
     for c in calls[done:]:
@@ -105,10 +141,7 @@ def post(deployment, usage, session, now=None, since=None):
         pending.append(c)
     posted = record(deployment, pending, now, since=since)
     if len(calls) != done or remaining_seen != seen:
-        marker.write_text(
-            json.dumps({'calls': len(calls), **({'call_ids': sorted(remaining_seen)} if remaining_seen else {})}),
-            encoding='utf-8',
-        )
+        write_json_atomic(marker, {'calls': len(calls), **({'call_ids': sorted(remaining_seen)} if remaining_seen else {})})
         if len(calls) > done and type(since) in (int, float):
             try:  # the energy is only shown; whatever goes wrong here never touches the session
                 record_energy(deployment, since, time.time() if now is None else now)
@@ -204,7 +237,7 @@ def equivalent(deployment, call):
         return 0.0
 
 
-def record(deployment, calls, now=None, since=None):
+def record(deployment, calls, now=None, since=None, *, session_key=None):
     """Add to the ledger the dollars of these calls ({'call_id', 'cost', and 'normalized' for a subscription's}), with
     no marker: the caller knows they are new (a side call with no session of its own, like the heads-up writer's). A
     call on a subscription adds an 'equivalent' row instead (no 'usd': it is never money spent). Rows added."""
@@ -225,6 +258,8 @@ def record(deployment, calls, now=None, since=None):
     for call in calls if name or plan or sub else []:
         cost = call.get('cost') or {}
         row = {'at': now, 'deployment': deployment.get('id'), 'call': call.get('call_id')}
+        if session_key is not None:
+            row['session'] = session_key
         usd = amount(cost.get('known_amount')) if cost.get('currency') == 'USD' else 0.0
         # OpenCode's subscription charges nothing; each reply says how much of the plan's allowance it used.
         allowance = amount((cost.get('opencode') or {}).get('allowance')) if plan else 0.0
@@ -438,7 +473,6 @@ def declare(name, usd, now=None, renews=None, window=None, expires=None, dry=Fal
             entry['window']['stated'] = True  # by the owner, not read from the Console
     if dry:
         return entry
-    from .relay_io import write_json_atomic
     balances = {**declared(), name: entry}
     folder().mkdir(parents=True, exist_ok=True)
     write_json_atomic(folder()/'provider-balance.json', balances)
@@ -511,17 +545,17 @@ def day_window(now=None):
 
 
 def daily_cap():
-    """Machine-wide daily API spend ceiling {'usd': float, 'set_at': float}, or None when unset."""
+    """Return None only for an absent cap. Propagate unreadable or invalid settings to the admission check."""
     path = folder()/'daily-spend-cap.json'
     try:
         value = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return None
     if (isinstance(value, dict)
             and type(value.get('usd')) in (int, float) and math.isfinite(value['usd']) and 0 < value['usd'] < 1e9
             and type(value.get('set_at')) in (int, float) and math.isfinite(value['set_at'])):
         return {'usd': float(value['usd']), 'set_at': float(value['set_at'])}
-    return None
+    raise ValueError('invalid daily API spend cap')
 
 
 def set_daily_cap(usd, now=None):
@@ -537,10 +571,9 @@ def set_daily_cap(usd, now=None):
         except FileNotFoundError:
             pass
         return None
-    if type(usd) not in (int, float) or not math.isfinite(usd) or not 0 < usd < 1e9:
+    if type(usd) not in (int, float) or not math.isfinite(usd) or not 0 < round(usd, 6) < 1e9:
         raise ValueError('the daily spend cap must be a positive dollar amount (or off/unlimited to clear)')
     entry = {'usd': round(float(usd), 6), 'set_at': time.time() if now is None else float(now)}
-    from .relay_io import write_json_atomic
     folder().mkdir(parents=True, exist_ok=True)
     write_json_atomic(path, entry)
     return entry
@@ -558,7 +591,7 @@ def spent_today(now=None):
             for line in ledger:
                 try:
                     row = json.loads(line)
-                    if row.get('account') not in API_ACCOUNTS:
+                    if not isinstance(row, dict) or row.get('account') not in API_ACCOUNTS:
                         continue
                     at = float(row['at'])
                     if not (start <= at < end):
@@ -568,20 +601,30 @@ def spent_today(now=None):
                         total += usd
                 except (ValueError, KeyError, TypeError):
                     continue
-    except OSError:
+    except FileNotFoundError:
         pass
     return round(total, 6)
 
 
 def daily_cap_status(now=None, *, extra_usd=0.0):
     """Live daily API spend cap status dict, or None when no daily cap is configured."""
-    cap = daily_cap()
-    if cap is None:
-        return None
     now = time.time() if now is None else float(now)
     start, end = day_window(now)
+    cap = None
+    try:
+        cap = daily_cap()
+        if cap is None:
+            return None
+        spent_usd = spent_today(now)
+    except (OSError, ValueError, OverflowError):
+        # Recheck on every admission so repairing the file takes effect immediately.
+        reason = ('cannot read provider-spend.jsonl' if cap else
+                  'cannot read daily-spend-cap.json. Check the file or set a valid cap with tare quota --daily-cap')
+        return {'currency': 'USD', 'limit_usd': cap['usd'] if cap else None, 'spent_usd': None,
+                'remaining_usd': None, 'exceeded': True, 'day_start': start, 'resets_at': end,
+                'set_at': cap['set_at'] if cap else None, 'error': 'API routes paused because tare ' + reason}
     extra = float(extra_usd) if type(extra_usd) in (int, float) and math.isfinite(extra_usd) and extra_usd > 0 else 0.0
-    used = round(spent_today(now) + extra, 6)
+    used = round(spent_usd + extra, 6)
     limit = cap['usd']
     return {
         'currency': 'USD',

@@ -324,6 +324,62 @@ def test_deriver_derives_and_adopts_read_only_investigation_skill(tmp_path: Path
     assert loaded['mode'] == 'read_only_investigation'
 
 
+@pytest.mark.parametrize('cap,expected_calls,exit_code', [(None, 2, 0), (0.50, 1, 2)])
+def test_http_procedure_posts_each_receipt_before_the_next_call(tmp_path, monkeypatch, capsys, cap, expected_calls, exit_code):
+    from relay import native_catalog, native_generation, provider_spend, workflow_compiler
+
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path / 'state'))
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'fixture')
+    dep = native_catalog.select('openrouter-mimo-v2-6-pro')
+    calls = []
+
+    class FixtureHttp:
+        endpoint = dep['native_profile']['endpoint']
+
+        def post(self, path, body, control):
+            calls.append(path)
+            reply = ({'action': 'query', 'query': {'find': 'ALPHA_MARKER'}, 'rationale': 'check'} if len(calls) == 1
+                     else {'action': 'accept', 'summary': 'marker found'})
+            return {'model': dep['model'], 'provider': 'Fixture Host',
+                    'choices': [{'message': {'role': 'assistant', 'content': json.dumps(reply)}, 'finish_reason': 'stop'}],
+                    'usage': {'prompt_tokens': 100, 'completion_tokens': 10, 'total_tokens': 110, 'cost': 0.60,
+                              'prompt_tokens_details': {'cached_tokens': 0}}}
+
+    monkeypatch.setattr(native_generation, 'inference_client', lambda *args, **kwargs: FixtureHttp())
+    provider_spend.set_daily_cap(cap)
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+    (workspace / 'sample.txt').write_text('ALPHA_MARKER', encoding='utf-8')
+    spec = tmp_path / 'spec.json'
+    spec.write_text(json.dumps(_make_readonly_spec()), encoding='utf-8')
+    rc = workflow_compiler.main([
+        'run-procedure', 'inspector.query/v1', '--workspace', str(workspace), '--target', 'sample.txt',
+        '--prompt', 'Confirm ALPHA_MARKER', '--run-dir', str(tmp_path / 'run'), '--spec', str(spec),
+        '--skill-root', str(_make_readonly_skill(tmp_path)), '--format', 'json', '--route', dep['id'],
+    ])
+    output = capsys.readouterr().out
+    assert len(calls) == expected_calls, output
+    assert provider_spend.spent_today() == pytest.approx(expected_calls * 0.60)
+    assert rc == exit_code, output
+    assert ('DAILY_SPEND_CAP' if cap else 'ACCEPTED') in output
+
+
+def test_http_procedure_records_a_billed_failure_before_reporting_it(tmp_path, monkeypatch):
+    from relay import native_catalog, native_generation, provider_spend
+
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path / 'state'))
+    dep = native_catalog.select('openrouter-mimo-v2-6-pro')
+    receipt = {'attempt_id': 'attempt-1', 'failure_class': 'RESPONSE_INCOMPLETE',
+               'usage': {'cost': 0.15, 'prompt_tokens': 100, 'completion_tokens': 5, 'total_tokens': 105}}
+    monkeypatch.setattr(native_generation, 'generate_text', lambda *args, **kwargs: (False, '', receipt))
+    plan, _ = proc.make_model_hooks(dep, procedure_id='inspector.query/v1')
+    with pytest.raises(ValueError, match='RESPONSE_INCOMPLETE'):
+        plan({'mode': 'read_only_investigation', 'procedure_id': 'inspector.query/v1', 'target_file': 'sample.txt',
+              'revision': 1, 'max_revisions': 2, 'prompt': 'inspect', 'observe_output': '{}',
+              'plan_spec': _make_readonly_spec()['steps']['plan']})
+    assert provider_spend.spent_today() == pytest.approx(0.15)
+
+
 def test_read_only_procedure_accepts_local_http_route_and_uses_generate_text(tmp_path: Path, monkeypatch) -> None:
     ro_spec = proc.validate_procedure_spec(_make_readonly_spec())
     assert proc.procedure_requires_multimodal(ro_spec) is False
