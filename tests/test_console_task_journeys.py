@@ -62,10 +62,11 @@ def test_open_tasks_follows_delivery(console, session):
             await until(pilot, lambda: not panel.query_one('#workbench-cancel', Button).display)
             assert 'requires changes' in panel.query_one('#workbench-preview', TextArea).text
             assert not panel.query_one('#workbench-draft', Button).display
-            assert panel.query_one('#workbench-outcome', Button).display
-            await pilot.click('#workbench-outcome')
-            await pilot.pause()
-            assert isinstance(console.screen, OutcomePanel)
+            # The visibility change can precede the layout that gives the new button its click target.
+            outcome = panel.query_one('#workbench-outcome', Button)
+            await until(pilot, lambda: outcome.display and outcome.region.width > 0 and outcome.region.height > 0)
+            assert await pilot.click(outcome)
+            await until(pilot, lambda: isinstance(console.screen, OutcomePanel))
             assert not console.backend.launches
     asyncio.run(scenario())
 
