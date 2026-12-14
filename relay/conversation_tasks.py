@@ -729,6 +729,12 @@ def current(value):
 
 def delivery_guidance(delivery):
     """Describe the saved outcome without replaying model text or authorizing a retry."""
+    return delivery_recovery(delivery)[0]
+
+
+def delivery_recovery(delivery):
+    """Return the host's explanation and an optional command the operator can draft."""
+    command = None
     partial = any(d.get('applied') for d in delivery.get('split_deliveries') or () if isinstance(d, dict))
     status = ('Partially applied. Earlier units changed project files. The remaining work is pending.'
               if partial else 'Not applied. No changes delivered by this attempt.')
@@ -736,25 +742,34 @@ def delivery_guidance(delivery):
         status += ' The candidate is preserved.'
     latest = delivery.get('last_attempt') or delivery
     audit = latest.get('audit') or {}
-    if latest.get('goal_drift_stop'):
+    retained = delivery.get('audit') or {}
+    # An interrupted retry cannot overturn a decision on the retained candidate.
+    if retained.get('verdict') == 'REVISE' or retained.get('requires_candidate_revision'):
+        audit = retained
+    if latest.get('goal_drift_stop') or delivery.get('goal_drift_stop'):
         action = 'The goal changed. Confirm the intended scope before continuing.'
-    elif latest.get('worker') or latest.get('folder_access_request'):
+    elif any(item.get('worker') or item.get('folder_access_request') for item in (latest, delivery)):
         action = 'The worker is waiting. Review the access request before continuing.'
-    elif latest.get('out_of_scope_blockers'):
+    elif latest.get('out_of_scope_blockers') or delivery.get('out_of_scope_blockers'):
         action = 'A check is blocked outside the plan. Resolve the prerequisite or revise the scope first.'
-    elif latest.get('scope_needed') and audit.get('verdict') == 'REVISE':
-        action = 'The review needs files outside the plan. Use /repair_plan to revise its scope first.'
+    elif (delivery.get('scope_needed') or latest.get('scope_needed')) and audit.get('verdict') == 'REVISE':
+        action = 'The review needs files outside the plan. Revise its scope first.'
+        if retained.get('verdict') == 'REVISE' and delivery.get('candidate') and delivery.get('receipt'):
+            action = 'The review needs files outside the plan. Use /repair_plan to revise its scope first.'
+            command = '/repair_plan'
     elif audit.get('verdict') == 'REVISE' or audit.get('requires_candidate_revision'):
         action = 'Review requires changes. Ask for a correction in this conversation. Rechecking cannot fix the candidate.'
     elif audit.get('verdict') == 'INCONCLUSIVE':
         action = 'Review incomplete. Inspect the open items before continuing this conversation.'
         if audit.get('failure_code') in ('INVALID_DELIVERY', 'DEADLINE', 'MODEL_FAILURE') and delivery.get('candidate'):
             action = 'Review did not finish. Check the cause and budget before using /recheck on the saved candidate.'
+            command = '/recheck'
     elif latest.get('verdict') == 'NOT_VERIFIED' and delivery.get('candidate'):
         action = 'Checks failed. Ask for a correction or use /recheck after fixing the check environment.'
+        command = '/recheck'
     else:
         action = 'Review the last diagnostic before continuing this conversation.'
-    return status + ' ' + action
+    return status + ' ' + action, command
 
 
 def delivery_notice(root, invocation):

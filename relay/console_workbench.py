@@ -259,11 +259,11 @@ class WorkbenchPanel(SupportPanel):
     WorkbenchPanel.narrow #workbench-comment { height: 3; }
     '''
 
-    def __init__(self, title, rows, *, kind, submit=None, refresh_rows=None, preview=None, cancel=None, review=None,
+    def __init__(self, title, rows, *, kind, submit=None, refresh_rows=None, preview=None, review=None,
                  refresh_interval=1):
         super().__init__()
         self.heading, self.rows, self.kind = title, rows, kind
-        self.submit, self.refresh_rows, self.preview, self.cancel = submit, refresh_rows, preview, cancel
+        self.submit, self.refresh_rows, self.preview = submit, refresh_rows, preview
         self.review = review
         self.refresh_interval = refresh_interval
         self.current = None
@@ -281,9 +281,9 @@ class WorkbenchPanel(SupportPanel):
             with Horizontal(classes='panel-actions'):
                 if self.kind in {'artifacts', 'skills'}:
                     yield Button('Add to draft', id='workbench-add', classes='panel-primary', disabled=True)
-                if self.cancel:
+                if self.kind == 'tasks':
                     yield Button('Cancel execution', id='workbench-cancel', classes='panel-danger')
-                elif self.kind == 'tasks':
+                    yield Button('Draft command', id='workbench-draft', classes='panel-primary')
                     yield Button('Task outcome', id='workbench-outcome')
                 if self.review:
                     yield Button('Review delivery', id='workbench-review', disabled=True)
@@ -306,6 +306,17 @@ class WorkbenchPanel(SupportPanel):
     def render_rows(self):
         selected = self.current['id'] if self.current else None
         menu = self.query_one('#workbench-list', OptionList)
+        if self.kind == 'tasks':
+            row = self.rows[0]
+            command = row.get('command')
+            for name in ('cancel', 'outcome', 'draft'):
+                button = self.query_one('#workbench-'+name, Button)
+                visible = bool(command) if name == 'draft' else row.get('action') == name
+                if not visible and button.has_focus:
+                    menu.focus()
+                button.display = visible
+            if command:
+                self.query_one('#workbench-draft', Button).label = 'Draft ' + command
         menu.set_options([Text(plain(row['label'])) for row in self.rows])
         if self.rows:
             index = next((i for i, r in enumerate(self.rows) if r['id'] == selected), 0)
@@ -316,8 +327,8 @@ class WorkbenchPanel(SupportPanel):
             self.query_one('#workbench-preview', TextArea).load_text('Nothing recorded for this conversation.' if self.kind == 'artifacts' else
                 'No project skills found. Add skills/<name>/SKILL.md or .agents/skills/<name>/SKILL.md.')
 
-    def refresh_observations(self):
-        rows = self.refresh_rows()
+    def refresh_observations(self, **options):
+        rows = self.refresh_rows(**options)
         if rows != self.rows:
             self.rows = rows
             self.render_rows()
@@ -332,6 +343,8 @@ class WorkbenchPanel(SupportPanel):
             message = ('Select a passage, write a comment, then add it to your draft. Send when ready.' if self.kind == 'artifacts' else
                        'Adds the complete reviewed snapshot to your draft (16 KiB combined limit). No tools are authorized.' if self.kind == 'skills' else
                        'Read-only observations; opening this view makes no model calls.')
+            if self.kind == 'tasks' and self.rows[0].get('hint'):
+                message = self.rows[0]['hint']
             valid = True
         except (OSError, ValueError, UnicodeError) as exc:
             self.query_one('#workbench-preview', TextArea).load_text('Preview unavailable.')
@@ -353,10 +366,24 @@ class WorkbenchPanel(SupportPanel):
     def handle_button_pressed(self, event):
         if event.button.id == 'workbench-close':
             self.action_close()
-        elif event.button.id == 'workbench-cancel':
-            self.cancel()
-        elif event.button.id == 'workbench-outcome':
-            self.app.action_outcome()
+        elif self.kind == 'tasks':
+            # A queued press may outlive the displayed state or even the run.
+            command = self.rows[0].get('command')
+            self.refresh_observations(reread=event.button.id == 'workbench-draft')
+            if not event.button.display or not self.is_current:
+                return
+            if event.button.id == 'workbench-cancel':
+                self.app.action_cancel()
+                self.refresh_observations()
+            elif event.button.id == 'workbench-outcome':
+                self.app.action_outcome()
+            elif event.button.id == 'workbench-draft' and command and command == self.rows[0].get('command'):
+                try:
+                    self.app.draft_recovery(command)
+                except ValueError as exc:
+                    self.query_one('#workbench-status', Static).update(plain(str(exc)))
+                    return
+                self.action_close()
         elif event.button.id == 'workbench-review' and self.current and self.review:
             self.review(self.current)
         elif event.button.id == 'workbench-add' and self.current:
@@ -510,6 +537,85 @@ class ConversationWorkbench:
 
     def action_tasks(self):
         self.open_workbench('tasks')
+
+    def draft_recovery(self, command):
+        prompt = self.query_one('#prompt', TextArea)
+        if prompt.text or self.context_paths or self.attachments:
+            raise ValueError('Your draft and files were kept. Clear them before drafting a command.')
+        prompt.load_text(command)
+        try:
+            self.checkpoint('draft_saved')
+        except Exception as exc:
+            prompt.clear()
+            raise ValueError('Could not save the draft. Check /storage before trying again.') from exc
+        self.set_status('Review the command and budget before sending. Nothing has started.')
+        self.call_after_refresh(prompt.focus)
+
+    def task_observer(self):
+        from .conversation_tasks import current, delivery_recovery, load
+
+        def identity():
+            # Saving the result advances the revision within the same demand.
+            workspace, demand, _revision, selected, storage = self.project_navigation_scope()
+            return workspace, demand, selected, storage, self.selection().mode
+
+        scope, active, session = identity(), self.active, self.assistant_session
+        reserved = bool(self.busy and session and active and active.session == session)
+        saved = None
+
+        def refresh(*, reread=False):
+            nonlocal saved
+            # A refused first turn releases its reserved path without switching conversations.
+            result = self.last_result or {}
+            released = (reserved and not self.assistant_session and not active.session
+                        and result.get('execution') == 'agent_not_started')
+            if scope != identity() or self.active is not active or (session != self.assistant_session and not released):
+                return [{'id': 'changed', 'label': 'Conversation or execution changed',
+                         'body': 'Reopen /tasks to inspect the current execution.'}]
+            background = self.background_run_for_session(self.assistant_session)
+            if background and background.is_active:
+                saved = None
+                return [{'id': 'background', 'label': 'Conversation running in the background',
+                         'body': 'Use /bg to inspect or stop this conversation.'}]
+            profile = ('Custom profile' if active and active.profile else active.deployment if active else '')
+            rows = observed_tasks(self.assistant_history, busy=self.busy, result=result, profile=profile)
+            row = rows[0]
+            if self.busy or self.sending_message:
+                saved = None
+                if self.busy and not self.cancel_requested:
+                    row['action'] = 'cancel'
+                elif self.busy:
+                    row['hint'] = 'Cancellation requested. Waiting for the runner to stop.'
+                else:
+                    row['hint'] = 'Waiting for message delivery.'
+                return rows
+            row['action'] = 'outcome'
+            if result.get('execution') == 'agent_not_started' and result.get('reason') == 'UNSCHEDULABLE':
+                row['body'] = ('No agent started. Check available models with /model or review /setup '
+                               'before trying again.\n\n' + row['body'])
+            if not self.assistant_session or self.selection().mode != 'assistant':
+                return rows
+            if result.get('status') == 'CANCELLED':
+                row['body'] += ('\n\nCancellation does not undo completed changes. Check /diff and Git, '
+                                'then send a correction in this conversation.')
+            # Read once on entering idle. Validate again before preparing a command.
+            if saved is None or reread:
+                try:
+                    task = current(load(self.assistant_session)) or {}
+                    delivery = task.get('delivery') or {}
+                    saved = (delivery_recovery(delivery) if delivery and not delivery.get('applied')
+                             else (None, None))
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    saved = ('Saved delivery details unavailable.', None)
+            guidance, command = saved
+            if guidance:
+                row['body'] = guidance + '\n\n' + row['body']
+                row['hint'] = 'See Current execution for the next step.'
+            if command:
+                row['command'] = command
+                row['hint'] = 'Draft only. Review the cause and budget before sending.'
+            return rows
+        return refresh
 
     def action_outcome(self):
         from .daily_use import summary
@@ -802,32 +908,9 @@ class ConversationWorkbench:
             panel = WorkbenchPanel('Execution team · roles, models and reasoning', refresh(), kind=kind,
                                    refresh_rows=refresh, refresh_interval=5)
         elif kind == 'tasks':
-            guidance = None
-            if self.assistant_session and not (self.busy or self.sending_message):
-                from .conversation_tasks import current, delivery_guidance, load
-                try:
-                    task = current(load(self.assistant_session)) or {}
-                    delivery = task.get('delivery')
-                    if delivery and not delivery.get('applied'):
-                        guidance = delivery_guidance(delivery)
-                except (OSError, ValueError, KeyError, TypeError, AttributeError):
-                    guidance = 'Saved delivery details unavailable.'
-
-            def refresh():
-                profile = ('Custom profile' if self.active and self.active.profile else
-                           self.active.deployment if self.active else '')
-                rows = observed_tasks(self.assistant_history, busy=self.busy, result=self.last_result,
-                                      profile=profile)
-                if guidance and not self.busy and scope == self.workbench_scope():
-                    rows[0]['body'] = guidance + '\n\n' + rows[0]['body']
-                return rows
-            def cancel():
-                # Do not cancel an execution started after this view was opened.
-                if self.active is active and self.busy:
-                    self.action_cancel()
-            active = self.active
+            refresh = self.task_observer()
             panel = WorkbenchPanel('Tasks and agents · observed activity', refresh(), kind=kind,
-                                   refresh_rows=refresh, cancel=cancel if self.busy else None)
+                                   refresh_rows=refresh)
         elif kind == 'usage':
             if self.busy or self.sending_message:
                 rows = [{'id': 'unavailable', 'label': 'Usage unavailable while running',

@@ -2441,8 +2441,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS presents existing conversation checkpoints; execution and recovery remain with their owners.",
-      "size_bytes": 32435,
-      "sha256": "b82848c9e19effc2701f2805c47ea8a6751c3d2321bede79555bb24993cd94b9"
+      "size_bytes": 32499,
+      "sha256": "599b13c35f43a21a13f5cc751d8e3908b712e1d65ab9ef5d42488a8d02e00b5b"
     },
     {
       "name": "console_output.py",
@@ -2601,8 +2601,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator views and draft composition; Runtime retains execution authority.",
-      "size_bytes": 54273,
-      "sha256": "5429709baccec31698b2818dedf3b038359176d5ff14346073d0fdd47da1cb37"
+      "size_bytes": 58933,
+      "sha256": "fc10fa9f8b158d5cb0c0bb7af87a60a70c03fcc9eec7999513c1317496cc11c0"
     },
     {
       "name": "console_workflows.py",
@@ -2691,8 +2691,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 192763,
-      "sha256": "1548aa2ea885563ae0351b23dabfc398d616a73a9f07dea85c0b4edea9365374"
+      "size_bytes": 193631,
+      "sha256": "7332cd92f2fa83ba71222ffad23ea7e67e560076f00f386383b6c934c5c62d08"
     },
     {
       "name": "conversation_workspace.py",
@@ -3321,8 +3321,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "Native flows/TUI composition qualified in the post-Aider roadmap; provider and tactical loop owners remain Kernel and Runtime.",
-      "size_bytes": 202335,
-      "sha256": "d92d28fc914ce40b1e5cb2085b8f0393b59d60eb37a6c6061a34589caf47d94d"
+      "size_bytes": 202673,
+      "sha256": "7d1d000f081a110af1e860d51a8dbdf97b1d54e293d96077e76f3bcc501ec5c0"
     },
     {
       "name": "native_continuity.py",

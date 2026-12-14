@@ -41,6 +41,14 @@ earlier usage remain recorded, including unknown remote charges. The new review
 uses the current reviewer choice; accepted or adverse verdicts stay final.
 
 When delivery stops, open `/tasks` to see what was applied and the next step.
+You can leave it open while Tare works. When the run ends, **Cancel execution**
+gives way to **Task outcome**. Select **Current execution** for the result.
+If the first message could not start because no model was available, check
+`/model` or `/setup`. Your message stays in the composer.
+If you see **Draft /recheck** or **Draft /repair_plan**, the button puts the
+command in an empty composer. It preserves existing text and selected files.
+Review the cause and remaining budget before pressing **Enter** to run it.
+
 After fixing a check environment or an interrupted review, `/recheck` runs checks
 and review on the saved candidate without calling the coordinator or implementer.
 Review can still use budget. A review requesting changes blocks a recheck before
@@ -327,7 +335,11 @@ nothing is lost, and sending any message continues the conversation with a new c
   files are collected. Recording a report makes no model calls.
 - `/tasks` shows the current execution and retained tool activity grouped by
   child session/stage. It refreshes while open and can cancel the **whole current
-  execution**. A successful tool operation does not mean that a task was accepted.
+  execution**. After asking to cancel, wait for confirmation. Completed changes
+  remain in place. If you change conversations or start another run, reopen
+  `/tasks`. The old panel cannot cancel the new run. You can open `/tasks` and
+  `/outcome` even when the selected local model is disabled.
+  A successful tool operation does not mean that a task was accepted.
   This is the current console's observed history, not a global background-agent
   registry. Profile and recorded call/token/cache totals appear when available;
   the subscription quota is in `/usage`.

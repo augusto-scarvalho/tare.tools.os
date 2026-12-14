@@ -416,9 +416,9 @@ class ConversationNavigation:
             if not self.assistant_session:
                 self.set_status('Open the saved conversation that produced the candidate first.')
                 return True
-            prompt.clear()
             self.execute(True, assistant=True, resume_only=True,
                          recheck_candidate=name=='/recheck',retry_delivery=name=='/retry_delivery',repair_plan=name=='/repair_plan')
+            return True  # execute consumes the command only after a successful checkpoint
         elif name == '/heads-up':  # the agent hears the notes only when the operator sends them
             from .heads_up import ask, loaded, shown
             last = shown(self.assistant_session)['last'] if self.assistant_session else []
