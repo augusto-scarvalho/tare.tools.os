@@ -727,6 +727,36 @@ def current(value):
     return next((t for t in value['tasks'] if t['id'] == value['current']), None)
 
 
+def delivery_guidance(delivery):
+    """Describe the saved outcome without replaying model text or authorizing a retry."""
+    partial = any(d.get('applied') for d in delivery.get('split_deliveries') or () if isinstance(d, dict))
+    status = ('Partially applied. Earlier units changed project files. The remaining work is pending.'
+              if partial else 'Not applied. No changes delivered by this attempt.')
+    if delivery.get('candidate') or delivery.get('worker'):
+        status += ' The candidate is preserved.'
+    latest = delivery.get('last_attempt') or delivery
+    audit = latest.get('audit') or {}
+    if latest.get('goal_drift_stop'):
+        action = 'The goal changed. Confirm the intended scope before continuing.'
+    elif latest.get('worker') or latest.get('folder_access_request'):
+        action = 'The worker is waiting. Review the access request before continuing.'
+    elif latest.get('out_of_scope_blockers'):
+        action = 'A check is blocked outside the plan. Resolve the prerequisite or revise the scope first.'
+    elif latest.get('scope_needed') and audit.get('verdict') == 'REVISE':
+        action = 'The review needs files outside the plan. Use /repair_plan to revise its scope first.'
+    elif audit.get('verdict') == 'REVISE' or audit.get('requires_candidate_revision'):
+        action = 'Review requires changes. Ask for a correction in this conversation. Rechecking cannot fix the candidate.'
+    elif audit.get('verdict') == 'INCONCLUSIVE':
+        action = 'Review incomplete. Inspect the open items before continuing this conversation.'
+        if audit.get('failure_code') in ('INVALID_DELIVERY', 'DEADLINE', 'MODEL_FAILURE') and delivery.get('candidate'):
+            action = 'Review did not finish. Check the cause and budget before using /recheck on the saved candidate.'
+    elif latest.get('verdict') == 'NOT_VERIFIED' and delivery.get('candidate'):
+        action = 'Checks failed. Ask for a correction or use /recheck after fixing the check environment.'
+    else:
+        action = 'Review the last diagnostic before continuing this conversation.'
+    return status + ' ' + action
+
+
 def delivery_notice(root, invocation):
     """The host's line under a turn whose delivery was not applied: no reply reads as a finished change (a local
     coordinator summarized an unapplied candidate as "what changed")."""
@@ -734,8 +764,7 @@ def delivery_notice(root, invocation):
     delivery = task.get('delivery') or {}
     if task.get('delivery_invocation') != invocation or not delivery or delivery.get('applied'):
         return None
-    return '[tare] Not applied: the project files are unchanged' + (
-        '; the candidate is preserved.' if delivery.get('candidate') or delivery.get('worker') else '.')
+    return '[tare] ' + delivery_guidance(delivery)
 
 
 def _blocker_state(config, unit, blockers):
@@ -2149,6 +2178,10 @@ class ConversationTools:
                     save(self.root, value)
                 from .conversation_review import recorded_failure
                 if record:=recorded_failure(self.root,prior_audit):prior_audit=record[2]
+                if (args.get('recheck_candidate') and previous.get('candidate') and not previous.get('applied')
+                        and prior_audit.get('verdict') == 'REVISE'):
+                    # A decided review is immutable. Replaying checks cannot implement its correction.
+                    raise ValueError('Recheck stopped before dispatch. ' + delivery_guidance(previous))
                 packet_revision=(prior_audit.get('failure_code')=='REVIEW_PACKET_OVERSIZED'
                     and prior_audit.get('requires_candidate_revision') is True
                     and not prior_audit.get('session') and not prior_audit.get('actor'))

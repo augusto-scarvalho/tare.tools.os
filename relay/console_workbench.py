@@ -8,8 +8,8 @@ from pathlib import Path
 from rich.text import Text
 from textual import work
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
-from textual.widgets import Button, Input, OptionList, Static, TextArea
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.widgets import Button, Input, OptionList, Select, Static, TextArea
 from tare_tools_agent_runtime import ConversationRejected
 
 from .console_output import plain
@@ -176,6 +176,76 @@ def observed_tasks(history, *, busy=False, result=None, profile=''):
     return rows
 
 
+class OutcomePanel(SupportPanel):
+    """An optional self-report, available before a conversation has started."""
+    BINDINGS = [Binding('escape', 'close', 'Back')]
+    DEFAULT_CSS = '''
+    OutcomePanel .support-body { max-width: 78; max-height: 26; }
+    OutcomePanel #outcome-summary { color: $text-muted; margin-bottom: 1; }
+    OutcomePanel #outcome-reason { margin-top: 1; }
+    OutcomePanel #outcome-last { margin-top: 1; }
+    OutcomePanel #outcome-error { color: $warning; }
+    '''
+
+    def __init__(self, project, summary):
+        super().__init__()
+        self.project, self.summary = project, summary
+
+    def compose(self):
+        from .daily_use import OUTCOMES, REASONS
+        report = self.summary
+        counts, total = report['counts'], report['total']
+        last = report['last']
+        rate = f" ({counts['tare'] / total:.0%})" if total else ''
+        reasons = ' · '.join(f'{REASONS[k]} {n}' for k, n in report['reasons'].most_common(3))
+        with Vertical(classes='support-body'):
+            with Horizontal(classes='panel-header'):
+                yield Static('Task outcome · local only', classes='panel-title')
+                yield Button('Back · Esc', id='outcome-close')
+            with VerticalScroll():
+                yield Static(f"Reports {total} · Projects {report['projects']}\n"
+                    f"Tare alone {counts['tare']}{rate} · After repair {counts['repair']}\n"
+                    f"Codex {counts['codex']} · AGY {counts['agy']} · Other {counts['other']} · Stopped {counts['stopped']}"
+                    + ('\n'+reasons if reasons else ''), id='outcome-summary', markup=False)
+                yield Static('How did this task end? Save once per task.')
+                yield Select([(v, k) for k, v in OUTCOMES.items()], prompt='Choose an outcome', id='outcome-choice')
+                yield Select([(v, k) for k, v in REASONS.items() if k != 'none'],
+                             prompt='Reason (optional)', id='outcome-reason')
+                if last:
+                    yield Static('Last in this project · '+OUTCOMES[last['outcome']], id='outcome-last')
+                yield Static('', id='outcome-error', markup=False)
+            with Horizontal(classes='panel-actions'):
+                if last:
+                    yield Button('Undo last here', id='outcome-undo')
+                yield Button('Save report', id='outcome-save', classes='panel-primary', disabled=True)
+
+    def on_mount(self):
+        self.query_one('#outcome-choice', Select).focus()
+
+    def on_select_changed(self, event):
+        if event.select.id == 'outcome-choice':
+            self.query_one('#outcome-save', Button).disabled = not isinstance(event.value, str)
+
+    def action_close(self):
+        self.dismiss()
+
+    def on_button_pressed(self, event):
+        from . import daily_use
+        event.stop()
+        try:
+            if event.button.id == 'outcome-save':
+                outcome = self.query_one('#outcome-choice', Select).value
+                reason = self.query_one('#outcome-reason', Select).value
+                daily_use.record(self.project, outcome, reason if isinstance(reason, str) else 'none')
+                self.app.notify('Saved locally · '+daily_use.OUTCOMES[outcome])
+            elif event.button.id == 'outcome-undo':
+                daily_use.undo(self.project, self.summary['last']['id'])
+                self.app.notify('Removed the last report for this project.')
+            self.dismiss()
+        except (OSError, ValueError):
+            self.query_one('#outcome-error', Static).update('Could not update local reports. Reopen this view to retry.')
+
+
 class WorkbenchPanel(SupportPanel):
     BINDINGS = [Binding('escape', 'close', 'Back', priority=True),
                 Binding('ctrl+home', 'document_start', show=False),
@@ -213,6 +283,8 @@ class WorkbenchPanel(SupportPanel):
                     yield Button('Add to draft', id='workbench-add', classes='panel-primary', disabled=True)
                 if self.cancel:
                     yield Button('Cancel execution', id='workbench-cancel', classes='panel-danger')
+                elif self.kind == 'tasks':
+                    yield Button('Task outcome', id='workbench-outcome')
                 if self.review:
                     yield Button('Review delivery', id='workbench-review', disabled=True)
 
@@ -283,6 +355,8 @@ class WorkbenchPanel(SupportPanel):
             self.action_close()
         elif event.button.id == 'workbench-cancel':
             self.cancel()
+        elif event.button.id == 'workbench-outcome':
+            self.app.action_outcome()
         elif event.button.id == 'workbench-review' and self.current and self.review:
             self.review(self.current)
         elif event.button.id == 'workbench-add' and self.current:
@@ -436,6 +510,14 @@ class ConversationWorkbench:
 
     def action_tasks(self):
         self.open_workbench('tasks')
+
+    def action_outcome(self):
+        from .daily_use import summary
+        project = Path(self.workspace_root)
+        try:
+            self.push_screen(OutcomePanel(project, summary(project)))
+        except (OSError, ValueError):
+            self.notify('Cannot read local task reports. Check storage in /storage.', severity='error')
 
     def action_team(self):
         self.open_workbench('team')
@@ -720,11 +802,25 @@ class ConversationWorkbench:
             panel = WorkbenchPanel('Execution team · roles, models and reasoning', refresh(), kind=kind,
                                    refresh_rows=refresh, refresh_interval=5)
         elif kind == 'tasks':
+            guidance = None
+            if self.assistant_session and not (self.busy or self.sending_message):
+                from .conversation_tasks import current, delivery_guidance, load
+                try:
+                    task = current(load(self.assistant_session)) or {}
+                    delivery = task.get('delivery')
+                    if delivery and not delivery.get('applied'):
+                        guidance = delivery_guidance(delivery)
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    guidance = 'Saved delivery details unavailable.'
+
             def refresh():
                 profile = ('Custom profile' if self.active and self.active.profile else
                            self.active.deployment if self.active else '')
-                return observed_tasks(self.assistant_history, busy=self.busy, result=self.last_result,
+                rows = observed_tasks(self.assistant_history, busy=self.busy, result=self.last_result,
                                       profile=profile)
+                if guidance and not self.busy and scope == self.workbench_scope():
+                    rows[0]['body'] = guidance + '\n\n' + rows[0]['body']
+                return rows
             def cancel():
                 # Do not cancel an execution started after this view was opened.
                 if self.active is active and self.busy:

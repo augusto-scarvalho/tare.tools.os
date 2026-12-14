@@ -540,11 +540,9 @@ def factory(config,deployment,custody,public_context,invocation_id,activity=None
         modules=[]
         denied=sandbox_secrets.find([root,*references],git=not (host_checks or staged_effects),modules=modules)
         if windows and not any(map(sandbox_secrets.linked,modules)):
-            # Node resolves each module's real path, and on Windows that lstat()s the drive root, which this sandbox
-            # denies (no enumerate scope, below): no script loads. These flags keep the path Node was given (Node's
-            # CLI docs; NODE_OPTIONS takes both since Node 12). Linked packages (pnpm, npm link, workspaces) would then
-            # look for their dependencies beside the link and fail as plain errors, so there Node still fails on the
-            # drive root, which asks (measured 2026-11-13).
+            # Some Windows Node versions stat the drive root during resolution. Avoid that for flat packages.
+            # Linked packages need their real path to resolve peers. Leave them alone and report a denied
+            # root access if Node actually encounters one.
             environment['NODE_OPTIONS']='--preserve-symlinks --preserve-symlinks-main'
         if (host_checks or staged_effects) and (root/'.git').exists():
             # Exact host verifiers and private staged workers can inspect Git
@@ -1278,6 +1276,12 @@ def sandbox_blocked(value, readable=()):
     if not linux and value.get('returncode') == DLL_INIT_FAILED and not output.strip():
         return ('DLL initialization in the Windows sandbox (STATUS_DLL_INIT_FAILED / 0xC0000142)',
                 'exit 3221225794 (0xC0000142, STATUS_DLL_INIT_FAILED) with no output')
+    # MXC can time out a TCP connect instead of returning WSAEACCES. Require the actual stdlib
+    # connect frame and terminal exception. A generic timeout or failed assertion stays a plain failure.
+    if not linux and re.search(
+            r'File "[^"\r\n]*[\\/]socket\.py", line \d+, in create_connection\s+'
+            r'sock\.connect\(sa\)\s+TimeoutError: timed out\s*\Z', output[-8192:]):
+        return 'a network connection', 'socket.create_connection timed out at sock.connect(sa)'
     if linux:
         scopes = [posixpath.normpath(str(p)) for p in readable]
     else:

@@ -129,8 +129,10 @@ project, the project's `.env`, a connection to a listener of the probe, listing 
 `asyncio`; on Linux instead of those listings: the project's sibling folder not listed, a folder renamed above a
 nested secret, the sandbox's own loopback server, `192.0.2.1`, a name lookup, an `AF_VSOCK` socket and
 `io_uring_setup` refused with EPERM, a write to `/`, the task limit and a virtual environment's interpreter), Node
-when installed (CommonJS, an ES module, `node --test`, `npm test`, a failing assertion, a pnpm-like `node_modules`:
-red and asking on Windows, green on Linux), `cargo test` when installed, and that nothing it created is left. A
+when installed (CommonJS, an ES module, `node --test`, `npm test`, a failing assertion and linked pnpm packages),
+`cargo test` when installed, and that nothing it created is left. On Windows the linked package probe
+attempts to list the drive root after loading the package and its peer. It must fail and ask for permission
+even when Node can resolve both junctions. On Linux the in-project links must load successfully. A
 failed case prints the end of its receipt. When the commits a pull request would carry touch the sandbox (`SANDBOX_PATHS` in
 `relay/ci_watch.py`), `tare ci pr` runs that checkout's probe before its push and refuses, naming the failed cases;
 on a machine without the sandbox it says the probe did not run and goes on (`sandbox_probe` in its JSON). Run it by

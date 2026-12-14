@@ -73,6 +73,24 @@ def _read_spend_marker(marker):
         return 0, set(), 0
 
 
+def append_spend_rows(rows):
+    """Serialize all ledger writers and preserve an interrupted tail as a separate record."""
+    from .conversation_permissions import decision_lock
+    payload = b''.join(json.dumps(row, allow_nan=False).encode('utf-8') + b'\n' for row in rows)
+    directory = folder()
+    lock = directory / 'provider-spend-lock'
+    lock.mkdir(parents=True, exist_ok=True)
+    with decision_lock(lock), (directory / 'provider-spend.jsonl').open('a+b') as ledger:
+        if ledger.seek(0, os.SEEK_END):
+            ledger.seek(-1, os.SEEK_END)
+            if ledger.read(1) != b'\n':
+                payload = b'\n' + payload
+        ledger.seek(0, os.SEEK_END)
+        ledger.write(payload)
+        ledger.flush()
+        os.fsync(ledger.fileno())
+
+
 def _recover_charges(key, seen, offset):
     """Recover this session's call IDs after a lost marker update. Normally only the latest append is read."""
     try:
@@ -190,13 +208,11 @@ def record_energy(deployment, began, ended):
     watts, covered, source = (*measured, 'measured') if measured else (settings.get('watts'), seconds, 'declared')
     if watts is None:
         return 0
-    folder().mkdir(parents=True, exist_ok=True)
-    with open(folder()/'provider-spend.jsonl', 'a', encoding='utf-8') as ledger:
-        ledger.write(json.dumps({'at': ended, 'account': LOCAL, 'deployment': deployment.get('id'),
-                                 'model': str(deployment['native_profile'].get('model') or '').lower(),
-                                 'energy_wh': watts*covered/3600, 'watts': watts, 'seconds': covered,
-                                 **({'unmeasured_seconds': seconds - covered} if covered < seconds else {}),
-                                 'source': source}) + '\n')
+    append_spend_rows([{'at': ended, 'account': LOCAL, 'deployment': deployment.get('id'),
+                        'model': str(deployment['native_profile'].get('model') or '').lower(),
+                        'energy_wh': watts*covered/3600, 'watts': watts, 'seconds': covered,
+                        **({'unmeasured_seconds': seconds - covered} if covered < seconds else {}),
+                        'source': source}])
     return 1
 
 
@@ -271,19 +287,19 @@ def record(deployment, calls, now=None, since=None, *, session_key=None):
             # Valued at a models.dev reference price, not a tariff: it counts down all the same, and the row says
             # which entry priced it and the day that price was read. 'basis' says how the dollars were known.
             tariff = cost.get('tariff')
-            rows.append(json.dumps({**row, 'account': name, 'usd': usd, **({'tokens': tokens} if tokens else {}),
+            rows.append({**row, 'account': name, 'usd': usd, **({'tokens': tokens} if tokens else {}),
                 'basis': 'charged' if cost.get('basis') == 'provider_reported' else 'reference' if is_reference(tariff) else 'tariff',
                 **({'reference': True, 'price_source': tariff['source'], 'price_read': tariff.get('effective_at')}
-                   if is_reference(tariff) else {})}))
+                   if is_reference(tariff) else {})})
         elif name and (tokens.get('in', 0) > 0 or tokens.get('out', 0) > 0):
             # Tokens were spent and tare could not value them: the row adds no dollars (spent() and remaining() are
             # unchanged) but own_use() counts it, so a balance that counts down too slowly is said to. A call the
             # provider itself charged nothing for (a free model on OpenRouter) is valued, at zero: not one of those.
             free = cost.get('basis') == 'provider_reported' and cost.get('currency') == 'USD'
-            rows.append(json.dumps({**row, 'account': name, 'usd': 0, 'tokens': tokens,
-                                    **({'basis': 'charged'} if free else {'unpriced': True})}))
+            rows.append({**row, 'account': name, 'usd': 0, 'tokens': tokens,
+                         **({'basis': 'charged'} if free else {'unpriced': True})})
         elif plan and (allowance > 0 or source in PLANS):  # a reply inside the plan's limits still names its plan
-            rows.append(json.dumps({**row, 'account': plan, 'allowance': allowance, **({'plan': source} if source in PLANS else {})}))
+            rows.append({**row, 'account': plan, 'allowance': allowance, **({'plan': source} if source in PLANS else {})})
         elif sub and (value := equivalent(deployment, call)) > 0:
             # API-equivalent use of a plan, for relay/plan_consumption.py only: the key is 'equivalent', not 'usd', so
             # spent(), a declared balance and a spending cap (which reads the session journal) never see it.
@@ -291,12 +307,10 @@ def record(deployment, calls, now=None, since=None, *, session_key=None):
             # 'since': the earliest these calls can have run, as the caller knows it (the start of the invocation
             # that made them). plan_consumption counts a call only in a span that began before it; with no known start
             # it counts in none, which only loosens the bound. A file's time is never used: it is not the call's.
-            rows.append(json.dumps({**row, 'account': sub, 'equivalent': value, 'model': model,
-                                    **({'since': since} if type(since) in (int, float) else {})}))
+            rows.append({**row, 'account': sub, 'equivalent': value, 'model': model,
+                         **({'since': since} if type(since) in (int, float) else {})})
     if rows:
-        folder().mkdir(parents=True, exist_ok=True)
-        with open(folder()/'provider-spend.jsonl', 'a', encoding='utf-8') as ledger:
-            ledger.write('\n'.join(rows) + '\n')
+        append_spend_rows(rows)
     return len(rows)
 
 
@@ -579,6 +593,10 @@ def set_daily_cap(usd, now=None):
     return entry
 
 
+class InvalidSpendRow(ValueError):
+    """Safe to display without exposing the contents of a provider receipt."""
+
+
 def spent_today(now=None):
     """Total USD recorded by tare across all billed API accounts in the current UTC day.
 
@@ -587,20 +605,26 @@ def spent_today(now=None):
     start, end = day_window(now)
     total = 0.0
     try:
-        with open(folder()/'provider-spend.jsonl', encoding='utf-8') as ledger:
-            for line in ledger:
-                try:
-                    row = json.loads(line)
-                    if not isinstance(row, dict) or row.get('account') not in API_ACCOUNTS:
-                        continue
-                    at = float(row['at'])
-                    if not (start <= at < end):
-                        continue
-                    usd = float(row['usd'])
-                    if math.isfinite(usd) and usd > 0:
-                        total += usd
-                except (ValueError, KeyError, TypeError):
+        with open(folder()/'provider-spend.jsonl', 'rb') as ledger:
+            for number, line in enumerate(ledger, 1):
+                if not line.strip():
                     continue
+                try:
+                    row = json.loads(line.decode('utf-8'))
+                    if not isinstance(row, dict) or not isinstance(row.get('account'), str) or not row['account']:
+                        raise ValueError
+                    if row['account'] not in API_ACCOUNTS:
+                        continue
+                    at, usd = row['at'], row['usd']
+                    if (type(at) not in (int, float) or not math.isfinite(at)
+                            or type(usd) not in (int, float) or not math.isfinite(usd) or usd < 0):
+                        raise ValueError
+                    if start <= at < end:
+                        total += usd
+                        if not math.isfinite(total):
+                            raise ValueError
+                except (ValueError, KeyError, OverflowError, RecursionError):
+                    raise InvalidSpendRow(f'line {number}') from None
     except FileNotFoundError:
         pass
     return round(total, 6)
@@ -616,10 +640,12 @@ def daily_cap_status(now=None, *, extra_usd=0.0):
         if cap is None:
             return None
         spent_usd = spent_today(now)
-    except (OSError, ValueError, OverflowError):
+    except (OSError, ValueError, OverflowError) as exc:
         # Recheck on every admission so repairing the file takes effect immediately.
         reason = ('cannot read provider-spend.jsonl' if cap else
                   'cannot read daily-spend-cap.json. Check the file or set a valid cap with tare quota --daily-cap')
+        if isinstance(exc, InvalidSpendRow):
+            reason += f' at {exc}. Reconcile that row with the original receipt before retrying.'
         return {'currency': 'USD', 'limit_usd': cap['usd'] if cap else None, 'spent_usd': None,
                 'remaining_usd': None, 'exceeded': True, 'day_start': start, 'resets_at': end,
                 'set_at': cap['set_at'] if cap else None, 'error': 'API routes paused because tare ' + reason}

@@ -23,6 +23,7 @@ from typing import Any
 
 from compute_plane.native_journal import NativeJournal
 from . import contract_oracles
+from .frugal_assurance import receipt_start, revision_stats
 
 
 SCHEMA = 'tare.tools/trajectory-scan/1'
@@ -216,8 +217,6 @@ def _exit_code_zero(out: dict[str, Any] | None) -> bool:
 
 def _scan_unit_audit_friction(custody: Path) -> tuple[dict[str, int], list[str]]:
     """Read only custody/units/*/receipt.json (symlink-safe & size-bounded) for audit revision friction."""
-    from .work_units import AUDIT_REFUSED, claim_digest
-
     units_dir = custody / 'units'
     stats = {
         'units_executed': 0,
@@ -235,7 +234,7 @@ def _scan_unit_audit_friction(custody: Path) -> tuple[dict[str, int], list[str]]
     if not units_dir.is_dir():
         return stats, warnings
 
-    receipt_rows: list[tuple[str, str, dict[str, Any]]] = []
+    receipt_rows: list[tuple[float, str, dict[str, Any]]] = []
     for unit_entry in sorted(units_dir.iterdir(), key=lambda p: p.name):
         if _is_link(unit_entry):
             warnings.append(f'Skipped symlink unit directory: {unit_entry.name}')
@@ -253,68 +252,24 @@ def _scan_unit_audit_friction(custody: Path) -> tuple[dict[str, int], list[str]]
         except (OSError, ValueError) as exc:
             warnings.append(f'Unreadable receipt {unit_entry.name}/receipt.json: {exc}')
             continue
-        receipt_rows.append((str(data.get('started') or ''), unit_entry.name, data))
+        receipt_rows.append((receipt_start(data.get('started')), unit_entry.name, data))
 
     receipt_rows.sort(key=lambda item: (item[0], item[1]))
-    per_unit_runs: dict[str, list[dict[str, Any]]] = {}
     for _started, _uname, data in receipt_rows:
         stats['units_executed'] += 1
-        result = data.get('result') if isinstance(data.get('result'), dict) else {}
-        unit_key = str((data.get('unit') or {}).get('key') or '') if isinstance(data.get('unit'), dict) else ''
-        last_audit = None
         for rung in data.get('rungs') or ():
             if not isinstance(rung, dict):
                 continue
             audit = rung.get('audit')
             if not isinstance(audit, dict):
                 continue
-            last_audit = audit
             verdict = str(audit.get('verdict') or '').upper()
             findings = audit.get('findings') or []
             if verdict == 'INCONCLUSIVE' and not findings:
                 stats['inconclusive_zero_findings'] += 1
-        if unit_key:
-            per_unit_runs.setdefault(unit_key, []).append({
-                'verdict': result.get('verdict'),
-                'reason': result.get('reason'),
-                'audit': result.get('audit') or last_audit,
-            })
-
-    for runs in per_unit_runs.values():
-        prev_claims: set[str] | None = None
-        prev_count: int | None = None
-        stall_streak = 0
-        for idx, run in enumerate(runs):
-            audit = run.get('audit') if isinstance(run.get('audit'), dict) else None
-            is_revise = (
-                (run.get('verdict') == 'NOT_REVIEWED' and run.get('reason') == AUDIT_REFUSED)
-                or (audit is not None and str(audit.get('verdict') or '').upper() == 'REVISE')
-            )
-            if not is_revise:
-                prev_claims = None
-                prev_count = None
-                stall_streak = 0
-                continue
-            findings = (audit.get('findings') or []) if audit else []
-            claims = {claim_digest(f['claim']) for f in findings if isinstance(f, dict) and f.get('claim')}
-            fcount = len(findings)
-            strict_progress = prev_count is not None and fcount > 0 and fcount < prev_count
-            if prev_count is not None:
-                stall_streak = 0 if strict_progress else stall_streak + 1
-            else:
-                stall_streak = 1
-            if stall_streak >= 2:
-                stats['stalled_revisions'] += 1
-            repeated = (
-                any(isinstance(f, dict) and f.get('repeated') is True for f in findings)
-                or (prev_claims is not None and bool(prev_claims & claims))
-            )
-            if repeated and not strict_progress:
-                stats['repeated_revisions'] += 1
-                if idx == len(runs) - 1:
-                    stats['repeated_halts'] += 1
-            prev_claims = claims
-            prev_count = fcount
+    revisions, _ = revision_stats(data for _, _, data in receipt_rows)
+    for key in ('stalled_revisions', 'repeated_revisions', 'repeated_halts'):
+        stats[key] = revisions[key]
 
     return stats, warnings
 

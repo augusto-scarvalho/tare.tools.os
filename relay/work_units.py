@@ -2946,7 +2946,9 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                       'NOT_VERIFIED': 'Not applied. Read the checks output; fix it directly or hand the unit again.',
                       'NOT_REVIEWED': 'Not applied. Address the independent review findings; preserve this plan and candidate evidence.',
                       'INCONCLUSIVE': 'Not applied. Read the reason; the patch, if any, is kept.'}[result['verdict']]
-    if state.get('conversation_flow') and not result.get('applied'):
+    if result.get('verdict') == 'NOT_REVIEWED' and result.get('reason') == AUDIT_INCOMPLETE:
+        result['next'] = 'Not applied. Review is incomplete. Inspect the open items or review failure before continuing.'
+    elif state.get('conversation_flow') and not result.get('applied'):
         result['next'] = 'The candidate is not delivered. Inspect its checks, review and retained patch; continue through the implementer or ask the user about an unresolved decision.'
     elif state.get('conversation_flow'):
         # The reply follows this English result: a Portuguese request got its summary in English (2026-11-03).

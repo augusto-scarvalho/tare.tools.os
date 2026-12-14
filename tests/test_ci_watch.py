@@ -1466,6 +1466,11 @@ def test_the_sandbox_probe_builds_its_linked_projects_and_removes_them_on_this_p
     assert ('python-lists-drive' in cases, 'python-task-limit' in cases) == (windows, not windows)
     assert cases.get('node-pnpm-junction' if windows else 'node-pnpm-symlinks') == (('red', True) if windows
                                                                                      else ('green', False))
+    if windows:
+        argv = next(argv for name, argv, _, _ in roots[pnpm] if name == 'node-pnpm-junction')
+        assert argv[2] == os.environ.get('SystemDrive', 'C:') + '\\'
+        check = (pnpm / argv[1]).read_text(encoding='utf-8')
+        assert check.index("require('./main.js')") < check.index('readdirSync(process.argv[2])')
     probe['remove'](tmp_path/'storage')  # each link first, then the rest
     assert not (tmp_path/'storage').exists()
 

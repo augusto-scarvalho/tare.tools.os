@@ -33,6 +33,30 @@ def test_host_recheck_keeps_native_journal_untouched_and_dispatches_only_reused_
     assert 'host_recheck_result' in (tools.root/'host-actions.jsonl').read_text()
 
 
+def test_recheck_cannot_replay_a_decided_refusal_or_consume_another_attempt(host, monkeypatch):
+    tools, control, *_ = host
+    intake(host)
+    planned(host)
+    value = tasks.load(tools.root)
+    task = tasks.current(value)
+    task['delivery'] = {'verdict': 'NOT_REVIEWED', 'candidate': {'patch': 'retained', 'sha256': 'a'*64},
+                        'audit': {'verdict': 'REVISE', 'session': 'prior-review'}}
+    tasks.save(tools.root, value)
+    monkeypatch.setattr(work_units, 'run_unit', lambda *a, **kw: pytest.fail('No checks or model dispatch'))
+    before = work_units.read_ledger(tools.root)
+    outcome = conversation_recheck.recheck(tools, control, tools.root, 'refused', ConversationLog())
+    assert outcome.status == 'blocked' and 'correction' in outcome.output
+    assert tasks.current(tasks.load(tools.root))['delivery'] == task['delivery']
+    assert work_units.read_ledger(tools.root) == before
+
+
+def test_partial_delivery_never_promises_unchanged_files_or_leaks_the_review():
+    notice = tasks.delivery_guidance({'split_deliveries': [{'applied': True}, {'applied': False}],
+        'candidate': {'patch': 'secret'}, 'audit': {'verdict': 'INCONCLUSIVE', 'reason': 'secret'}})
+    assert 'Partially applied' in notice and 'Review incomplete' in notice
+    assert 'unchanged' not in notice and 'secret' not in notice
+
+
 def test_no_retained_candidate_causes_no_dispatch_or_host_log(host):
     tools,control,*_=host
     intake(host)

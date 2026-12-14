@@ -59,7 +59,7 @@ def strip_assistant_context(text):
     return text
 # (command, argument hint, description): shared by help and console completion.
 COMMANDS = (('/new', '', 'Save this conversation and start a new one'),
-            ('/recheck', '', 'Retry saved candidate checks and independent audit; keep the implementation'),
+            ('/recheck', '', 'Retry checks or an unfinished review on a saved candidate'),
             ('/retry_delivery', '', 'Continue the saved candidate with an implementer; normal quota and approval apply'),
             ('/repair_plan', '', 'Ask the separate planner to repair saved scope from audit findings'),
             ('/model', '', 'Choose a model or continue this task with another provider'),
@@ -69,6 +69,7 @@ COMMANDS = (('/new', '', 'Save this conversation and start a new one'),
             ('/missed', '', 'Tell tare the last reply needed a heads-up note it did not write'),
             ('/artifacts', '', 'Review captured responses and draft linked comments'),
             ('/tasks', '', 'Inspect observed tasks and agent activity'),
+            ('/outcome', '', 'Record how a task ended or see local totals, even without a session'),
             ('/team', '', 'See recorded roles, models, reasoning and connections'),
             ('/usage', '', 'Inspect recorded conversation usage and limits'),
             ('/delivery', '', 'Compare full delivery costs from an existing study'),
@@ -102,7 +103,7 @@ COMMANDS = (('/new', '', 'Save this conversation and start a new one'),
             ('/attach', '[PATH]', 'Preview and attach a file or image'),
             ('/help', '', 'Show command help'))
 CONVERSATION_COMMANDS = {'/new', '/model', '/reasoning', '/diff', '/sessions', '/project', '/permissions', '/backlog', '/terminal', '/bg', '/files', '/resume', '/attach', '/delivery'}
-CONVERSATION_COMMANDS |= {'/artifacts', '/tasks', '/team', '/usage', '/tools', '/skills', '/workflows', '/memory', '/challenger', '/storage', '/ship', '/delegation', '/routes', '/guidance', '/fleet', '/quota', '/setup', '/recheck', '/retry_delivery', '/repair_plan', '/heads-up', '/missed'}
+CONVERSATION_COMMANDS |= {'/artifacts', '/tasks', '/outcome', '/team', '/usage', '/tools', '/skills', '/workflows', '/memory', '/challenger', '/storage', '/ship', '/delegation', '/routes', '/guidance', '/fleet', '/quota', '/setup', '/recheck', '/retry_delivery', '/repair_plan', '/heads-up', '/missed'}
 COMMAND_SHORTCUTS = {'/diff': 'F3', '/sessions': 'F1', '/terminal': 'F4', '/project': 'F5', '/files': 'F8'}
 
 
@@ -126,7 +127,8 @@ HELP = ('Conversation sends ordinary messages directly to the assistant, with wo
         + ', '.join(name+' '+usage for name, usage, _ in COMMANDS if usage and name!='/attach')+'. '
         '/attach opens the attachment picker in a direct conversation. '
         '/resume continues a saved conversation and queued messages without sending the draft. '
-        '/recheck retries checks and independent audit of a saved candidate without another implementer call. '
+        '/outcome records a task result locally. No prompts are stored and no model is called. '
+        '/recheck retries checks or an unfinished audit. A review requesting changes needs a correction first. '
         '/retry_delivery continues the saved candidate with an implementer; normal quota and approval apply. '
         '/repair_plan asks the separate planner to repair scope from recorded audit findings and keeps the saved candidate. '
         '/new saves the current conversation and starts another; /model opens model preferences for a new conversation. '

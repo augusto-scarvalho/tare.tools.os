@@ -393,7 +393,7 @@ class ConversationNavigation:
 
     def dispatch_conversation_command(self, name, arguments):
         """Handle UI commands without passing them to the model or flow router."""
-        workbench = {'/artifacts', '/tasks', '/team', '/usage', '/tools', '/skills'}
+        workbench = {'/artifacts', '/tasks', '/outcome', '/team', '/usage', '/tools', '/skills'}
         if name not in {'/new', '/model', '/reasoning', '/diff', '/sessions', '/terminal', '/files', '/bg', '/project', '/permissions', '/backlog', '/workflows', '/memory', '/ship', '/delivery', '/challenger', '/storage', '/delegation', '/routes', '/guidance', '/fleet', '/quota', '/setup', '/recheck', '/retry_delivery', '/repair_plan', '/heads-up', '/missed'} | workbench:
             return False
         if arguments and name != '/missed':  # /missed takes the words the reply should have said
@@ -408,6 +408,10 @@ class ConversationNavigation:
         prompt = self.query_one('#prompt', TextArea)
         submitted = prompt.text.strip()
         recorded = True
+        if name == '/outcome':
+            prompt.clear()
+            self.action_outcome()
+            return True
         if name in {'/recheck','/retry_delivery','/repair_plan'}:
             if not self.assistant_session:
                 self.set_status('Open the saved conversation that produced the candidate first.')
