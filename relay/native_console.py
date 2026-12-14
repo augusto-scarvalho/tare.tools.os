@@ -2105,6 +2105,10 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
 
     def execute(self, resume, *, replan=False, expected_sequence=None, assistant=False, resume_only=False, continuation=None,
                 recheck_candidate=False,retry_delivery=False,repair_plan=False, reattest=False):
+        # A saved turn bypasses slash dispatch. Its draft must never become a queued follow-up.
+        if resume_only and (self.busy or self.sending_message):
+            self.set_status('Wait for the current operation before resuming.')
+            return
         selected=self.selection()
         parts = selected.prompt.strip().split(maxsplit=1)
         head, path = (parts[0].lower(), parts[1] if len(parts)>1 else '') if parts else ('', '')

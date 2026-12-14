@@ -62,10 +62,11 @@ def test_open_tasks_follows_delivery(console, session):
             await until(pilot, lambda: not panel.query_one('#workbench-cancel', Button).display)
             assert 'requires changes' in panel.query_one('#workbench-preview', TextArea).text
             assert not panel.query_one('#workbench-draft', Button).display
-            assert panel.query_one('#workbench-outcome', Button).display
-            await pilot.click('#workbench-outcome')
-            await pilot.pause()
-            assert isinstance(console.screen, OutcomePanel)
+            # The visibility change can precede the layout that gives the new button its click target.
+            outcome = panel.query_one('#workbench-outcome', Button)
+            await until(pilot, lambda: outcome.display and outcome.region.width > 0 and outcome.region.height > 0)
+            assert await pilot.click(outcome)
+            await until(pilot, lambda: isinstance(console.screen, OutcomePanel))
             assert not console.backend.launches
     asyncio.run(scenario())
 
@@ -96,6 +97,57 @@ def test_local_commands_survive_unavailable_model(console, session, monkeypatch)
                 assert prompt.text == command
                 assert 'conversation runs on a local model' in str(console.query_one('#status').render())
             assert not console.backend.launches
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('submission', ['enter', 'resume'])
+def test_busy_recovery_keeps_draft_out_of_message_queue(console, submission):
+    queued = []
+    console.backend.send_message = lambda selection, text, message_id: queued.append(text)
+
+    async def scenario():
+        async with console.run_test(size=(100, 32)) as pilot:
+            await console.workers.wait_for_complete()
+            prompt = console.query_one('#prompt', TextArea)
+            prompt.load_text('Check this project')
+            console.execute(False)
+            await until(pilot, lambda: console.process is not None)
+            try:
+                for command, flag in [('/recheck', 'recheck_candidate'), ('/retry_delivery', 'retry_delivery'),
+                                      ('/repair_plan', 'repair_plan')]:
+                    prompt.load_text(command)
+                    prompt.focus()
+                    if submission == 'enter':
+                        await pilot.press('enter')
+                    else:
+                        console.execute(True, assistant=True, resume_only=True, **{flag: True})
+                    await pilot.pause()
+                    assert not queued and not console.sending_message
+                    assert prompt.text == command
+                    assert 'Wait for the current operation' in console.status_text
+                    assert console.busy and len(console.backend.launches) == 1
+                prompt.load_text('Also check the README')
+                await pilot.press('enter')
+                await until(pilot, lambda: queued and not console.sending_message)
+                assert queued == ['Also check the README']
+            finally:
+                console.action_cancel()
+                await until(pilot, lambda: not console.busy)
+    asyncio.run(scenario())
+
+
+def test_recovery_waits_for_inflight_message(console, session):
+    async def scenario():
+        async with console.run_test(size=(80, 24)) as pilot:
+            await console.workers.wait_for_complete()
+            console.assistant_session = str(session)
+            prompt = console.query_one('#prompt', TextArea)
+            prompt.load_text('/recheck')
+            console.sending_message = True
+            console.execute(True, assistant=True, resume_only=True, recheck_candidate=True)
+            await pilot.pause()
+            assert prompt.text == '/recheck' and not console.backend.launches
+            assert 'Wait for the current operation' in console.status_text
     asyncio.run(scenario())
 
 
