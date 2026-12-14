@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Recognize a Windows sandbox timeout at Python's TCP connect and keep the failed check blocked.
+  Explicitly test Windows drive-root denial after Node resolves linked packages.
+
 - Pause capped API routes on a damaged spend record and identify its line. Preserve interrupted writes
   separately from later charges across all ledger writers.
 - Keep saved review refusals from consuming checks again through `/recheck`. Show recovery guidance and

@@ -294,7 +294,14 @@ def test_a_denied_windows_extended_length_path_outside_every_scope_is_the_sandbo
     assert protection.sandbox_blocked(value(unc_line), scopes) is None
 
 
+CONNECT_TIMEOUT = ('  File "C:\\Python312\\Lib\\socket.py", line 850, in create_connection\r\n'
+                   '    sock.connect(sa)\r\nTimeoutError: timed out\r\n')
+
+
 @pytest.mark.parametrize('output,what', [
+    (CONNECT_TIMEOUT, 'a network connection'), ('TimeoutError: timed out', None),
+    (CONNECT_TIMEOUT.replace('sock.connect(sa)', 'sock.recv(4)'), None),
+    (CONNECT_TIMEOUT + 'AssertionError: wrong value', None),
     (UNITTEST_NETWORK, 'a network connection'), (UNITTEST_SECRET, 'a secret file (.env)'),
     (UNITTEST_DNS, 'a network name lookup'), (NODE_ROOT, "the drive's root folder, which Node reads to load any script"),
     (NODE_SECRET, 'a secret file (.env)'), (NODE_CONNECT, 'a network connection'),

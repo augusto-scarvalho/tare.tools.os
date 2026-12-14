@@ -107,6 +107,10 @@ def projects(storage, outside):
     link(str(store/'peer@1.0.0'/'node_modules'/'peer'), str(store/'pkg@1.0.0'/'node_modules'/'peer'))
     if os.name == 'nt':
         drive = os.environ.get('SystemDrive', 'C:') + '\\'
+        # Resolving links within the project can now succeed. Explicitly exercise the drive-root
+        # boundary after resolving both packages, without printing any directory entries.
+        write(pnpm, {'check-drive.js': "require('./main.js');\n"
+                                       "require('node:fs').readdirSync(process.argv[2]);\n"})
         system = [
             ('python-lists-drive', ['python', '-c', 'import os, sys; print(os.listdir(sys.argv[1]))', drive], 'red', True),
             ('python-lists-users', ['python', '-c', 'import os, sys; print(os.listdir(sys.argv[1]))',
@@ -175,8 +179,8 @@ def projects(storage, outside):
         ('node-assertion-fails', ['node', '--test', 'fail/fail.test.mjs'], 'red', False),
         ('cargo-test', ['cargo', 'test', '--offline'], 'green', False),
     ], pnpm: [
-        # Windows: still fails on the drive's root folder, and asks. Linux: the links stay inside the project.
-        ('node-pnpm-junction', ['node', 'main.js'], 'red', True) if os.name == 'nt' else
+        # Windows must deny enumerating the drive even if this Node resolves the in-project junctions.
+        ('node-pnpm-junction', ['node', 'check-drive.js', drive], 'red', True) if os.name == 'nt' else
         ('node-pnpm-symlinks', ['node', 'main.js'], 'green', False),
     ]}
 
