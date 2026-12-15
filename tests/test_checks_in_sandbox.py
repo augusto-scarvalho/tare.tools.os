@@ -31,6 +31,28 @@ def decisions(custody):
     return [r.event() for r in NativeJournal(custody/'host-checks'/'command-reviews.jsonl').snapshot().records]
 
 
+def test_ordinary_checks_can_resume_after_python_examples(host, monkeypatch):
+    from relay import acceptance, turn_engine
+    unprotected(host, monkeypatch)
+    monkeypatch.setattr(turn_engine, 'project_python', lambda root: sys.executable)
+    (host.root/'a.py').write_text('def price(): return 42\n')
+    cases = [{'path': 'a.py', 'function': 'price', 'args_json': '[]', 'expected_json': '42'}]
+    run = protection.conversation_verifier(host.control, host.custody, host.config, {}, host.root, UNIT,
+                                           {'check': PASS})
+    try:
+        assert run(PASS).returncode == 0
+        verdict, detail = acceptance.python_check(
+            cases, root=host.root, tree=host.root, job=host.custody, config=host.config,
+            unit=UNIT, deployment={}, control=host.control, stop=lambda: False)
+        assert verdict == 'green', detail
+        # The original verifier is still live for suite checks just before application.
+        assert run(PASS).returncode == 0
+    finally:
+        run.close()
+    assert sum(e['kind'] == 'command_protected_effect' for e in decisions(host.custody)) == 2
+    assert sum(e['kind'] == 'command_protected_effect' for e in decisions(host.custody/'python-examples')) == 1
+
+
 def test_a_project_without_protection_runs_its_checks_in_the_sandbox_with_no_review(host, monkeypatch):
     unprotected(host, monkeypatch)
     (host.root/'.env').write_text('FAKE_SECRET_FIXTURE')

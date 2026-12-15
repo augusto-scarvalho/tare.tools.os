@@ -92,7 +92,9 @@ def python_check(cases, *, root, tree, job, config, unit, deployment, control, s
     argv = [project_python(root), '-I', '-B', '-c', _PROGRAM, json.dumps(cases, separators=(',', ':'))]
     run = None
     try:
-        run = conversation_verifier(control, job, config, deployment, tree, unit,
+        # Ordinary checks resume after review. Their open journal and scratch must
+        # not be shared with this separate verifier while its checks run.
+        run = conversation_verifier(control, Path(job)/'python-examples', config, deployment, tree, unit,
                                     {PYTHON: argv}, read_only=True, cancelled=stop)
         done = run(argv, cwd=tree, timeout=12, stdin=subprocess.DEVNULL, capture_output=True,
                    text=True, errors='replace')
