@@ -1134,7 +1134,7 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
             planning_tools = None
             if state.get('planning'):
                 from .planning_tools import PlanningTools
-                tools = planning_tools = PlanningTools(tools, root, state)
+                tools = planning_tools = PlanningTools(tools, root, state, interactive=permission_directory is not None)
             if state.get('research'):
                 from .web_research import research_tools
                 tools = research_tools(tools, root, state)

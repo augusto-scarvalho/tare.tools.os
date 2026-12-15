@@ -1,0 +1,214 @@
+"""Planner examples use host-owned checks, the existing consent boundary and one repair budget."""
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from relay import (acceptance, browser_acceptance, command_protection, conversation_permissions,
+                   conversation_tasks, native_artifacts, relay_mesh, turn_engine)
+from test_maturity_lab import chromium, deployment, execute, files, roles, setup  # noqa: F401
+
+STEPS = [{'action': 'fill', 'text': 'Service', 'value': 'Brakes'}, {'action': 'click', 'text': 'Save'},
+         {'action': 'expect', 'text': 'Brakes saved'}, {'action': 'reload'},
+         {'action': 'expect', 'text': 'Brakes saved'}]
+CASE = {'path': 'cost.py', 'function': 'net', 'args_json': '[700, 55]', 'expected_json': '645'}
+
+
+def plan(**examples):
+    return {'summary': 'Plan', 'steps': ['Fix'], 'criteria': ['Net'], 'sources': [], 'remaining': [],
+            'tasks': [{'key': 'fix', 'title': 'Fix', 'summary': 'Net', 'cluster': 'pilot', 'priority': 'P2',
+                       'target_paths': ['cost.py'], 'criteria': ['Net'], 'depends_on': []}], **examples}
+
+
+@pytest.mark.parametrize('bad', [
+    {'python_examples': [{**CASE, 'path': 'other.py'}]}, {'python_examples': [{**CASE, 'args_json': '{}'}]},
+    {'python_examples': [{**CASE, 'expected_json': 'NaN'}]}, {'python_examples': [CASE] * 4},
+    {'python_examples': [{**CASE, 'function': 'os.system'}]},
+    {'browser_steps': [{'action': 'evaluate', 'text': 'alert()'}]},
+    {'browser_steps': STEPS + STEPS}, {'browser_steps': STEPS[:2]},
+    {'browser_steps': [{'action': 'press', 'text': 'Alt+F4'}, STEPS[-1]]},
+])
+def test_invalid_probes_refused(bad):
+    with pytest.raises(ValueError):
+        native_artifacts.validate('planner', plan(**bad))
+
+
+def test_no_examples_no_artifact_changes():
+    value = native_artifacts.validate('planner', plan())
+    assert 'browser_steps' not in value and 'python_examples' not in value
+    value = native_artifacts.validate('planner', plan(python_examples=[CASE, CASE]))
+    unit = dict(target_paths=['cost.py'], repository='repo')
+    assert acceptance.compile_plan(value, unit) == {'python': [CASE]}
+    with pytest.raises(ValueError):
+        acceptance.compile_plan(plan(browser_steps=STEPS), unit)
+
+
+def test_asset_map_rejects_hidden_and_outside(tmp_path):
+    project = tmp_path/'site'
+    project.mkdir()
+    (tmp_path/'elsewhere.js').write_text('secret')
+    (project/'.hidden.js').write_text('secret')
+    for name in ('../elsewhere.js', '.hidden.js', str(tmp_path/'elsewhere.js')):
+        with pytest.raises(ValueError):
+            browser_acceptance.assets(project, [name])
+
+
+def test_planner_uses_only_available_examples(monkeypatch):
+    assert 'Omit browser_steps' in acceptance.guidance(browser=False)
+    assert 'Omit python_examples' in acceptance.guidance(browser=True)
+    monkeypatch.setattr(command_protection, 'sandbox_available', lambda: True)
+    guidance = acceptance.guidance(browser=True)
+    assert 'Use python_examples' in guidance and 'use browser_steps' in guidance
+
+
+@pytest.mark.parametrize('body,code', [('raise SystemExit(0)', 2), ('raise ImportError()', 2),
+                                       ('def net(a,b): return True', 1)])
+def test_example_runner_needs_a_complete_typed_result(tmp_path, body, code):
+    (tmp_path/'cost.py').write_text(body)
+    result = subprocess.run([sys.executable, '-I', '-B', '-c', acceptance._PROGRAM,
+                             json.dumps([{**CASE, 'expected_json': '1'}])],
+                            cwd=tmp_path, capture_output=True, timeout=10)
+    assert result.returncode == code and b'PASSED' not in result.stdout
+
+
+def answer_fixture(monkeypatch, custody, project, choice):
+    # Connect only the GUI question. Exercise the actual file handshake and turn grant cache.
+    console = custody.parent/'console'
+    prompts = []
+
+    @contextmanager
+    def answer(control):
+        request = conversation_permissions.pending(custody)
+        if request.get('kind') == 'gui_check':
+            prompts.append(request['gui_check']['check'])
+            answer_choice = choice
+        else:
+            assert request.get('artifact')
+            prompts.append('plan')
+            answer_choice = 'once'
+        conversation_permissions.answer(custody, request['id'], answer_choice, project=project,
+                                        directory=console, control_root=relay_mesh.RELAY_ROOT)
+        yield
+
+    monkeypatch.setattr(conversation_permissions, 'waiting_for_user', answer)
+    return prompts
+
+
+def isolated_example_fixture(monkeypatch):
+    # conftest disables the OS sandbox. Only run this test's two known, synthetic modules.
+    real = command_protection.conversation_verifier
+
+    def fixture(*args, **kwargs):
+        if acceptance.PYTHON not in args[6]:
+            return real(*args, **kwargs)
+        assert kwargs.get('read_only') and 'outside' not in kwargs
+        cmd = args[6][acceptance.PYTHON]
+        assert cmd[:5] == [sys.executable, '-I', '-B', '-c', acceptance._PROGRAM]
+        assert json.loads(cmd[5]) == [CASE]
+        return subprocess.run
+
+    monkeypatch.setattr(command_protection, 'conversation_verifier', fixture)
+    # Avoid changing the availability seen by the ordinary checks.
+    from relay import acceptance as module
+    run = module.python_check
+
+    def isolated(*args, **kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr(command_protection, 'sandbox_available', lambda: True)
+            return run(*args, **kwargs)
+    monkeypatch.setattr(module, 'python_check', isolated)
+
+
+@pytest.mark.parametrize('kind', ['python', 'browser', 'default', 'denied', 'unavailable', 'simple'])
+def test_planned_acceptance(setup, monkeypatch, kind, request):
+    cfg, custody, root = setup
+    (root/'a.py').unlink()
+    prompts = []
+    web = kind in ('browser', 'default', 'denied')
+    repair = kind in ('browser', 'default', 'python')
+    if kind != 'default':
+        from relay.project_permissions import save_show_plan_default
+        save_show_plan_default(custody.parent/'console', False)
+    monkeypatch.setattr(turn_engine, 'project_python', lambda _: sys.executable)
+    if web:
+        if repair:
+            request.getfixturevalue('chromium')
+        target, goal = 'index.html', 'Save a service and show the saved value on reload.'
+        before = b'<body>Pending</body>'
+        first = (b'<!doctype html><label>Service<input id="service"></label>'
+                 b'<button onclick="out.textContent = service.value + \' saved\'">Save</button><output id="out"></output>')
+        final = first.replace(b'out.textContent =', b'out.textContent = localStorage.note =') + (
+            b'<script>out.textContent = localStorage.note || ""</script>')
+        examples = {'browser_steps': STEPS}
+        prompts = answer_fixture(monkeypatch, custody, root, 'once' if repair else 'deny')
+    elif kind == 'simple':
+        target, goal = 'README.md', 'Fix the typo Teh in README.md.'
+        calls = []
+        def judge(request, **kwargs):
+            if request['options'] != conversation_tasks.INTENT_OPTIONS:
+                return {}
+            calls.append(kwargs)
+            return {'jev': {'choice': 'deliver', 'model': kwargs['model'], 'probabilities': {'deliver': .99},
+                            'scores': {'localized': .99, 'copy_only': .99}}}
+        monkeypatch.setattr(turn_engine, 'judges', judge)
+        before, first, final, examples = b'Teh cafe', None, b'The cafe', {}
+    else:
+        target, goal = 'cost.py', 'Subtract refunds from gross sales.'
+        before = b'def net(a,b): return 0\n'
+        first = b'def net(a,b): return a+b\n'
+        final = b'def net(a,b): return a-b\n'
+        examples = {'python_examples': [CASE]}
+        if repair:
+            isolated_example_fixture(monkeypatch)
+    (root/'AGENTS.md').write_text('Change only ' + target)
+    (root/target).write_bytes(before)
+    original = files(root)
+    cfg.update(writable={'repo': [target]}, verifiers={'unit': {'repository': 'repo',
+        'argv': [sys.executable, '-I', '-B', '-c', f'from pathlib import Path; assert Path("{target}").is_file()']}})
+    profile = deployment()
+    run, steps, order, children = roles(profile, goal, target, before, final, monkeypatch, root, original,
+                                        first_candidate=first if repair else None, examples=examples)
+    result, _ = execute(run, cfg, profile, custody, goal, steps, 'normal', lambda *a: None, monkeypatch,
+                        permission_directory=custody.parent/'console')
+    task = conversation_tasks.current(conversation_tasks.load(custody))
+    planner_input = json.dumps(children['planner'].calls)
+    if kind == 'simple':
+        from relay.planning_tools import records
+        assert len(calls) == 1 and set(calls[0]['nouls']) == {'localized', 'copy_only'}
+        assert 'localized copy edit' in planner_input and 'unit' in planner_input
+        assert conversation_tasks.BACKLOG_CHECK not in planner_input
+        assert records(custody)[0]['planning_brief'] == 'compact'
+    else:
+        assert 'python_examples' in planner_input and 'localized copy edit' not in planner_input
+    delivered = repair or kind == 'simple'
+    assert order == ['planner', 'implementer'] + ['implementer'] * repair + ['auditor'] * delivered, result['output']
+    assert task['stage'] == ('DELIVERED' if delivered else 'PENDING'), result
+    observed = files(root)
+    if delivered:
+        assert observed[target].replace(b'\r\n', b'\n') == final
+    assert observed == ({**original, target: observed[target]} if delivered else original)
+    delivery = task['delivery']
+    assert delivery['execution_questions'] == len(prompts) == int(web) + int(kind == 'default')
+    request.node.user_properties.append(('execution_questions', json.dumps(delivery['execution_questions'])))
+    request.node.user_properties.append(('stage', json.dumps(task['stage'])))
+    request.node.user_properties.append(('repairs', json.dumps(order.count('implementer') - 1)))
+    assert prompts == ['plan'] * int(kind == 'default') + [acceptance.BROWSER] * int(web)
+    receipt = json.loads(Path(delivery['receipt']).read_bytes())
+    if repair:
+        kind = 'browser' if web else 'python'
+        assert receipt['rungs'][0]['acceptance'][kind] == 'red'
+        assert receipt['rungs'][1]['acceptance'][kind] == 'green'
+        assert delivery['acceptance'][kind] == 'green'
+        if web:
+            assert 'step 5 expect' in receipt['rungs'][0]['after']
+            assert len(receipt['result']['gui_checks'][acceptance.BROWSER]['artifacts']) == 2
+        else:
+            assert 'Expected 645, observed 755' in receipt['rungs'][0]['after']
+    elif kind == 'simple':
+        assert 'acceptance' not in delivery and 'acceptance' not in receipt['unit']
+    else:
+        assert delivery['candidate'] and delivery['verdict'] == 'INCONCLUSIVE'
+        assert '/recheck' in result['output']

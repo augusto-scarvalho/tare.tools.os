@@ -22,6 +22,37 @@ from relay import (
 )
 
 
+def test_gui_repair_is_explicit_and_round_trips_for_string_project_roots(tmp_path):
+    check = {'mode': 'gui', 'argv': ['python', '-I', 'screen.py'], 'repair_on_failure': True}
+    doc = {'checks': {'browser': check}}
+    normalized, _ = turn_engine.validate_project_checks_data(tmp_path, doc, strict=True)
+    assert normalized == doc
+    (tmp_path / '.tare').mkdir()
+    (tmp_path / '.tare' / 'checks.json').write_text(json.dumps(doc), encoding='utf-8')
+    assert turn_engine.project_checks(str(tmp_path))['manual']['browser']['repair_on_failure']
+    assert turn_engine.project_gui_checks(tmp_path)['browser']['repair_on_failure']
+    for change in ({'mode': 'headless'}, {'mode': 'manual'}, {'argv': []},
+                   {'repair_on_failure': 1}, {'repair_on_failure': 'true'}):
+        with pytest.raises(ValueError, match='repair_on_failure'):
+            turn_engine.validate_project_checks_data(tmp_path, {'checks': {'x': {**check, **change}}}, strict=True)
+
+
+def test_gui_repair_excludes_other_failures_and_incomplete_runs():
+    failed = dict(status='red', exit_code=1, output='Wrong first load')
+    required = {'screen': ['python', 'screen.py']}
+    assert 'Wrong first load' in work_units._gui_feedback(required, {'screen': failed})
+    for report in ({}, {'screen': failed, 'other': failed}, {'screen': {'status': 'skipped'}},
+                   {'screen': {**failed, 'reason': 'changed the candidate'}}, {'screen': {**failed, 'exit_code': 2}}):
+        assert work_units._gui_feedback(required, report) is None
+
+
+def test_project_python_accepts_string_repository_roots(tmp_path):
+    interpreter = tmp_path / '.venv' / 'Scripts' / 'python.exe'
+    interpreter.parent.mkdir(parents=True)
+    interpreter.touch()
+    assert turn_engine.project_python(str(tmp_path)) == str(interpreter)
+
+
 def test_project_checks_parses_headless_manual_timeouts_and_rejects_unsafe_entries(tmp_path, monkeypatch):
     root = tmp_path / 'proj'
     root.mkdir()

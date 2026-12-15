@@ -69,7 +69,7 @@ def _normalize_propose_checks_entries(checks, *, replace):
         for item in checks:
             if not isinstance(item, dict):
                 raise ValueError('agent_signal_invalid_checks')
-            if set(item) - {'name', 'remove', 'mode', 'argv', 'timeout_seconds', 'description', 'paths'}:
+            if set(item) - {'name', 'remove', 'mode', 'argv', 'timeout_seconds', 'description', 'paths', 'repair_on_failure'}:
                 raise ValueError('agent_signal_unknown_check_field')
             name = item.get('name')
             if not isinstance(name, str) or not name or name in raw_map:

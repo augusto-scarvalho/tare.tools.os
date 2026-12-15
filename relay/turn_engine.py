@@ -866,6 +866,8 @@ def judged(ask):
         answer = ask()
         value = {'choice': answer['choice'], 'probabilities': answer['probabilities'],
                  'model': answer['model_identity']['model'], 'input_tokens': answer['usage']['input_tokens']}
+        if 'scores' in answer:
+            value['scores'] = answer['scores']
     except Exception as exc:  # ponytail: a shadow never fails the turn; the reason is kept
         value = {'failure': str(exc)[:120]}
     value['ms'] = round((datetime.now(timezone.utc) - started).total_seconds() * 1000)
@@ -900,13 +902,36 @@ def jev_shadow(text, observed):
     return row if judge_log('jev-shadow', row) else None
 
 
-def judges(request, local=True, timeout=10, *, model=None):
+def _with_nouls(request, questions, *, model, key, timeout):
+    """Keep a valid intent decision even if an optional score is missing. Never retry the batch."""
+    from compute_plane import jev_choice_worker as worker
+    payload = worker.body(request, model)
+    payload['questions'].update({name: {'type': 'noul', 'instructions': question}
+                                 for name, question in questions.items()})
+    if len(json.dumps(payload, ensure_ascii=False).encode()) > 8192:
+        return worker.assess(request, key=key, model=model, timeout=timeout)
+    response = worker.post(payload, key=key, base_url=worker.BASE_URL, timeout=timeout)
+    answer = worker.answer(request, response)
+    scores = {}
+    for name in questions:
+        item = response['answers'].get(name)
+        if not isinstance(item, dict) or item.get('type') != 'noul':
+            return answer
+        p = item.get('noul')
+        if type(p) not in (int, float) or not 0 <= p <= 1:
+            return answer
+        scores[name] = p
+    return {**answer, 'scores': scores}
+
+
+def judges(request, local=True, timeout=10, *, model=None, nouls=None):
     """{'jev': …, 'local': …}: hosted Jev when TYPESAFE_API_KEY is set (the request goes to TypeSafe) and the
     resident local judge while loaded and idle, each a judged() value; {} when neither is available.
     TARE_JEV_SHADOW=off disables every judge call. `local=False` asks Jev alone: the local judge answers one
     request at a time (about 4.5 per second at 1 to 16 concurrent, 2026-10-04), so it serves single decisions,
     not exploration's dozens of candidates. `model` optionally pins only the hosted judge;
-    local-only/disabled launch policy still applies, and a different returned model is unavailable."""
+    local-only/disabled launch policy still applies, and a different returned model is unavailable.
+    Optional yes/no questions share the hosted choice request. Local judges still see just the choice."""
     if os.environ.get('TARE_JEV_SHADOW', '').lower() == 'off':
         return {}
     from .environment import decides
@@ -920,7 +945,10 @@ def judges(request, local=True, timeout=10, *, model=None):
     if key and decides('jev'):
         from compute_plane.jev_choice_worker import assess
         def hosted():
-            answer = assess(request, key=key, timeout=timeout, **({'model': model} if model else {}))
+            if nouls:
+                answer = _with_nouls(request, nouls, model=model, key=key, timeout=timeout)
+            else:
+                answer = assess(request, key=key, timeout=timeout, **({'model': model} if model else {}))
             if model and answer['model_identity'].get('model') != model:
                 raise ValueError('ASSESSMENT_CHECKPOINT_CHANGED')
             return answer
@@ -1420,7 +1448,7 @@ def validate_project_checks_data(root, data, *, strict=False, check_executables=
             if strict:
                 raise ValueError(f'Invalid or reserved check name/entry: {name!r}.')
             continue
-        unknown = set(entry) - {'argv', 'mode', 'timeout_seconds', 'description', 'paths'}
+        unknown = set(entry) - {'argv', 'mode', 'timeout_seconds', 'description', 'paths', 'repair_on_failure'}
         if unknown:
             if strict:
                 raise ValueError(f'Check {name!r} has unsupported fields: {", ".join(sorted(unknown))}.')
@@ -1429,6 +1457,11 @@ def validate_project_checks_data(root, data, *, strict=False, check_executables=
         if not isinstance(mode, str) or mode not in PROJECT_CHECK_MODES:
             if strict:
                 raise ValueError(f'Check {name!r} has invalid mode: {mode!r}.')
+            continue
+        if 'repair_on_failure' in entry and (
+                mode != 'gui' or not entry.get('argv') or type(entry['repair_on_failure']) is not bool):
+            if strict:
+                raise ValueError(f'Check {name!r} repair_on_failure requires a boolean and an explicit GUI command.')
             continue
         if mode in ('manual', 'gui'):
             has_argv = 'argv' in entry and entry['argv'] is not None
@@ -1439,6 +1472,8 @@ def validate_project_checks_data(root, data, *, strict=False, check_executables=
                 raise ValueError(f'Check {name!r} with mode="gui" requires argv when timeout_seconds is set.')
             row = {'mode': mode}
             norm_row = {'mode': mode}
+            if 'repair_on_failure' in entry:
+                row['repair_on_failure'] = norm_row['repair_on_failure'] = entry['repair_on_failure']
             if 'description' in entry and entry['description'] is not None:
                 desc = entry['description']
                 if not isinstance(desc, str) or not desc.strip() or len(desc.strip()) > 240:
@@ -1741,6 +1776,7 @@ def project_gui_checks(root, *, include_autodetected=True):
                 'repository': 'workspace',
                 'argv': list(row['argv']),
                 'source': 'declared',
+                **({'repair_on_failure': True} if row.get('repair_on_failure') else {}),
                 **({'timeout_seconds': row['timeout_seconds']} if 'timeout_seconds' in row else {}),
                 **({'description': row['description']} if 'description' in row else {}),
                 **({'paths': list(paths)} if paths else {}),
@@ -1841,6 +1877,7 @@ def config_for(root, mode='accept-edits'):
 def project_python(root):
     """The project's Python for its tests: its own venv, else the user's python on PATH; tare's own interpreter
     (an installed release's venv holds no pytest) only as the last resort."""
+    root = Path(root)
     for folder in ('.venv', 'venv'):
         for candidate in (root/folder/'Scripts'/'python.exe', root/folder/'bin'/'python'):
             if candidate.is_file():

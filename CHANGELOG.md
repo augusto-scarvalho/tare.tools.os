@@ -4,6 +4,29 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Shorten the first planning brief for a localized copy edit in one named document.
+  Two optional scope questions share the hosted Jev intent request. Missing or uncertain
+  scope keeps standard planning without asking the user to classify the task.
+
+- Let the conversation planner supply bounded acceptance examples for pure Python functions
+  and offline static pages. Reuse project GUI checks and the existing one-repair limit.
+  Count execution permission requests and test the interaction budget with the maturity lab's
+  `--acceptance` matrix.
+
+- Let projects require a consented GUI check and request one bounded repair before review.
+  Preserve both attempts, run verification again and hold delivery when the check cannot run.
+  The Pulso lab now supports an opt-in offline browser check with automatic repair.
+- Resolve the project Python interpreter for checks in conversations with string repository paths.
+- Report a local coordinator's availability error once, without mixing in an automatic route's rejection.
+- Add opt-in local builds for an arcade game, a two-shop service desk and a sales dashboard.
+  Preserve the first build for change requests and check required files and Python syntax before handoff.
+  Check a reviewed dashboard's first screen against two data sets in offline Chromium.
+
+- Add a repeatable offline maturity lab for 12 tasks across six project families, with interruption,
+  independent checks, negative controls, three console journeys and a comparison against a prior run.
+- Exercise the same projects with an explicit local model and recheck its proposals separately.
+  Report pending conversations and incorrect results even when the native command exits successfully.
+
 - Keep recovery drafts out of the message queue when a conversation or a message save is in progress.
 - Verify the Tasks panel transition after the outcome button has a clickable area.
 

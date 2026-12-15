@@ -7,6 +7,7 @@ history are rewritten when the operator grants access.
 """
 from copy import deepcopy
 from contextlib import contextmanager, ExitStack
+from contextvars import ContextVar
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -278,6 +279,20 @@ def authorize(root, state, task, effect_id, control, directory):
     return config
 
 
+_QUESTIONS = ContextVar('execution_questions', default=None)
+
+
+@contextmanager
+def count_questions():
+    """Count prompts actually published in this delivery, excluding reused grants and headless refusals."""
+    questions = []
+    token = _QUESTIONS.set(questions)
+    try:
+        yield questions
+    finally:
+        _QUESTIONS.reset(token)
+
+
 def wait_for_answer(folder, request, control):
     """Publish one question for the conversation's TUI and return its answer, or None if the turn stops first.
     The turn's time stops while the user reads and decides, and no inference runs."""
@@ -286,6 +301,8 @@ def wait_for_answer(folder, request, control):
     with custody_lock(folder):
         regular(folder/'answer.json').unlink(missing_ok=True)
         save_json(regular(folder/'request.json'), request)
+    if (questions := _QUESTIONS.get()) is not None:
+        questions.append(request.get('kind', 'scope'))
     try:
         with waiting_for_user(control):
             while not control.should_stop():
@@ -561,8 +578,8 @@ def gui_check_permission(root, state, task, effect_id, project, control, directo
             return True, 'for this turn, as the user chose'
         folder.mkdir(exist_ok=True)
         objective = (
-            f'Run the project\'s declared GUI check "{name}" directly on your desktop outside the sandbox? '
-            'This opens a desktop window and runs as you.'
+            f'Run the GUI check "{name}" outside the sandbox? '
+            'It runs as you and may open a desktop window.'
         )[:2000]
         request = {
             'schema': SCHEMA,

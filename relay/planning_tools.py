@@ -524,8 +524,9 @@ def configure_model(profile):
 
 
 class PlanningTools:
-    def __init__(self, tools, root, state):
+    def __init__(self, tools, root, state, *, interactive=False):
         self.tools, self.root, self.state = tools, Path(root), state
+        self.interactive = interactive
         # Repair the former coordinator-as-planner fallback on resume without
         # rewriting the saved tool schema, system prefix or conversation.
         self.planning = (snapshot()
@@ -678,7 +679,8 @@ class PlanningTools:
         demand_id = None;revision=0;active=None
         if self.state.get('conversation_flow'):
             from .conversation_tasks import current, load
-            active = current(load(self.root))
+            conversation = load(self.root)
+            active = current(conversation)
             demand_id = active['id'] if active else None
             revision=active.get('planning_revision',0) if active else 0
         prior = records(self.root)
@@ -850,6 +852,9 @@ class PlanningTools:
                     }
                     for g_name, g_row in detected_gui_checks(self.state['config']).items()
                 }
+                if active['intent'] == 'deliver':
+                    from .acceptance import guidance
+                    task_contract += guidance(browser=self.interactive and not available_gui and not manual_checks)
                 if manual_checks:
                     m['manual_checks'] = manual_checks
                 if available_gui:
@@ -907,6 +912,17 @@ class PlanningTools:
             return cfg, m, compose_fn, compose_fn(m)
 
         config, mission, compose, brief = build_attempt(deployment)
+        if (active and active['intent'] == 'deliver' and not cohort and not revision and not planner_skills
+                and not previous_input and not args.get('context') and not any(k in mission for k in (
+                    'host_contracts', 'retained_candidate_outputs', 'operator_messages_truncated',
+                    'manual_checks', 'available_gui_checks', 'detected_gui_only_scripts'))):
+            # Only the first brief can shrink. Escalations and critic revisions keep the full contract.
+            from .delivery_triage import compact_target, compact_brief
+            target = compact_target(conversation, config['repositories'])
+            if target:
+                brief = compact_brief(target, mission)
+                row['planning_brief'] = 'compact'
+                save_json(receipt_path, row)
         session_dir = job/'session'
         with local_slot(deployment):
             outcome = run_session(config, deployment, session_dir, brief,

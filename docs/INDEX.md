@@ -148,6 +148,8 @@ documents are the reference.
 - [Test selection: use and limits](guides/TEST_SELECTION.md): SpecGraph test recommendation from a receipt
   (C5 proof) and explicit checks in the TUI.
 - [CI feedback and regression scope](guides/CI_FEEDBACK.md): which tests CI runs per change and every night.
+- [Offline maturity lab](guides/MATURITY_LAB.md) measures scripted project tasks and console journeys.
+  [Português](pt-BR/MATURITY_LAB.md).
 
 ## Experiments and flow qualifications
 
