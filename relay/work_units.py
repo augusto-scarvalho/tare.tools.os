@@ -2774,6 +2774,8 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                 changed=checked_changes
             if unchanged_candidate:
                 verdict_, reason, was_red = 'INCONCLUSIVE', 'the implementer made no changes to the retained candidate', []
+                if first_failure and repair_kind == 'example_repair':
+                    reason += '. The original example still failed. ' + first_failure['reason']
             elif has_goal_drift:
                 verdict_, reason, was_red = 'INCONCLUSIVE', 'the implementer reported a goal drift', []
             else:

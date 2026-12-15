@@ -227,6 +227,36 @@ def test_ticket_filter_repaired_before_application(setup, monkeypatch, chromium)
     assert project.probe() == project.expected
 
 
+def test_unchanged_repair_preserves_the_failed_positional_call(setup, monkeypatch):
+    from relay.project_permissions import save_show_plan_default
+    cfg, custody, root = setup
+    save_show_plan_default(custody.parent/'console', False)
+    monkeypatch.setattr(turn_engine, 'project_python', lambda _: sys.executable)
+    target, goal = 'a.py', 'Sum delivered orders.'
+    original = files(root)
+    code = b'def net(rows): return sum(v for status, v in rows if status == "done")\n'
+    case = {**CASE, 'path': target, 'args_json': '[["done", 20], ["open", 30]]', 'expected_json': '20'}
+    isolated_example_fixture(monkeypatch, case)
+    cfg.update(writable={'repo': [target]}, verifiers={'unit': {'repository': 'repo',
+        'argv': [sys.executable, '-I', '-B', '-c', 'from pathlib import Path; assert Path("a.py").is_file()']}})
+    profile = deployment()
+    run, steps, order, children = roles(profile, goal, target, original[target], code, monkeypatch,
+        root, original, first_candidate=code, examples={'python_examples': [case]})
+    # The second implementer reads the file but claims it works without making an edit.
+    actor = children['implementer']
+    actor.steps = iter([*list(actor.steps)[:5], ('tare_deliver', {'summary': 'Already works.'})])
+    execute(run, cfg, profile, custody, goal, steps, 'normal', lambda *a: None, monkeypatch,
+            permission_directory=custody.parent/'console')
+    task = conversation_tasks.current(conversation_tasks.load(custody))
+    assert task['stage'] == 'PENDING' and files(root) == original
+    assert order == ['planner', 'implementer', 'implementer']
+    delivery = task['delivery']
+    assert delivery['candidate'] and delivery['execution_questions'] == 0
+    assert 'made no changes' in delivery['reason'] and 'TypeError' in delivery['reason']
+    call = "net(['done', 20], ['open', 30])"
+    assert call in delivery['reason'] and call in json.dumps(actor.calls)
+
+
 @pytest.mark.parametrize('kind', ['python', 'browser', 'default', 'denied', 'unavailable', 'simple', 'string'])
 def test_planned_acceptance(setup, monkeypatch, kind, request):
     cfg, custody, root = setup

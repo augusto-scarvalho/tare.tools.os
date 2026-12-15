@@ -4,6 +4,10 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Show the Python call that failed, including its positional arguments.
+  Preserve the original failure when automatic repair leaves the candidate
+  unchanged. Keep the recorded inputs, retry limit and delivery criteria intact.
+
 - Keep failures in newly created tests blocking delivery without attributing
   them to the original project, including when a candidate is checked again.
 
