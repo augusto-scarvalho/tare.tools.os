@@ -41,6 +41,40 @@ Os filtros selecionam somente os cenários de projeto correspondentes. O relató
 
 O comando retorna código diferente de zero se a rodada ficar incompleta, inclusive por dependências ausentes ou resultados faltantes. O pytest comum pode pular casos que exigem ferramentas opcionais. Consulte o relatório dedicado antes de considerar a cobertura completa. Para investigar uma falha, repita a tarefa e a variante, corrija a causa e compare a bateria completa com a primeira rodada.
 
+## Criar e alterar um produto inteiro
+
+Estes exercícios começam com um projeto vazio ou um único arquivo de vendas. Use o ambiente Python de testes, os satélites nas revisões fixadas, o isolamento do TARE e um modelo local configurado. Cada comando consome tempo da GPU local. Escolha um modelo explícito em `tare models --local_only --via local --role implementer`.
+
+```powershell
+python -B scripts/ops/run_product_lab.py farol --deployment qwen38-gsq --change --output temporary-evidence/game-01
+python -B scripts/ops/run_product_lab.py oficina --deployment qwen38-gsq --change --output temporary-evidence/shops-01
+python -B scripts/ops/run_product_lab.py pulso --deployment qwen38-gsq --change --output temporary-evidence/sales-01
+```
+
+A revisão compartilha o limite da sessão inicial. Cada registro informa os segundos daquela etapa, as chamadas novas em `turn_calls` e o total acumulado em `session_calls`. Uma contagem ausente é desconhecida. Se a sessão atingir o limite, examine o projeto preservado e registre o trabalho posterior como uma sessão separada.
+
+O laboratório chama diretamente o implementador nativo. Cada sessão recebe por padrão 45 chamadas e 1.200 segundos. O agente só pode editar os arquivos solicitados. O teste disponível para ele lê os arquivos obrigatórios e compila o Python sem importá-lo. O laboratório confere de forma independente os arquivos, a sintaxe Python, as entradas originais e a existência de alterações. Por padrão, o laboratório apenas inspeciona arquivos. Se a primeira entrega passar e você usar `--change`, ele guarda `before-change/` e pede uma revisão na mesma sessão. Consulte `brief.txt`, `build.json`, `change.json` quando existir e `project/`. Mantenha os arquivos de sessão privados.
+
+Depois de revisar os quatro arquivos do Pulso, execute `python -B scripts/ops/check_pulso.py temporary-evidence/sales-01/project` com Playwright e Chromium instalados. Esse teste separado executa o JavaScript revisado sem rede. Ele fornece somente os quatro arquivos em memória, sem abrir um servidor. Procura os três números esperados no texto renderizado antes do primeiro clique e repete em um novo contexto com o primeiro pagamento cancelado em memória. Valores ausentes, erros de página e rolagem horizontal do documento em 320 ou 390 pixels reprovam o teste. Quando há rolagem excessiva, `overflow_source` indica um possível elemento causador e seu contêiner. A largura medida determina o resultado do teste. Confira à parte os rótulos e as interações. Teste também `before-change/` para distinguir um defeito da primeira versão de uma regressão.
+
+**Sem `--browser`, o código de saída zero confirma apenas as verificações iniciais.** Revise o código gerado antes de executá-lo em ambiente descartável com dados fictícios. Registre separadamente o primeiro resultado, os pedidos de correção e as intervenções manuais.
+
+### Verificar a primeira tela e corrigir automaticamente
+
+```powershell
+python -B scripts/ops/run_product_lab.py pulso --deployment qwen38-gsq --browser --output temporary-evidence/sales-browser-01
+```
+
+Essa opção do Pulso executa o JavaScript gerado em um novo contexto do Chromium sem rede, usando Playwright para Python. O verificador fica fora do projeto editável. Após a checagem de arquivos, o laboratório copia as quatro entradas, confere os hashes e captura as telas de computador e celular com os dados originais e com um pagamento cancelado. Se o teste falhar, o implementador recebe um pedido de correção com o diagnóstico na mesma sessão. O laboratório repete os dois cenários com os arquivos revisados. Com `--change`, a alteração solicitada só começa após a primeira aprovação e tem direito a uma correção dentro dos limites compartilhados. Cada etapa gera um registro JSON e uma pasta `screen-<etapa>/`. Confira se `browser.status` é `passed`. Falha repetida, ausência de alterações, navegador indisponível, limite esgotado ou entrada modificada encerram a execução com código diferente de zero. O jogo e o servidor exigem verificadores próprios revisados.
+
+### Verificações restantes
+
+| Projeto | Jornadas independentes de uso |
+| --- | --- |
+| Farol da Maré | Perder, reiniciar e vencer as três rodadas. Recarregar o recorde. Girar a tela de toque entre 320×568 e 844×390. Virar enquanto acelera, soltar um dedo, pausar e retomar. Trocar de aba. |
+| Oficina Clara | Usar um banco SQLite temporário. Criar, buscar, entregar e cancelar ordens. Comparar receitas por oficina. Atrasar a resposta da loja A até selecionar B. Interromper a resposta de um envio salvo, repetir e reiniciar. Conferir que há um único pedido e nenhum cliente da loja anterior na tela. |
+| Pulso | Recalcular 96 transações de forma independente. Esperar 69 vendas pagas, R$ 2.277,81 líquidos e ticket médio de R$ 37,30. Conferir unidades dos gráficos, datas inclusivas, estornos, filtros combinados e um dia vazio. Exportar todos os IDs filtrados a partir da página dois. Conferir detalhes, largura no celular e persistência dos filtros. |
+
 ## Executar um modelo local de verdade
 
 Esta etapa opcional usa o agente nativo da cópia em desenvolvimento, um gateway local configurado e um ambiente de execução isolado compatível com o TARE. Ela consome capacidade de inferência local. Escolha um modelo local explícito em `tare models --local_only --via local --role implementer`. O comando exclui rotas automáticas, assinaturas e APIs externas de inferência. O exemplo usa a configuração `qwen38-gsq`.

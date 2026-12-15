@@ -6,6 +6,10 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 - Resolve the project Python interpreter for checks in conversations with string repository paths.
 - Report a local coordinator's availability error once, without mixing in an automatic route's rejection.
+- Add opt-in local builds for an arcade game, a two-shop service desk and a sales dashboard.
+  Preserve the first build for change requests and check required files and Python syntax before handoff.
+  Check a reviewed dashboard's first screen against two data sets in offline Chromium.
+
 - Add a repeatable offline maturity lab for 12 tasks across six project families, with interruption,
   independent checks, negative controls, three console journeys and a comparison against a prior run.
 - Exercise the same projects with an explicit local model and recheck its proposals separately.

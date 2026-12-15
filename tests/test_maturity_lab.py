@@ -41,6 +41,39 @@ def chromium(monkeypatch):
             browser.close()
 
 
+def test_pulso_first_load_detects_hardcoded_totals(chromium, tmp_path):
+    from scripts.ops import check_pulso
+    from scripts.ops.run_product_lab import sales
+    html = '<body><script src="vendas.js"></script><script src="app.js"></script></body>'
+    (tmp_path / 'index.html').write_text(html, encoding='utf-8')
+    (tmp_path / 'style.css').write_text('', encoding='utf-8')
+    (tmp_path / 'vendas.js').write_text(sales(), encoding='utf-8')
+    script = ('document.body.innerText = "2.277,81 69 37,30";'
+              'if (window.VENDAS[0].status === "cancelado") document.body.style.width = "680px";')
+    (tmp_path / 'app.js').write_text(script, encoding='utf-8')
+    first, second = check_pulso.check(chromium, tmp_path)
+    assert not first['missing'] and not first['errors']
+    assert not first['overflow'] and set(second['overflow']) == {320, 390}
+    assert set(second['missing']) == {'payments', 'ticket', 'net'} and not second['errors']
+    assert (tmp_path / 'vendas.js').read_text(encoding='utf-8') == sales()
+
+
+@pytest.mark.parametrize('doctype', ['', '<!doctype html>'])
+def test_pulso_overflow_distinguishes_scrolling_from_uncontained_header(chromium, doctype):
+    from scripts.ops.check_pulso import overflow_source, page_width
+    page = chromium.new_page(offline=True, viewport={'width': 320, 'height': 560})
+    page.set_content(doctype + '<div class="scroll" style="overflow-x: auto"><table style="width:680px">'
+                     '<tr><th class="sr-only" style="position:absolute;left:655px;width:1px">Item</th>'
+                     '</tr></table></div>')
+    assert page_width(page) > 320
+    source = overflow_source(page)
+    assert source['element'] == 'th.sr-only' and source['container'] == 'div.scroll'
+    assert source['position'] == 'absolute' and source['right'] > 320
+    page.add_style_tag(content='table { position: relative }')
+    assert page_width(page) == 320
+    assert overflow_source(page) is None
+
+
 def files(root):
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob('*')
             if '.git' not in p.relative_to(root).parts and p.is_file()}

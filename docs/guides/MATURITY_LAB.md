@@ -41,6 +41,40 @@ Filters run only matching project cases. The report marks them as a subset. Use 
 
 The command exits nonzero for an incomplete run, including skipped dependencies or a missing result. Ordinary pytest may skip optional tools. Check the dedicated report before claiming full coverage. Reproduce a failure by task and mode, fix its cause, then compare the full run with the first result.
 
+## Build and change a whole product
+
+These longer exercises start with an empty project or one sales data file. Use the checkout's Python test environment, pinned satellites, a TARE sandbox and a configured local model. Each command consumes local GPU time. Choose an explicit deployment from `tare models --local_only --via local --role implementer`.
+
+```powershell
+python -B scripts/ops/run_product_lab.py farol --deployment qwen38-gsq --change --output temporary-evidence/game-01
+python -B scripts/ops/run_product_lab.py oficina --deployment qwen38-gsq --change --output temporary-evidence/shops-01
+python -B scripts/ops/run_product_lab.py pulso --deployment qwen38-gsq --change --output temporary-evidence/sales-01
+```
+
+The revision shares the initial session budget. Each receipt records elapsed seconds for that turn, new calls in `turn_calls` and the running total in `session_calls`. A missing count is unknown. If the budget expires, inspect the retained project and record any further work as a separate session.
+
+Each run uses the native implementer directly. A session defaults to 45 calls and 1,200 seconds. Only the requested files are writable. The registered check reads required files and compiles Python without importing it. The runner independently checks those files, Python syntax, changes to inputs and missing edits. By default the runner only inspects source files. If the build passes and `--change` is set, it saves `before-change/` and requests a revision in the same session. Inspect `brief.txt`, `build.json`, `change.json` if present, and `project/`. Keep session files private.
+
+After reviewing the four Pulso files, run `python -B scripts/ops/check_pulso.py temporary-evidence/sales-01/project` with Playwright and Chromium installed. This separate check executes the reviewed JavaScript offline. It serves only the four assets from memory, without opening a server. It looks for the three expected numbers in rendered text before any click, then repeats in a fresh browser context with the first payment cancelled in memory. Missing numbers, page errors or horizontal page overflow at 320 or 390 pixels fail the check. On horizontal overflow, `overflow_source` suggests a possible element and container. The measured page width determines whether this check passes. Confirm the labels and interactions separately. Check `before-change/` the same way to distinguish a first-load defect from a regression.
+
+**Without `--browser`, a zero exit only clears the initial file checks.** Review the generated source before exercising it in a disposable environment with synthetic data. Record the first result, requested fixes and any human edits separately.
+
+### Check the first screen and repair it automatically
+
+```powershell
+python -B scripts/ops/run_product_lab.py pulso --deployment qwen38-gsq --browser --output temporary-evidence/sales-browser-01
+```
+
+This opt-in Pulso run executes generated JavaScript in a fresh, offline Chromium context using Python Playwright. The checker is outside the writable project. After each successful file check it copies the four inputs, verifies their hashes and captures the original and cancelled-payment screens on desktop and mobile. On a test failure the implementer gets one follow-up with the observed failures in the same session. The host repeats both data sets on the revised files. With `--change`, the requested change starts only after the build passes and gets its own single repair within the shared limits. Each turn has a JSON receipt and a separate `screen-<turn>/` folder. Look for `browser.status` equal to `passed`. A repeated failure, no change, unavailable browser, expired budget or changed input stops the run with a nonzero exit. The game and server require their own reviewed checks.
+
+### Remaining checks
+
+| Project | Independent user journeys |
+| --- | --- |
+| Farol da Maré | Play through loss, restart and all three rounds. Reload the best score. Rotate a touch viewport between 320×568 and 844×390. Steer while accelerating, release one finger, then pause and resume. Check focus loss. |
+| Oficina Clara | Use a fresh SQLite database. Create, search, deliver and cancel orders. Compare revenue by shop. Delay shop A's response until B is selected. Drop the response to a successful save, retry and restart. Confirm a single order and no stale customer data. |
+| Pulso | Recompute 96 transactions independently. Expect 69 paid orders, BRL 2,277.81 net and BRL 37.30 average ticket. Check chart units, inclusive dates, refunds, combined filters and an empty day. Export all matching IDs from page two. Check details, mobile width and persisted filters. |
+
 ## Run a real local model
 
 This separate, opt-in exercise uses the checkout's native agent, a configured local gateway and a supported TARE sandbox. It consumes local inference capacity. Pick an explicit local deployment from `tare models --local_only --via local --role implementer`. Automatic, subscription and API routes are excluded. The following example uses a deployment called `qwen38-gsq`.
