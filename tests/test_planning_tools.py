@@ -341,6 +341,30 @@ def test_conversation_planner_receives_actual_check_names_separately_from_coordi
         assert 'host_contracts' not in mission
 
 
+@pytest.mark.parametrize('goal,offer', [
+    ('Fix initials in letters.py.', False),
+    ('Repair monthly revenue and order export in this two-shop SaaS.', False),
+    ('Fix graph labels in the dashboard and update labels.json.', False),
+    ('Create work-graph.json for the sprint.', True),
+    ('Create a Backlog Graph document for the sprint.', True),
+])
+def test_host_graph_verifier_is_offered_only_for_graph_work(planner, monkeypatch, goal, offer):
+    from relay import conversation_tasks
+    parent, state, candidate = planner
+    state['conversation_flow'] = True
+    state['config']['verifiers'] = {'unit': {'repository': 'repo', 'argv': ['python', '-m', 'pytest']}}
+    calls = []
+    stub_child(monkeypatch, candidate, calls)
+    control = execution()
+    tool = wrap(parent, state, control)
+    coordinator = conversation_tasks.ConversationTools(tool, parent, state, 'turn')
+    coordinator.understand({'intent': 'deliver', 'relation': 'new', 'objective': goal, 'criteria': [goal]})
+    result = tool.execute(request({'instruction': 'Plan the recorded goal.'}), control)
+    assert result.status == 'succeeded', result.output_json
+    mission = json.loads(calls[0][3].splitlines()[-1])
+    assert set(mission['available_verifiers']) == ({'unit', conversation_tasks.BACKLOG_CHECK} if offer else {'unit'})
+
+
 @pytest.mark.parametrize('cause', ['budget', 'cancelled', 'binding', 'arguments'])
 def test_refusal_never_starts_a_child(planner, monkeypatch, cause):
     parent, state, candidate = planner

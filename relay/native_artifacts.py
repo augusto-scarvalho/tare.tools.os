@@ -390,6 +390,17 @@ def validator(role, tools, roots, *, versioned_targets=False, same_family_audit=
             if len(roots) != 1:
                 raise ValueError('Plan one project at a time; select the project before implementation.')
             paths = list(dict.fromkeys(path for task in result['tasks'] for path in task['target_paths']))
+            # The host check runs over the entire unit. Reject impossible selections while
+            # the planner can still use its one correction, never drop a requested verifier.
+            from .conversation_tasks import BACKLOG_CHECK
+            if not any(path.endswith('.json') for path in paths):
+                invalid = [
+                    {'loc': ('tasks', i, 'verifiers', j), 'type': PydanticCustomError(
+                        'backlog_check_requires_json_target', 'Remove the inapplicable graph check.')}
+                    for i, task in enumerate(result['tasks'])
+                    for j, name in enumerate(task['verifiers']) if name == BACKLOG_CHECK]
+                if invalid:
+                    raise ValidationError.from_exception_data('ExecutablePlan', invalid)
             ignored = ignored_targets(next(iter(roots.values())), paths)
             if ignored:
                 raise ValidationError.from_exception_data('ExecutablePlan', [

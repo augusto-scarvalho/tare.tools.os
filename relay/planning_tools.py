@@ -834,8 +834,15 @@ class PlanningTools:
                 m['available_verifiers'] = {**{n: _check_label(check, 'Declared delegated project check; host execution after authorization.')
                     for n, check in detected_checks(self.state['config']).items()},
                     **{n: _check_label(check, 'Existing configured project check.')
-                    for n, check in self.state['config']['verifiers'].items()},
-                    BACKLOG_CHECK: 'Host-owned validation of planned JSON graph files, without importing project code.'}
+                    for n, check in self.state['config']['verifiers'].items()}}
+                # A bare project often has no checks. Advertising only the graph validator led
+                # planners to select it for unrelated source edits, which cannot run it.
+                context = ' '.join([active['objective'], *active['criteria'], args['instruction'],
+                                    args.get('context', ''), encode((previous_input or {}).get('artifact', {}))]).casefold()
+                if any(marker in context for marker in (
+                        BACKLOG_CHECK, 'work-graph.json', 'graph_backlog', 'backlog graph', 'backlog-graph')):
+                    m['available_verifiers'][BACKLOG_CHECK] = (
+                        'Only for Backlog Graph JSON targets. Do not use for other files.')
                 from .conversation_tasks import detected_gui_checks
                 from .turn_engine import project_checks
                 from .work_units import headless_refusing_godot_scripts

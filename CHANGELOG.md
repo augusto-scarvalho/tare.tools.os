@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Offer the built-in Backlog Graph check when the planning request identifies graph work.
+  A delegated plan that selects it without a JSON target can use the existing correction turn.
+
 - Use the planner's task key as a missing title and accept a single structured advisory
   or an explicit null for optional signals. Keep malformed signals and incomplete scope blocked.
 
