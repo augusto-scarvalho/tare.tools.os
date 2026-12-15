@@ -176,7 +176,7 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
     Screen #actions { align-horizontal: right; }
     Screen #actions Button { width: auto; min-width: 14; }
     Screen.compact #layout { layout: vertical; }
-    Screen.compact #selection { width: 1fr; height: 1fr; border: none; }
+    Screen.compact #selection { width: 1fr; height: 1fr; border: none; scrollbar-gutter: stable; }
     Screen.compact #detail { height: 1fr; }
     Screen.compact #hint { display: none; }
     Screen.compact #flow-heading { padding: 0; }

@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Reserve space for the vertical scrollbar when opening settings in a compact
+  terminal so content fits on the first layout.
+
 - Keep permission choices visible when a long question fills a small terminal.
   The objective and the details scroll together, with the same default choice.
 
