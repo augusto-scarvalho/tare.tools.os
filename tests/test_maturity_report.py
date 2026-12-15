@@ -1,0 +1,80 @@
+"""The lab must distinguish missing evidence and controls from a successful solution."""
+import json
+import xml.etree.ElementTree as ET
+
+import pytest
+
+from scripts.ops import run_maturity_lab as lab
+
+
+def test_matrix_and_filters_are_stable():
+    cases = lab.selection()
+    assert len(cases) == 39
+    assert len(set(cases.values())) == len(cases)
+    assert len(lab.selection(mode='adverse')) == 12
+    assert len(lab.selection(task='git-contract')) == 3
+    assert len(lab.selection('node-retry', 'resume')) == 1
+    assert all(key.startswith('ui-') for key in lab.JOURNEYS)
+
+
+def fixture(tmp_path, mode, *, damage=None):
+    selected = lab.selection('python-sum', mode)
+    name = next(iter(selected.values())).split('::')[-1]
+    props = dict(verdict='accepted', stage='DELIVERED', observation=765, expected=765, undo=True,
+                 coordinator='PROPOSED', scripted_calls=12)
+    if mode == 'adverse':
+        props.update(observation=500, verdict='rejected')
+    if mode == 'resume':
+        props['resumed'] = True
+    if damage == 'mismatch':
+        props['observation'] = 500
+    if damage in ('undo', 'resumed', 'stage', 'expected'):
+        props.pop(damage)
+    path = tmp_path / 'junit.xml'
+    suite = ET.Element('testsuite')
+    case = ET.SubElement(suite, 'testcase', name=name, time='1.2')
+    properties = ET.SubElement(case, 'properties')
+    for key, value in props.items():
+        ET.SubElement(properties, 'property', name=key, value=json.dumps(value))
+    if damage in ('failure', 'skipped', 'error'):
+        ET.SubElement(case, damage, message='No browser installed.')
+    if damage == 'duplicate':
+        suite.append(case)
+    if damage == 'unexpected':
+        ET.SubElement(suite, 'testcase', name='other')
+    if damage == 'property':
+        properties[0].set('value', '{')
+    if damage == 'truncated':
+        path.write_text('<testsuite>')
+    elif damage != 'missing':
+        ET.ElementTree(suite).write(path)
+    receipt = dict(exit_code=int(damage == 'exit'), scratch_removed=damage != 'cleanup', seconds=3)
+    return lab.summarize(tmp_path, selected, receipt)
+
+
+@pytest.mark.parametrize('damage', [
+    'missing', 'unexpected', 'duplicate', 'truncated', 'property', 'mismatch', 'skipped', 'failure',
+    'error', 'exit', 'cleanup', 'undo', 'resumed', 'stage', 'expected',
+])
+def test_partial_or_contradictory_evidence_never_passes(tmp_path, damage):
+    report = fixture(tmp_path, 'resume', damage=damage)
+    assert not report['complete']
+    assert 'Incomplete' in lab.markdown({**report, 'revision': 'fake'})
+
+
+def test_control_and_repeat_have_separate_outcomes(tmp_path):
+    report = fixture(tmp_path, 'adverse')
+    assert report['complete'] and report['scope'] == 'subset'
+    assert report['outcomes'] == {'rejected': 1}
+    assert fixture(tmp_path, 'normal')['outcomes'] == {'accepted': 1}
+    baseline = tmp_path / 'report.json'
+    baseline.write_text(json.dumps(report))
+    before = lab.read_baseline(baseline, lab.selection('python-sum', 'adverse'))
+    assert not lab.compare(report, before)
+    assert lab.compare(fixture(tmp_path, 'adverse', damage='failure'), before) == [
+        {'case': 'python-sum-adverse', 'before': 'passed', 'after': 'failed'}]
+    with pytest.raises(ValueError, match='same cases'):
+        lab.read_baseline(baseline, lab.selection())
+    baseline.write_text(json.dumps({**report, 'offline': False}))
+    with pytest.raises(ValueError, match='offline'):
+        lab.read_baseline(baseline, lab.selection('python-sum', 'adverse'))

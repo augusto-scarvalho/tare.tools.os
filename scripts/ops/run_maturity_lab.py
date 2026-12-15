@@ -1,0 +1,192 @@
+"""Run an offline TARE project matrix with independent acceptance and a fresh evidence folder."""
+import argparse
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import platform
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+
+ROOT = Path(__file__).resolve().parents[2]
+TASKS = ('python-sum', 'python-export', 'node-pages', 'node-retry', 'web-width', 'web-keyboard',
+         'godot-inventory', 'godot-save', 'docs-links', 'docs-read', 'git-contract', 'git-migration')
+MODES = ('normal', 'resume', 'adverse')
+JOURNEYS = {
+    'ui-attachments': 'tests/test_console_attachments.py::test_tui_snapshot_reaches_real_cli_and_followup_after_source_deletion',
+    'ui-cancel': 'tests/test_console_task_journeys.py::test_cancel_from_tasks_observes_actual_runner_completion',
+    'ui-reopen': 'tests/test_flow_journey.py::test_tui_replaces_remaining_work_then_resumes_without_reexecuting_completed_work',
+}
+SCHEMA = 'tare.tools/maturity-lab/1'
+
+
+def selection(task=None, mode=None):
+    selected = {}
+    for name in TASKS:
+        for variant in MODES:
+            if (task and name != task) or (mode and mode != variant):
+                continue
+            key = f'{name}-{variant}'
+            selected[key] = f'tests/test_maturity_lab.py::test_maturity[{key}]'
+    if not task and not mode:
+        selected.update(JOURNEYS)
+    return selected
+
+
+def assess(key, case):
+    row = {'case': key, 'seconds': float(case.get('time', '0'))}
+    for tag, result in (('error', 'failed'), ('failure', 'failed'), ('skipped', 'skipped')):
+        element = case.find(tag)
+        if element is not None:
+            row['result'] = result
+            if tag == 'skipped':
+                row['reason'] = element.get('message', '')[:180]
+            return row
+    if key in JOURNEYS:
+        return dict(row, result='passed', verdict='interface')
+    data = {}
+    for prop in case.findall('./properties/property'):
+        name = prop.get('name')
+        if name in data:
+            return dict(row, result='invalid')
+        data[name] = json.loads(prop.get('value'))
+    task, mode = key.rsplit('-', 1)
+    blocked = key == 'python-export-adverse'
+    verdict = 'blocked' if blocked else 'rejected' if mode == 'adverse' else 'accepted'
+    stage = 'PENDING' if blocked else 'read-only' if task == 'docs-read' else 'DELIVERED'
+    evidence = (data.get('verdict') == verdict and data.get('stage') == stage
+                and data.get('coordinator') == 'PROPOSED'
+                and isinstance(data.get('scripted_calls'), int) and data['scripted_calls'] > 0
+                and (stage != 'DELIVERED' or data.get('undo') is True)
+                and (mode != 'resume' or data.get('resumed') is True)
+                and 'observation' in data and (blocked or 'expected' in data
+                    and (data['expected'] == data['observation']) == (verdict == 'accepted')))
+    return {**data, **row, 'result': 'passed' if evidence else 'invalid'}
+
+
+def summarize(folder, selected, receipt):
+    path = folder / 'junit.xml'
+    by_name = {}
+    if path.exists():
+        try:
+            for case in ET.parse(path).iter('testcase'):
+                by_name.setdefault(case.get('name', ''), []).append(case)
+        except ET.ParseError:
+            by_name['invalid JUnit XML'] = []
+    rows = []
+    for key, selector in selected.items():
+        matches = by_name.pop(selector.split('::')[-1], [])
+        if len(matches) == 1:
+            try:
+                rows.append(assess(key, matches[0]))
+            except (TypeError, ValueError):
+                rows.append({'case': key, 'result': 'invalid'})
+        else:
+            rows.append({'case': key, 'result': 'duplicate' if matches else 'missing'})
+    complete = (receipt['exit_code'] == 0 and receipt['scratch_removed'] and not by_name
+                and bool(rows) and all(row['result'] == 'passed' for row in rows))
+    counts = Counter(row['verdict'] for row in rows if row['result'] == 'passed')
+    return {'schema': SCHEMA, 'offline': True, 'complete': complete,
+            'scope': 'full' if selected == selection() else 'subset',
+            'platform': platform.system(), 'python': platform.python_version(),
+            'seconds': receipt['seconds'], 'exit_code': receipt['exit_code'],
+            'scratch_removed': receipt['scratch_removed'], 'unexpected': sorted(by_name),
+            'outcomes': dict(counts), 'cases': rows}
+
+
+def read_baseline(path, selected):
+    baseline = json.loads(path.read_text(encoding='utf-8'))
+    if baseline.get('schema') != SCHEMA or not baseline.get('offline'):
+        raise ValueError('Use a previous offline lab report.json with the same schema.')
+    previous = {row['case']: row['result'] for row in baseline['cases']}
+    if len(previous) != len(baseline['cases']) or set(previous) != set(selected):
+        raise ValueError('Baseline and current selection must cover the same cases.')
+    return previous
+
+
+def compare(report, previous):
+    return [{'case': row['case'], 'before': previous[row['case']], 'after': row['result']}
+            for row in report['cases'] if previous[row['case']] != row['result']]
+
+
+def markdown(report):
+    passed = sum(r['result'] == 'passed' for r in report['cases'])
+    counts = report['outcomes']
+    lines = ['# TARE offline maturity lab', '',
+             f"**{'Complete' if report['complete'] else 'Incomplete'}** · {report['scope']} · "
+             f"{passed}/{len(report['cases'])} expectations met · {report['seconds']:.1f} s",
+             f"{report['platform']} · Python {report['python']} · revision {report['revision']}", '']
+    lines.extend([
+        'Model replies and reviewer decisions are scripted. Rejections and budget stops are '
+        'negative controls. Count only accepted outputs as successful solutions.', '',
+        f"**{counts.get('accepted', 0)}** accepted · **{counts.get('rejected', 0)}** expected rejections · "
+        f"**{counts.get('blocked', 0)}** expected stops · **{counts.get('interface', 0)}** interface checks", '',
+        '| Case | Test | Task stage | Independent check | Scripted calls | Questions | Seconds |',
+        '| --- | --- | --- | --- | ---: | ---: | ---: |'])
+    fields = ('case', 'result', 'stage', 'verdict', 'scripted_calls', 'execution_questions', 'seconds')
+    for row in report['cases']:
+        lines.append('| ' + ' | '.join(str(row.get(k, '—')) for k in fields) + ' |')
+    if not report['complete']:
+        lines.extend(['', '## Investigate', ''])
+        for row in report['cases']:
+            if row['result'] != 'passed':
+                lines.append(f"- {row['case']} · {row.get('reason') or row['result']}")
+        if report['unexpected'] or not report['scratch_removed'] or report['exit_code']:
+            lines.append('See result.json and pytest.log for the process and cleanup status.')
+    if 'changes' in report:
+        lines.extend(['', '## Changes since baseline', ''])
+        lines.extend(f"- {c['case']} · {c['before']} → {c['after']}" for c in report['changes'])
+        if not report['changes']:
+            lines.append('All case results match the baseline.')
+    lines.extend(['', '[Observed values](report.json) · [Test log](pytest.log) · [JUnit](junit.xml)', ''])
+    return '\n'.join(lines)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--task', choices=TASKS)
+    parser.add_argument('--mode', choices=MODES)
+    parser.add_argument('--list', action='store_true', help='Show selected case IDs and exit.')
+    parser.add_argument('--output', type=Path, help='New evidence directory, ignored by Git.')
+    parser.add_argument('--baseline', type=Path, help='Compare against report.json from the same selection.')
+    args = parser.parse_args(argv)
+    selected = selection(args.task, args.mode)
+    if args.list:
+        print('\n'.join(selected))
+        return 0
+    if Path.cwd().resolve() != ROOT:
+        parser.error('Run from the repository root.')
+    baseline = None
+    if args.baseline:
+        try:
+            baseline = read_baseline(args.baseline, selected)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            parser.error(f'Invalid baseline. {exc}')
+    if __package__:
+        from .run_focused_tests import run
+    else:
+        from run_focused_tests import run
+    output = args.output or ROOT / 'temporary-evidence' / f"maturity-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    if output.exists():
+        parser.error('Choose a new evidence directory.')
+    # The TUI launches a child from the disposable project with Python safe-path mode.
+    os.environ['PYTHONPATH'] = os.pathsep.join(filter(None, (str(ROOT), os.environ.get('PYTHONPATH'))))
+    revision = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], capture_output=True, text=True)
+    status = subprocess.run(['git', 'status', '--porcelain'], capture_output=True, text=True)
+    receipt = run(list(selected.values()), output)
+    report = summarize(output, selected, receipt)
+    report['revision'] = (revision.stdout.strip() or 'unknown') + (' + local changes' if status.stdout else '')
+    if baseline:
+        report['changes'] = compare(report, baseline)
+    (output / 'report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    (output / 'report.md').write_text(markdown(report), encoding='utf-8')
+    print(output / 'report.md')
+    print(json.dumps({'complete': report['complete'], 'scope': report['scope'], 'outcomes': report['outcomes']}))
+    return 0 if report['complete'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

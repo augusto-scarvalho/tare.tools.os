@@ -6,6 +6,8 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 - Resolve the project Python interpreter for checks in conversations with string repository paths.
 - Report a local coordinator's availability error once, without mixing in an automatic route's rejection.
+- Add a repeatable offline maturity lab for 12 tasks across six project families, with interruption,
+  independent checks, negative controls, three console journeys and a comparison against a prior run.
 
 - Keep recovery drafts out of the message queue when a conversation or a message save is in progress.
 - Verify the Tasks panel transition after the outcome button has a clickable area.

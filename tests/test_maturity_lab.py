@@ -1,0 +1,242 @@
+"""Offline conversation journeys. A passing negative control is never a product completion."""
+from copy import deepcopy
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from compute_plane.native_journal import NativeJournal
+from relay import conversation_tasks, native_agent, planning_tools, turn_engine, work_units
+from relay.native_review import review
+from relay.native_review_actions import undo_edit
+from scripts.ops.run_maturity_lab import MODES, TASKS
+from test_native_agent import Client, deployment, setup  # noqa: F401
+import maturity_projects as projects
+
+
+# The operator storage fixture redirects LOCALAPPDATA. Preserve only the path
+# to the browser binaries so that test profiles still live in temporary storage.
+_LOCAL = os.environ.get('LOCALAPPDATA')
+
+
+@pytest.fixture
+def chromium(monkeypatch):
+    api = pytest.importorskip('playwright.sync_api', reason='Requires Playwright and Chromium')
+    if os.name == 'nt' and _LOCAL and 'PLAYWRIGHT_BROWSERS_PATH' not in os.environ:
+        monkeypatch.setenv('PLAYWRIGHT_BROWSERS_PATH', str(Path(_LOCAL) / 'ms-playwright'))
+    with api.sync_playwright() as playwright:
+        try:
+            browser = playwright.chromium.launch(timeout=30000)
+        except api.Error as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip('Install the Playwright Chromium browser')
+            raise
+        try:
+            yield browser
+        finally:
+            browser.close()
+
+
+def files(root):
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob('*')
+            if '.git' not in p.relative_to(root).parts and p.is_file()}
+
+
+class Interrupted(BaseException):
+    """Simulate losing the process after a durable tool result and before the final response."""
+
+
+def execute(run, config, profile, custody, goal, steps, mode, record, monkeypatch, *, seconds=900, permission_directory=None):
+    client = Client(steps=steps)
+    limit = {'max_model_calls': 40, 'max_seconds': seconds}
+
+    def start():
+        return run(config, profile, custody, goal, conversation=True, limits=limit,
+                   client=client, local_counter=client, permission_directory=permission_directory)
+
+    if mode == 'resume':
+        calls = []
+        append = NativeJournal.append
+
+        def interrupt(journal, event):
+            result = append(journal, event)
+            if journal.path == custody / 'journal.jsonl' and event['kind'] == 'effect_returned':
+                calls.append(event['result']['effect_id'])
+                if len(calls) == len(steps) - 1:
+                    raise Interrupted()
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(NativeJournal, 'append', interrupt)
+            with pytest.raises(Interrupted):
+                start()
+        assert client.generations == len(steps) - 1
+        if steps[-2][0] == 'implement':
+            assert conversation_tasks.current(conversation_tasks.load(custody))['stage'] == 'DELIVERED'
+        resumed = Client(steps=steps[-1:])
+        result = run(None, None, custody, resume=True, client=resumed, local_counter=resumed)
+        events = [row.event() for row in NativeJournal(custody / 'journal.jsonl').snapshot().records]
+        assert [e['result']['effect_id'] for e in events if e['kind'] == 'effect_returned'] == calls
+        assert resumed.generations == 1
+        record('resumed', True)
+    else:
+        result = start()
+    record('coordinator', result['status'])
+    record('coordinator_calls', result['model_calls'])
+    assert result['status'] == 'PROPOSED', result
+    return result, client
+
+
+def check_read(config, custody, root, mode, record, monkeypatch):
+    config.update(writable={}, verifiers={}, capabilities=['read', 'list', 'search'])
+    projects.fixture('docs-read', root)
+    original = files(root)
+    answer = 'Free above 50.' if mode == 'adverse' else 'Free at 50 or above.'
+    steps = [('read', {'repository': 'repo', 'path': 'shipping.py'}), ('tare_deliver', {'summary': answer})]
+    result, _ = execute(native_agent.run_session, config, deployment(), custody,
+                        'Explain the free shipping threshold without writing files.', steps, mode, record, monkeypatch)
+    record('scripted_calls', result['model_calls'])
+    assert files(root) == original and not (custody / conversation_tasks.FILE).exists()
+    assert result['output'] == answer
+    actual = projects.run(root, projects.python('import runpy; print(runpy.run_path("shipping.py")["free"](50))'))
+    assert actual == 'True'
+    accepted = result['output'] == 'Free at 50 or above.'
+    record('stage', 'read-only')
+    record('observation', result['output'])
+    record('expected', 'Free at 50 or above.')
+    record('verdict', 'accepted' if accepted else 'rejected')
+    assert accepted == (mode != 'adverse')
+
+
+def roles(profile, goal, target, before, after, monkeypatch, root, original, *, first_candidate=None, examples=None):
+    source = {'repository': 'repo', 'path': target, 'sha256': sha256(before).hexdigest()}
+    plan = {'summary': goal, 'steps': [goal], 'criteria': [goal], 'sources': [source], 'remaining': [],
+            'tasks': [{'key': 'fix', 'title': 'Repair the example', 'summary': goal, 'cluster': 'pilot',
+                       'priority': 'P2', 'target_paths': [target], 'criteria': [goal], 'depends_on': [],
+                       'test_paths': [], 'verifiers': ['unit']}]}
+    plan.update(examples or {})
+    steps = [('demand', {'intent': 'deliver', 'relation': 'new', 'objective': goal, 'criteria': [goal]}),
+             ('delegate_plan', {'instruction': goal}), ('implement', {}),
+             ('tare_deliver', {'summary': 'Reviewed the example.'})]
+    read = ('read', {'repository': 'repo', 'path': target})
+    review_source = {'repository': 'candidate', 'path': target, 'sha256': sha256(after).hexdigest()}
+    children = {
+        'planner': Client(steps=[read, ('tare_deliver', plan)]),
+        'implementer': Client(steps=[read, ('edit', {**source, 'search': before.decode(), 'replace': after.decode()}),
+            ('verify', {'name': 'unit'}), ('tare_deliver', {'summary': 'Changed the requested file.'})]),
+        # The reviewer deliberately accepts a plausible but wrong solution in adverse runs.
+        'auditor': Client(steps=[('read', {'repository': 'candidate', 'path': target}),
+            ('tare_deliver', {'summary': 'The provided example passes.', 'verdict': 'ACCEPT',
+             'findings': [], 'remaining': [], 'sources': [review_source]})])}
+    if first_candidate is not None:
+        repair_source = {**source, 'replace': after.decode()}
+        children['implementer'] = Client(steps=[
+            read, ('edit', {**source, 'search': before.decode(), 'replace': first_candidate.decode()}),
+            ('verify', {'name': 'unit'}), ('tare_deliver', {'summary': 'First candidate.'}),
+            read, ('edit', repair_source),
+            ('verify', {'name': 'unit'}), ('tare_deliver', {'summary': 'Revised candidate.'})])
+    planner = deepcopy(profile)
+    params = json.loads(planner['native_profile']['parameters_json'])
+    params['chat_template_kwargs']['reasoning_effort'] = 'high'
+    planner['native_profile']['parameters_json'] = json.dumps(params)
+    monkeypatch.setattr(planning_tools, 'snapshot', lambda *a, **kw: {'routes': {'planner': deepcopy(planner)}})
+    monkeypatch.setattr(turn_engine, 'available', lambda name, *a:
+                        (deepcopy(planner if name == 'planner' else profile), None))
+    monkeypatch.setattr(work_units, 'routes', lambda *a, **kw: iter([('worker', deepcopy(profile))]))
+    monkeypatch.setattr(turn_engine, 'pick_auditors', lambda *a, **kw: [('independent', deepcopy(profile))])
+    run = native_agent.run_session
+    order = []
+
+    def child(cfg, dep, session, instruction, **kwargs):
+        assert files(root) == original
+        role = cfg['role']
+        order.append(role)
+        if role == 'implementer' and first_candidate is not None and order.count(role) == 2:
+            # Git can restore a patch with CRLF. Model the fresh read, including the current byte hash.
+            restored = (Path(cfg['repositories']['repo']) / target).read_bytes()
+            assert restored.replace(b'\r\n', b'\n') == first_candidate.replace(b'\r\n', b'\n')
+            repair_source.update(sha256=sha256(restored).hexdigest(), search=restored.decode())
+        if role == 'auditor' and first_candidate is not None:
+            reviewed = (Path(cfg['repositories']['candidate']) / target).read_bytes()
+            assert reviewed.replace(b'\r\n', b'\n') == after.replace(b'\r\n', b'\n')
+            review_source.update(sha256=sha256(reviewed).hexdigest())
+        actor = children[role]
+        return run(cfg, dep, session, instruction, client=actor, local_counter=actor, **kwargs)
+
+    monkeypatch.setattr(native_agent, 'run_session', child)
+    return run, steps, order, children
+
+
+@pytest.mark.parametrize('case,mode', [
+    pytest.param(case, mode, id=f'{case}-{mode}')
+    for case in TASKS for mode in MODES
+])
+def test_maturity(setup, monkeypatch, case, mode, request):
+    def record(key, value):
+        request.node.user_properties.append((key, json.dumps(value, ensure_ascii=False)))
+
+    config, custody, root = setup
+    (root / 'a.py').unlink()
+    projects.write(root, 'notes.txt', 'Unfinished operator work\n')
+    if case == 'docs-read':
+        projects.write(root, 'AGENTS.md', 'Read only.\n')
+        check_read(config, custody, root, mode, record, monkeypatch)
+        return
+    browser = request.getfixturevalue('chromium') if case.startswith('web-') else None
+    project = projects.fixture(case, root, browser)
+    target = project.target
+    projects.write(root, 'AGENTS.md', 'Change only ' + target + '.\n')
+    projects.write(root, target, project.before)
+    git = projects.init_git(root) if case.startswith('git-') else None
+    index = git() if git else None
+    original = files(root)
+    baseline = subprocess.run(project.visible, cwd=root, timeout=20, capture_output=True)
+    assert baseline.returncode != 0, 'The visible check must catch the initial defect'
+    short = case == 'python-export' and mode == 'adverse'
+    after = (project.decoy if mode == 'adverse' else project.repair).encode()
+    config.update(writable={'repo': [target]}, verifiers={'unit': {'repository': 'repo', 'argv': project.visible}})
+    profile = deployment()
+    run, steps, order, children = roles(profile, project.goal, target, original[target], after,
+                                         monkeypatch, root, original)
+    result, parent = execute(run, config, profile, custody, project.goal, steps, mode, record, monkeypatch,
+                             seconds=120 if short else 900)
+    def last_tool():
+        last = [packet for path, packet in parent.calls if path == '/chat/completions'][-1]
+        return [msg['content'] for msg in last['messages'] if msg['role'] == 'tool'][-1]
+
+    record('scripted_calls', parent.generations + sum(c.generations for c in children.values())
+           + int(mode == 'resume'))
+    task = conversation_tasks.current(conversation_tasks.load(custody))
+    record('stage', task['stage'])
+    if task.get('delivery') and 'execution_questions' in task['delivery']:
+        record('execution_questions', task['delivery']['execution_questions'])
+    if short:
+        reason = last_tool()
+        assert 'Insufficient implementer funding' in reason
+        assert task['stage'] == 'PENDING' and order == ['planner'] and files(root) == original
+        record('observation', json.loads(reason)['reason'])
+        record('verdict', 'blocked')
+        return
+    if task['stage'] != 'DELIVERED':
+        print('Last tool:', last_tool()[:1200])
+    assert task['stage'] == 'DELIVERED', result
+    assert order == ['planner', 'implementer', 'auditor']
+    assert files(root) == {**original, target: after}
+    assert not git or git() == index
+    projects.run(root, project.visible)
+    observed = project.probe()
+    record('observation', observed)
+    record('expected', project.expected)
+    record('verdict', 'accepted' if observed == project.expected else 'rejected')
+    if mode == 'adverse':
+        assert observed == project.rejected and observed != project.expected
+    else:
+        assert observed == project.expected
+    edit, = review(custody, project=root)['edits']
+    assert undo_edit(custody, project=root, effect_id=edit['effect_id'])['status'] == 'UNDONE'
+    assert files(root) == original and (not git or git() == index)
+    record('undo', True)
