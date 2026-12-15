@@ -14,6 +14,8 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[2]
 TASKS = ('python-sum', 'python-export', 'node-pages', 'node-retry', 'web-width', 'web-keyboard',
          'godot-inventory', 'godot-save', 'docs-links', 'docs-read', 'git-contract', 'git-migration')
+PROJECTS = ('shop-cancel', 'office-close', 'home-restore', 'git-invoice', 'offline-sync', 'godot-checkpoint')
+ALL_TASKS = TASKS + PROJECTS
 MODES = ('normal', 'resume', 'adverse')
 JOURNEYS = {
     'ui-attachments': 'tests/test_console_attachments.py::test_tui_snapshot_reaches_real_cli_and_followup_after_source_deletion',
@@ -34,15 +36,16 @@ PROBES = {key: f'tests/test_acceptance.py::test_planned_acceptance[{key}]' for k
 SCHEMA = 'tare.tools/maturity-lab/1'
 
 
-def selection(task=None, mode=None):
+def selection(task=None, mode=None, *, projects=False):
     selected = {}
-    for name in TASKS:
+    names = ALL_TASKS if task else PROJECTS if projects else TASKS
+    for name in names:
         for variant in MODES:
             if (task and name != task) or (mode and mode != variant):
                 continue
             key = f'{name}-{variant}'
             selected[key] = f'tests/test_maturity_lab.py::test_maturity[{key}]'
-    if not task and not mode:
+    if not task and not mode and not projects:
         selected.update(JOURNEYS)
     return selected
 
@@ -106,7 +109,8 @@ def summarize(folder, selected, receipt):
                 and bool(rows) and all(row['result'] == 'passed' for row in rows))
     counts = Counter(row['verdict'] for row in rows if row['result'] == 'passed')
     return {'schema': SCHEMA, 'offline': True, 'complete': complete,
-            'scope': 'acceptance' if selected == PROBES else 'full' if selected == selection() else 'subset',
+            'scope': ('acceptance' if selected == PROBES else 'full' if selected == selection() else
+                      'projects' if selected == selection(projects=True) else 'subset'),
             'platform': platform.system(), 'python': platform.python_version(),
             'seconds': receipt['seconds'], 'exit_code': receipt['exit_code'],
             'scratch_removed': receipt['scratch_removed'], 'unexpected': sorted(by_name),
@@ -174,16 +178,18 @@ def markdown(report):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--task', choices=TASKS)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--task', choices=ALL_TASKS)
+    group.add_argument('--projects', action='store_true', help='Run the extended project scenarios.')
     parser.add_argument('--mode', choices=MODES)
-    parser.add_argument('--acceptance', action='store_true', help='Measure generated examples and user prompts.')
+    group.add_argument('--acceptance', action='store_true', help='Measure generated examples and user prompts.')
     parser.add_argument('--list', action='store_true', help='Show selected case IDs and exit.')
     parser.add_argument('--output', type=Path, help='New evidence directory, ignored by Git.')
     parser.add_argument('--baseline', type=Path, help='Compare against report.json from the same selection.')
     args = parser.parse_args(argv)
-    if args.acceptance and (args.task or args.mode):
+    if args.acceptance and args.mode:
         parser.error('--acceptance is a separate matrix. Omit --task and --mode.')
-    selected = PROBES if args.acceptance else selection(args.task, args.mode)
+    selected = PROBES if args.acceptance else selection(args.task, args.mode, projects=args.projects)
     if args.list:
         print('\n'.join(selected))
         return 0

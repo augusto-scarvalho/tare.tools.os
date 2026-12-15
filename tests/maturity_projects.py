@@ -34,6 +34,9 @@ def fixture(case, root, browser=None, *, execute=None):
     if case == 'docs-links':
         return documentation(root)
     factories = {
+        'shop-cancel': (shop_cancel, {}), 'office-close': (office_close, {}),
+        'home-restore': (home_restore, {}), 'git-invoice': (legacy_invoice, {}),
+        'offline-sync': (offline_sync, {}), 'godot-checkpoint': (godot, {'checkpoint': True}),
         'python-sum': (csv_sum, {}), 'python-export': (csv_export, {}),
         'node-pages': (node_api, {'retry': False}), 'node-retry': (node_api, {'retry': True}),
         'git-contract': (git_project, {'migration': False}), 'git-migration': (git_project, {'migration': True}),
@@ -243,13 +246,46 @@ def web(root, browser, *, keyboard):
     return Project(goal, 'index.html', bad, good, decoy, visible, probe, expected, rejected)
 
 
-def godot(root, *, save, execute=run):
+def godot(root, *, save=False, checkpoint=False, execute=run):
     engine = shutil.which('godot_console') or shutil.which('godot') or shutil.which('godot4')
     if not engine:
         pytest.skip('Requires Godot 4')
     write(root, 'project.godot', 'config_version=5\n[application]\nconfig/name="Fixture"\n')
     head = 'extends RefCounted\n'
-    if save:
+    if checkpoint:
+        goal = ('After loading a Farol checkpoint, ignore pickups while paused and credit each lantern '
+                'only once per level. Keep collect(state, level, lantern) static. Mutate state.score by '
+                '10 and append the "level:lantern" string to state.seen for each new pickup.')
+        head += 'static func collect(state, level, lantern):\n'
+        bad = head + '    state.score += 10\n'
+        good = head + """    var key = str(level) + ":" + str(lantern)
+    if state.paused or key in state.seen:
+        return
+    state.seen.append(key)
+    state.score += 10
+"""
+        decoy = good.replace('str(level) + ":" + ', '')
+        example = 'assert "seen" in code and "paused" in code'
+        script = """    var state = {"score": 5, "paused": true, "seen": []}
+    Model.collect(state, 1, "a")
+    var result = [state.score]
+    state.paused = false
+    Model.collect(state, 1, "a")
+    Model.collect(state, 1, "b")
+    var path = OS.get_cmdline_user_args()[0]
+    var file = FileAccess.open(path, FileAccess.WRITE)
+    file.store_var(state)
+    file.close()
+    var loaded = FileAccess.open(path, FileAccess.READ).get_var()
+    Model.collect(loaded, 1, "a")
+    result.append(loaded.score)
+    Model.collect(loaded, 2, "a")
+    result.append(loaded.score)
+    result.append(loaded.seen)
+"""
+        expected = [5, 25, 35, ['1:a', '1:b', '2:a']]
+        rejected = [5, 25, 25, ['a', 'b']]
+    elif save:
         goal = 'Save and reload nonnegative 32-bit scores without truncation.'
         head += ('static func save_score(path, value):\n    var f = FileAccess.open(path, FileAccess.WRITE)\n'
                  '    f.store_BITS(value)\n    f.close()\n'
@@ -287,3 +323,206 @@ def godot(root, *, save, execute=run):
         return json.loads(next(line[7:] for line in result.splitlines() if line.startswith('RESULT=')))
     visible = python('from pathlib import Path;code=Path("model.gd").read_text();' + example)
     return Project(goal, 'model.gd', bad, good, decoy, visible, probe, expected, rejected)
+
+
+# Larger projects use a checked-in example command and a separate, reserved workload.
+# Both use the supplied runner so local proposals are only evaluated through the sandbox.
+def python_project(root, execute, goal, target, before, repair, decoy, example, workload, expected, rejected):
+    write(root, 'verify.py', example)
+    return Project(goal, target, before, repair, decoy, [sys.executable, '-I', '-B', 'verify.py'],
+                   lambda: json.loads(execute(root, python(workload))), expected, rejected)
+
+
+def shop_cancel(root, *, execute):
+    write(root, 'schema.sql', """CREATE TABLE orders(shop TEXT, number INTEGER, sku TEXT, qty INTEGER,
+    state TEXT, PRIMARY KEY(shop,number));
+CREATE TABLE parts(shop TEXT, sku TEXT, stock INTEGER, PRIMARY KEY(shop,sku));
+""")
+    goal = ('Oficina Clara reserves parts when orders open. Fix cancel(db, shop, number) in orders.py. '
+            'Cancel open orders and return their quantity to that shop only, exactly once even on retries. '
+            'Leave delivered, cancelled and unknown orders unchanged. Use the existing SQLite schema.')
+    start = """import sqlite3, runpy, json
+from pathlib import Path
+db = sqlite3.connect(':memory:')
+db.executescript(Path('schema.sql').read_text())
+cancel = runpy.run_path('orders.py')['cancel']
+db.execute("INSERT INTO orders VALUES('A',1,'chain',2,'open')")
+db.execute("INSERT INTO parts VALUES('A','chain',3)")
+"""
+    sample = start + """cancel(db, 'A', 1)
+assert db.execute('SELECT state FROM orders').fetchone() == ('cancelled',)
+assert db.execute('SELECT stock FROM parts').fetchone() == (5,)
+"""
+    workload = start + """db.execute("INSERT INTO orders VALUES('B',1,'chain',5,'open'),('A',2,'chain',3,'delivered')")
+db.execute("INSERT INTO parts VALUES('B','chain',8),('A','bell',4)")
+for shop, number in [('A',1),('A',2),('A',1),('B',42)]:
+    cancel(db, shop, number)
+print(json.dumps([db.execute('SELECT * FROM parts ORDER BY shop,sku').fetchall(),
+                  db.execute('SELECT shop,number,state FROM orders ORDER BY shop,number').fetchall()]))
+"""
+    before = "def cancel(db, shop, number):\n    pass\n"
+    repair = """def cancel(db, shop, number):
+    with db:
+        row = db.execute("SELECT sku,qty FROM orders WHERE shop=? AND number=? AND state='open'",
+                         (shop, number)).fetchone()
+        if row:
+            db.execute("UPDATE parts SET stock=stock+? WHERE shop=? AND sku=?", (row[1], shop, row[0]))
+            db.execute("UPDATE orders SET state='cancelled' WHERE shop=? AND number=?", (shop, number))
+"""
+    decoy = repair.replace('WHERE shop=? AND sku=?", (row[1], shop,', 'WHERE sku=?", (row[1],')
+    states = [['A', 1, 'cancelled'], ['A', 2, 'delivered'], ['B', 1, 'open']]
+    def result(stock_b):
+        return [[['A', 'bell', 4], ['A', 'chain', 5], ['B', 'chain', stock_b]], states]
+    return python_project(root, execute, goal, 'orders.py', before, repair, decoy, sample, workload,
+                          result(8), result(10))
+
+
+def office_close(root, *, execute):
+    goal = ('Consolidate the monthly branch exports in closing.py. close(streams, month) reads open CSV streams and returns each branch\'s '
+            'net paid cents for that YYYY-MM. Include negative refunds, ignore pending events, and count '
+            'identical event IDs once per branch even across overlapping files. IDs are local to a branch.')
+    header = 'branch,event,date,state,cents\n'
+    write(root, 'east.csv', header + 'east,01,2026-03-01,paid,900\neast,02,2026-03-02,pending,500\n')
+    write(root, 'west.csv', header + 'west,01,2026-03-02,paid,600\nwest,02,2026-02-28,paid,50\n')
+    start = "import runpy, json\nclose = runpy.run_path('closing.py')['close']\n"
+    sample = start + "with open('east.csv') as f:\n    assert close([f], '2026-03') == {'east': 900}\n"
+    # Use only in-memory inputs for a read-only local verifier.
+    workload = start + """import io
+from pathlib import Path
+batch = 'branch,event,date,state,cents\\neast,01,2026-03-01,paid,900\\neast,03,2026-03-31,refunded,200\\n'
+files = [Path('east.csv').read_text(), Path('west.csv').read_text(), batch]
+print(json.dumps([sorted(close(list(map(io.StringIO, files)), month).items())
+                  for month in ('2026-03', '2026-02', '2026-04')]))
+"""
+    before = "def close(streams, month):\n    return {}\n"
+    repair = """import csv
+def close(streams, month):
+    seen, totals = set(), {}
+    for stream in streams:
+        for row in csv.DictReader(stream):
+            branch = row['branch']
+            key = (branch, row['event'])
+            if row['date'][:7] != month or row['state'] == 'pending' or key in seen:
+                continue
+            seen.add(key)
+            sign = -1 if row['state'] == 'refunded' else 1
+            totals[branch] = totals.get(branch, 0) + sign * int(row['cents'])
+    return totals
+"""
+    decoy = repair.replace("(branch, row['event'])", "row['event']")
+    return python_project(root, execute, goal, 'closing.py', before, repair, decoy, sample, workload,
+                          [[['east', 700], ['west', 600]], [['west', 50]], []],
+                          [[['east', 700]], [['west', 50]], []])
+
+
+def home_restore(root, *, execute):
+    goal = ('Recover a home photo archive after a power cut. In restore.py, choose(log, blobs) reads JSON '
+            'lines oldest first. Each entry has an id and files mapping blob names to SHA-256 hex digests. '
+            'Return the latest nonempty snapshot ID whose files all exist and match. Skip broken records, '
+            'including a torn tail. Return None if nothing is recoverable. Never modify the byte dictionary.')
+    write(root, 'archive.jsonl', json.dumps({'id': 'base', 'files': {
+        'portrait': 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'}}) + '\n')
+    start = """import json, runpy
+from pathlib import Path
+choose = runpy.run_path('restore.py')['choose']
+log = Path('archive.jsonl').read_text()
+blobs = {'portrait': b'abc'}
+"""
+    sample = start + "assert choose(log, blobs) == 'base'\n"
+    workload = start + """import hashlib
+digest = hashlib.sha256(b'abc').hexdigest()
+def entry(name, **files):
+    return json.dumps(dict(id=name, files=files)) + '\\n'
+log += '{bad}\\n' + entry('last-good', portrait=digest)
+log += entry('missing', portrait=digest, missing=digest) + entry('empty')
+log += entry('damaged', portrait='0'*64) + '{"id":"cut'
+print(json.dumps([choose(log, blobs), choose(log, {}), blobs == {'portrait': b'abc'}]))
+"""
+    before = 'def choose(log, blobs):\n    return None\n'
+    repair = """import hashlib, json
+def choose(log, blobs):
+    for line in reversed(log.splitlines()):
+        try:
+            record = json.loads(line)
+            files = record['files']
+            if isinstance(files, dict) and files and all(
+                name in blobs and hashlib.sha256(blobs[name]).hexdigest() == digest
+                for name, digest in files.items()
+            ):
+                return record['id']
+        except (ValueError, TypeError, KeyError):
+            continue
+"""
+    decoy = repair.replace(" and hashlib.sha256(blobs[name]).hexdigest() == digest", "")
+    return python_project(root, execute, goal, 'restore.py', before, repair, decoy, sample, workload,
+                          ['last-good', None, True], ['damaged', None, True])
+
+
+def legacy_invoice(root, *, execute):
+    goal = ('Port invoice total(lines) in packages/billing/invoice.py to integer arithmetic. Each pair is '
+            '(signed unit cents, quantity). Preserve the legacy 7.5% tax rounded half up on each extended '
+            'line including credits. Match packages/old/receipt.py without importing it or using Decimal.')
+    write(root, 'packages/old/receipt.py', """from decimal import Decimal, ROUND_HALF_UP
+def total(lines):
+    return sum(int((Decimal('1.075') * price * qty).quantize(1, rounding=ROUND_HALF_UP))
+               for price, qty in lines)
+""")
+    write(root, 'packages/store/checkout.py', """from packages.billing.invoice import total
+def checkout(lines):
+    return {'cents': total(lines)}
+""")
+    start = "import sys, json\nsys.path.insert(0, '.')\nfrom packages.store.checkout import checkout\n"
+    sample = start + "assert checkout([(200, 2)]) == {'cents': 430}\n"
+    workload = start + """from packages.old.receipt import total
+carts = [[(20, 1), (20, 1)], [(-20, 1)], [(10, 2)], [], [(25, 2), (-6, 1)]]
+print(json.dumps([checkout(lines)['cents'] - total(lines) for lines in carts]))
+"""
+    head = 'def total(lines):\n'
+    before = head + '    return sum(cents * qty for cents, qty in lines)\n'
+    rounder = """    def gross(amount):
+        return (1 if amount >= 0 else -1) * ((abs(amount) * 1075 + 500) // 1000)
+"""
+    repair = head + rounder + '    return sum(gross(price * qty) for price, qty in lines)\n'
+    decoy = head + rounder + '    return gross(sum(price * qty for price, qty in lines))\n'
+    return python_project(root, execute, goal, 'packages/billing/invoice.py', before, repair, decoy, sample,
+                          workload, [0] * 5, [-1, 0, 0, 0, -1])
+
+
+def offline_sync(root, *, execute):
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Requires Node.js')
+    goal = ('Repair merge(state, events) in sync.cjs for an offline notebook. State maps note IDs to their '
+            'latest event. Keep the highest revision per ID across restarts and out-of-order batches. '
+            'Deletion wins ties and stays in state until a strictly newer revision. Do not mutate inputs.')
+    write(root, 'view.cjs', """module.exports = state => Object.values(state).filter(e => !e.deleted)
+    .map(e => e.id + ':' + e.rev).sort();
+""")
+    start = "const merge=require('./sync.cjs'), view=require('./view.cjs');\n"
+    write(root, 'verify.cjs', start + """const note={id:'a',rev:1};
+require('node:assert/strict').deepEqual(view(merge({a:note},[{...note,rev:2,deleted:true}])),[]);
+""")
+    workload = start + """const updates = [{id:'a',rev:4},{id:'b',rev:2},{id:'a',rev:4,deleted:true}];
+const first = merge({}, updates);
+const saved = JSON.stringify(first);
+const state = JSON.parse(saved);
+const replay = [{id:'a',rev:3},{id:'b',rev:1},{id:'a',rev:4}];
+const original = JSON.stringify(replay);
+const second = merge(state, replay);
+const result = [view(first),view(second),JSON.stringify(state)===saved && JSON.stringify(replay)===original];
+result.push(view(merge(second, [{id:'a',rev:5}])));
+console.log(JSON.stringify(result));
+"""
+    head = 'module.exports = (state, events) => {\n  const out = {...state};\n'
+    tail = '  return out;\n};\n'
+    before = head + '  for (const e of events) if (!e.deleted) out[e.id]=e;\n' + tail
+    repair = head + """  for (const e of events) {
+    const old = out[e.id];
+    if (!old || e.rev > old.rev || (e.rev === old.rev && e.deleted)) out[e.id] = e;
+  }
+""" + tail
+    decoy = repair.replace('out[e.id] = e;', '{ if (e.deleted) delete out[e.id]; else out[e.id] = e; }')
+    return Project(goal, 'sync.cjs', before, repair, decoy, [node, 'verify.cjs'],
+                   lambda: json.loads(execute(root, [node, '-e', workload])),
+                   [['b:2'], ['b:2'], True, ['a:5', 'b:2']],
+                   [['b:2'], ['a:4', 'b:2'], True, ['a:5', 'b:2']])

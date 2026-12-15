@@ -27,6 +27,19 @@ def test_matrix_and_filters_are_stable():
     assert all(key.startswith('ui-') for key in lab.JOURNEYS)
 
 
+def test_project_journeys_are_opt_in_and_allow_individual_replay():
+    cases = lab.selection(projects=True)
+    assert not set(cases) & set(lab.selection())
+    assert set(lab.TASKS).isdisjoint(lab.PROJECTS)
+    assert len(set(lab.ALL_TASKS)) == len(lab.ALL_TASKS)
+    for task in lab.PROJECTS:
+        assert len(lab.selection(task)) == len(lab.MODES)
+        for mode in lab.MODES:
+            key = f'{task}-{mode}'
+            assert lab.selection(task, mode) == {key: cases[key]}
+            assert lab.selection(mode=mode, projects=True)[key] == cases[key]
+
+
 def fixture(tmp_path, mode, *, damage=None):
     selected = lab.selection('python-sum', mode)
     name = next(iter(selected.values())).split('::')[-1]

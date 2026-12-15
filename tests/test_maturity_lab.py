@@ -13,7 +13,7 @@ from compute_plane.native_journal import NativeJournal
 from relay import conversation_tasks, native_agent, planning_tools, turn_engine, work_units
 from relay.native_review import review
 from relay.native_review_actions import undo_edit
-from scripts.ops.run_maturity_lab import MODES, TASKS
+from scripts.ops.run_maturity_lab import ALL_TASKS, MODES
 from test_native_agent import Client, deployment, setup  # noqa: F401
 import maturity_projects as projects
 
@@ -296,7 +296,7 @@ document.body.innerText = [money(net), paid.length, money(sum(paid) / paid.lengt
 
 @pytest.mark.parametrize('case,mode', [
     pytest.param(case, mode, id=f'{case}-{mode}')
-    for case in TASKS for mode in MODES
+    for case in ALL_TASKS for mode in MODES
 ])
 def test_maturity(setup, monkeypatch, case, mode, request):
     def record(key, value):

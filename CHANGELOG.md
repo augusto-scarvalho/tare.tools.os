@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Add opt-in maturity projects for shop inventory, branch reports, archive recovery, a legacy
+  checkout, offline sync and Godot checkpoints. Keep the default local inference batch unchanged.
+
 - Guide planners to attach named checks to the change they verify, keeping standalone
   verification scripts out of the requested write scope when they only need to run.
 
