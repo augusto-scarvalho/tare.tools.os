@@ -40,3 +40,22 @@ python -B scripts/ops/run_maturity_lab.py --baseline temporary-evidence/lab-befo
 Os filtros selecionam somente os cenários de projeto correspondentes. O relatório identifica essa seleção como parcial. Use a mesma seleção ao comparar os resultados. Guarde os dois relatórios para conferir tempos e chamadas simuladas. Escolha uma pasta nova a cada rodada.
 
 O comando retorna código diferente de zero se a rodada ficar incompleta, inclusive por dependências ausentes ou resultados faltantes. O pytest comum pode pular casos que exigem ferramentas opcionais. Consulte o relatório dedicado antes de considerar a cobertura completa. Para investigar uma falha, repita a tarefa e a variante, corrija a causa e compare a bateria completa com a primeira rodada.
+
+## Executar um modelo local de verdade
+
+Esta etapa opcional usa o agente nativo da cópia em desenvolvimento, um gateway local configurado e um ambiente de execução isolado compatível com o TARE. Ela consome capacidade de inferência local. Escolha um modelo local explícito em `tare models --local_only --via local --role implementer`. O comando exclui rotas automáticas, assinaturas e APIs externas de inferência. O exemplo usa a configuração `qwen38-gsq`.
+
+```powershell
+python -B scripts/ops/run_local_maturity.py --mode implementer --deployment qwen38-gsq --output temporary-evidence/local-a
+python -B scripts/ops/score_local_maturity.py temporary-evidence/local-a --output temporary-evidence/check-a
+python -B scripts/ops/run_local_maturity.py --mode conversation --deployment qwen38-gsq --task python-sum --calls 30 --seconds 450 --output temporary-evidence/chat-a
+python -B scripts/ops/score_local_maturity.py temporary-evidence/chat-a --output temporary-evidence/chat-check-a
+```
+
+Cada tarefa começa com uma sessão nova, o projeto com defeito, uma instrução e, para edições, um teste visível. As soluções de referência, os controles negativos e as entradas reservadas ficam fora do projeto do modelo. O turno nativo recebe por padrão 10 chamadas e 180 segundos. O trabalho delegado pode gerar mais requisições. O processo principal concede mais 90 segundos para encerrar. Repita `--task` para selecionar projetos ou omita a opção para executar os doze. Uma alteração fora do escopo interrompe a rodada.
+
+- `implementer` mede as edições diretas. A pergunta de leitura sempre usa uma conversa com o explorador.
+- `conversation` exercita a coordenação e a revisão. Sem um revisor independente elegível, a execução local sem interface pode parar em `PENDING`. O laboratório não confirma a revisão da mesma família em nome do usuário. Mesmo com código de saída zero e `PROPOSED`, o agente nativo pode deixar o projeto intacto.
+- A validação reconstrói os projetos a partir dos registros locais, repete os testes visíveis e verifica os casos reservados. Os comandos usam o isolamento do TARE e os testes web usam o Chromium offline. Use somente seus próprios registros do laboratório. Mantenha-os privados porque contêm código e respostas gerados. Uma nova pasta de relatório permite validar as mesmas propostas sem nova inferência.
+
+Consulte `report.md` para cobertura, etapa e tempos e `report.json` para valores observados e esperados. Apenas `passed` confirma a aprovação automática. Confira manualmente em `docs-read.json` se o frete grátis inclui 50 e se os arquivos ficaram intactos. Uma rodada parcial pode retornar zero. Confira à parte os projetos ausentes e as revisões manuais. Ao comparar rodadas, mantenha instruções, testes, limites e modos iguais e contabilize todas as tentativas.

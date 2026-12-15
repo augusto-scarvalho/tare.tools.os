@@ -40,3 +40,22 @@ python -B scripts/ops/run_maturity_lab.py --baseline temporary-evidence/lab-befo
 Filters run only matching project cases. The report marks them as a subset. Use the same selection when comparing case outcomes. Keep both reports to inspect timing and scripted calls. Use a new output directory each time.
 
 The command exits nonzero for an incomplete run, including skipped dependencies or a missing result. Ordinary pytest may skip optional tools. Check the dedicated report before claiming full coverage. Reproduce a failure by task and mode, fix its cause, then compare the full run with the first result.
+
+## Run a real local model
+
+This separate, opt-in exercise uses the checkout's native agent, a configured local gateway and a supported TARE sandbox. It consumes local inference capacity. Pick an explicit local deployment from `tare models --local_only --via local --role implementer`. Automatic, subscription and API routes are excluded. The following example uses a deployment called `qwen38-gsq`.
+
+```powershell
+python -B scripts/ops/run_local_maturity.py --mode implementer --deployment qwen38-gsq --output temporary-evidence/local-a
+python -B scripts/ops/score_local_maturity.py temporary-evidence/local-a --output temporary-evidence/check-a
+python -B scripts/ops/run_local_maturity.py --mode conversation --deployment qwen38-gsq --task python-sum --calls 30 --seconds 450 --output temporary-evidence/chat-a
+python -B scripts/ops/score_local_maturity.py temporary-evidence/chat-a --output temporary-evidence/chat-check-a
+```
+
+Each task starts with a clean session, the broken project, an instruction and a visible check for edits. Reference fixes, negative controls and reserved inputs stay outside the model's project. By default the native turn gets 10 calls and 180 seconds. Delegated work can add requests. The parent process allows 90 more seconds for shutdown. Repeat `--task` to select projects. Omit it for all twelve. A change outside the target stops the batch.
+
+- `implementer` measures direct edits. The read-only question always uses an explorer conversation.
+- `conversation` exercises coordination and review. A local author without an eligible independent reviewer can stop at `PENDING` in a headless run. This lab cannot confirm same-family review on a user's behalf. A zero exit from the native agent and `PROPOSED` can still mean no change was applied.
+- Scoring rebuilds projects from local records, reruns visible checks and tests reserved behavior. It runs commands through TARE's sandbox and web cases in offline Chromium. Use only your own lab records. Keep them private as they include generated source and replies. A new report directory lets you check the same proposals again without inference.
+
+Read `report.md` for coverage, stage and timings and `report.json` for observed and expected values. Only `passed` confirms an automated check. Review `docs-read.json` manually for the inclusive boundary at 50 and an unchanged tree. A subset can exit zero. Check missing projects and manual reviews separately. For comparisons keep task instructions, checks, limits and modes fixed and report every attempt.
