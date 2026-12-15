@@ -4,6 +4,10 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Keep future publication steps out of local review obligations. Ask reviewers
+  to name missing evidence for required browser interactions and reserve
+  acceptance for a review with no outstanding items.
+
 - Keep Python examples in a separate verifier journal and scratch directory
   so the original project checks can resume after review without corrupting
   their history or blocking application of an accepted change.

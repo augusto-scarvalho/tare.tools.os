@@ -11,6 +11,20 @@ from test_conversation_tasks import host, intake, planned, effect, user_reply  #
 from test_native_agent import Client, deployment, setup  # noqa: F401
 
 
+def test_local_review_separates_missing_evidence_from_later_publication(reviewed):
+    _, run, _ = reviewed
+    gap = 'The required mobile layout has not been observed in a browser.'
+
+    def inspect(config, request, instruction):
+        assert request['review_phase'] == 'LOCAL_CANDIDATE_BEFORE_APPLICATION'
+        assert 'Do not list future application, CI, merge or publication in remaining' in instruction
+        assert 'Source inspection alone cannot prove a required browser interaction' in instruction
+        assert 'ACCEPT requires findings=[] and remaining=[]' in instruction
+
+    result = run('INCONCLUSIVE', with_findings=False, remaining=[gap], inspect=inspect)
+    assert result['verdict'] == 'INCONCLUSIVE' and result['remaining'] == [gap]
+
+
 def test_changed_rule_reaches_review_and_supersedes_the_old_plan_on_revision(reviewed):
     host, run, _ = reviewed
     clarification = 'Only completed orders count. The open one must be excluded, so the count is one.'
