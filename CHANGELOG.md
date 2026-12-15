@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Specify the unsigned refund convention in the monthly closing task so its input matches
+  the reserved test data.
+
 - Add opt-in maturity projects for shop inventory, branch reports, archive recovery, a legacy
   checkout, offline sync and Godot checkpoints. Keep the default local inference batch unchanged.
 

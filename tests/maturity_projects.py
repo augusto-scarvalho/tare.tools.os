@@ -378,8 +378,9 @@ print(json.dumps([db.execute('SELECT * FROM parts ORDER BY shop,sku').fetchall()
 
 
 def office_close(root, *, execute):
-    goal = ('Consolidate the monthly branch exports in closing.py. close(streams, month) reads open CSV streams and returns each branch\'s '
-            'net paid cents for that YYYY-MM. Include negative refunds, ignore pending events, and count '
+    goal = ('Consolidate branch exports in closing.py. close(streams, month) reads open CSV streams '
+            'and returns net cents by branch for YYYY-MM. CSV cents are unsigned. Add paid events, '
+            'subtract refunded events, ignore pending events, and count '
             'identical event IDs once per branch even across overlapping files. IDs are local to a branch.')
     header = 'branch,event,date,state,cents\n'
     write(root, 'east.csv', header + 'east,01,2026-03-01,paid,900\neast,02,2026-03-02,pending,500\n')
