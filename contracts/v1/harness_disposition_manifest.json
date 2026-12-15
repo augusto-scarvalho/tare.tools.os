@@ -2681,8 +2681,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 83142,
-      "sha256": "c5b5da43f8ca46fe152529a80dd5b985b231588e4976fe6359c5c6aaafc254c9"
+      "size_bytes": 83510,
+      "sha256": "6e93b438c1395dafd728b285e915868b5accd6012bcf21f0672ab2ab33ec648e"
     },
     {
       "name": "conversation_tasks.py",
@@ -2691,8 +2691,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 196945,
-      "sha256": "a39481d4480bce0f7d380be1f85c4a8e323fd7586f4520d7c495c96a4119a27e"
+      "size_bytes": 197177,
+      "sha256": "05d70141bb5d2426fd6f104b6382fcbf72c75b9b8f28b445da1e7210ffe2cf44"
     },
     {
       "name": "conversation_workspace.py",

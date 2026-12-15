@@ -4,6 +4,10 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Clarify how a user answer can invalidate a saved criterion. Direct the
+  coordinator to revise the plan and the auditor to flag a demonstrated
+  mismatch with the confirmed rule, even if the old example still passes.
+
 - Ask implementers to report unverified behavior when no checks are registered.
   Only direct them to the verify tool when the unit supplies a check name.
 
