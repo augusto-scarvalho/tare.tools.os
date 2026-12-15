@@ -4,6 +4,10 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Keep generated per-file pytest checks isolated from parent projects when
+  setup.cfg, tox.ini or pyproject.toml contains only unrelated settings.
+  Respect local test configuration and changes planned for the same suite.
+
 - Keep future publication steps out of local review obligations. Ask reviewers
   to name missing evidence for required browser interactions and reserve
   acceptance for a review with no outstanding items.

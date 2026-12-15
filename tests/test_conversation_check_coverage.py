@@ -13,18 +13,29 @@ def project_python(tmp_path):
     return str(runner)
 
 
-@pytest.mark.parametrize('local', [None, 'pytest.ini', 'tests/pytest.ini'])
-def test_automatic_pytest_stays_in_the_candidate(tmp_path, monkeypatch, local):
+@pytest.mark.parametrize('local,contents,configured', [
+    (None, '', False),
+    ('setup.cfg', '[metadata]\nname = shop\n', False),
+    ('tests/setup.cfg', '[metadata]\n# [tool:pytest]\nname = shop\n', False),
+    ('tox.ini', '[tox]\nenvlist = py\n', False),
+    ('pyproject.toml', '[project]\nname = "shop"\n', False),
+    ('pytest.ini', '[pytest]\npython_functions = scenario_*\n', True),
+    ('tests/pytest.ini', '[pytest]\npython_functions = scenario_*\n', True),
+    ('setup.cfg', '[tool:pytest]\npython_functions = scenario_*\n', True),
+    ('tests/tox.ini', '[pytest]\npython_functions = scenario_*\n', True),
+    ('pyproject.toml', '[tool.pytest.ini_options]\npython_functions = "scenario_*"\n', True),
+])
+def test_automatic_pytest_stays_in_the_candidate(tmp_path, monkeypatch, local, contents, configured):
     monkeypatch.setattr('relay.turn_engine.project_python', lambda path: sys.executable)
     (tmp_path/'pyproject.toml').write_text('[tool.pytest.ini_options]\naddopts = "--unrelated-project"\n')
     (tmp_path/'conftest.py').write_text("raise AssertionError('unrelated project')\n")
     root = tmp_path/'candidate'
     (root/'tests').mkdir(parents=True)
     if local:
-        (root/local).write_text('[pytest]\npython_functions = scenario_*\n')
-    scope = (root/local).parent if local else root
+        (root/local).write_text(contents)
+    scope = (root/local).parent if configured else root
     (scope/'conftest.py').write_text("import pytest\n@pytest.fixture\ndef value(): return 42\n")
-    name = 'scenario_order' if local else 'test_order'
+    name = 'scenario_order' if configured else 'test_order'
     path = 'tests/test_order.py'
     (root/path).write_text(f'def {name}(value): assert value == 42\n')
     config = {'conversation_flow': True, 'repositories': {'repo': str(root)}, 'verifiers': {}}
@@ -33,6 +44,29 @@ def test_automatic_pytest_stays_in_the_candidate(tmp_path, monkeypatch, local):
     env = dict(os.environ, PYTEST_DISABLE_PLUGIN_AUTOLOAD='1', PYTEST_ADDOPTS='')
     result = subprocess.run(argv, cwd=root, env=env, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0 and '1 passed' in result.stdout, result.stdout + result.stderr
+
+
+def test_planned_setup_cfg_is_isolated_before_and_after_adding_pytest_settings(tmp_path):
+    (tmp_path/'pytest.ini').write_text('[pytest]\naddopts = --unrelated-project\n')
+    root = tmp_path/'candidate'
+    root.mkdir()
+    (root/'setup.cfg').write_text('[metadata]\nname = shop\n')
+    (root/'test_order.py').write_text('def test_order(): pass\ndef scenario_price(): pass\n')
+    unit = {'target_paths': ['setup.cfg']}
+    argv = work_units._candidate_pytest(root, unit, sys.executable, ['test_order.py'])
+    env = dict(os.environ, PYTEST_DISABLE_PLUGIN_AUTOLOAD='1', PYTEST_ADDOPTS='')
+    for count in (1, 2):
+        if count == 2:
+            (root/'setup.cfg').write_text('[tool:pytest]\npython_functions = test_* scenario_*\n')
+        result = subprocess.run(argv, cwd=root, env=env, capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0 and f'{count} passed' in result.stdout, result.stdout + result.stderr
+
+
+def test_planned_pytest_config_only_affects_its_suite(tmp_path):
+    unit = {'target_paths': ['other/pytest.ini']}
+    for suite in ('tests', 'other'):
+        argv = work_units._candidate_pytest(tmp_path, unit, sys.executable, [suite+'/test_order.py'])
+        assert ('-c' in argv) == (suite == 'tests')
 
 
 @pytest.mark.parametrize('tail,duplicate',[
