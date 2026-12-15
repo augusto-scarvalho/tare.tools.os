@@ -4,6 +4,7 @@ and applies only a VERIFIED change, file by file, when each file still holds the
 Off by default (experiment implement_child); the model never writes a check command. Phase 3 (D8): the session may
 hand several units of its plan at once, run in parallel when it asks or the operator turned it on."""
 import ast
+import configparser
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import contextvars
@@ -20,6 +21,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import tomllib
 from types import SimpleNamespace
 import uuid
 
@@ -314,18 +316,52 @@ def narrowed(name, runner, tests):
     return None
 
 
+def _pytest_settings(path):
+    """Shared project files only stop pytest's upward search when they configure pytest."""
+    if not path.is_file():
+        return False
+    if path.name not in ('setup.cfg', 'tox.ini', 'pyproject.toml'):
+        return True
+    try:
+        if path.resolve() != path:
+            return False
+        text = path.read_text(encoding='utf-8')
+        if path.name == 'pyproject.toml':
+            tool = tomllib.loads(text).get('tool', {})
+            return isinstance(tool, dict) and bool(tool.get('pytest'))
+        ini = configparser.RawConfigParser(strict=False)
+        ini.read_string(text)
+        # pytest diagnoses an obsolete [pytest] section in setup.cfg itself.
+        return ini.has_section('pytest') or (path.name == 'setup.cfg' and ini.has_section('tool:pytest'))
+    except (OSError, ValueError, configparser.Error, RecursionError):
+        # Do not hide a broken local configuration behind an empty one.
+        return True
+
+
 def _candidate_pytest(tree, unit, python, selectors):
     """One file, possibly several nodes. Do not discover an unrelated enclosing project's pytest settings."""
     argv = narrowed('pytest', python, selectors)
     path = Path(test_file(selectors[0]))
     configs = ('pytest.ini', '.pytest.ini', 'pytest.toml', '.pytest.toml', 'pyproject.toml', 'tox.ini', 'setup.cfg')
     # Respect nested suites and configuration the implementer is about to add.
-    if (path.anchor or '..' in path.parts
-            or any(Path(p).name in configs for p in unit.get('target_paths') or [])
-            or any((Path(tree)/folder/name).is_file() for folder in path.parents for name in configs)):
+    if path.anchor or '..' in path.parts:
         return argv
+    root = Path(tree).resolve()
+    planned = {Path(p) for p in unit.get('target_paths') or []}
+    fallback = os.devnull
+    for folder in path.parents:
+        for name in configs:
+            local = folder/name
+            if _pytest_settings(root/local):
+                return argv
+            if local in planned:
+                if not (root/local).is_file():
+                    return argv  # A new configuration may appear after the baseline.
+                # Pin an existing metadata file that may gain pytest settings during this unit.
+                if fallback == os.devnull:
+                    fallback = str(local)
     # --rootdir alone still lets pytest open ancestor files before resolving the root.
-    return [*argv[:-len(selectors)], '-c', os.devnull, '--rootdir=.', '--confcutdir=.', *selectors]
+    return [*argv[:-len(selectors)], '-c', fallback, '--rootdir=.', '--confcutdir=.', *selectors]
 
 
 def pytest_scratch(argv, python, tree, *, previous_tree=None):
