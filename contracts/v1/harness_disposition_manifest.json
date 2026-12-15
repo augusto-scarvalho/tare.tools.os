@@ -2721,8 +2721,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns conversation coordinator selection.",
-      "size_bytes": 3151,
-      "sha256": "44a715c27a30e24f67198212cf0068777503c9af7c219cae84d476271e9732ab"
+      "size_bytes": 3374,
+      "sha256": "475171eb2086e6d3d6e3298d7248552a2f9cf1ce112f956c7a8bc5977d3f4681"
     },
     {
       "name": "copilot_mode.py",

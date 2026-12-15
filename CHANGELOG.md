@@ -4,6 +4,8 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Report a local coordinator's availability error once, without mixing in an automatic route's rejection.
+
 - Keep recovery drafts out of the message queue when a conversation or a message save is in progress.
 - Verify the Tasks panel transition after the outcome button has a clickable area.
 

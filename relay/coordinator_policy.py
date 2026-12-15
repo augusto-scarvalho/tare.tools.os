@@ -43,6 +43,8 @@ def select(raw):
     for row in native_catalog.available_models():
         name=row['deployment']
         value=native_catalog.select(name)
+        # Automatic routing can share the pinned model's wire ID but is not an explicit connection.
+        if 'native_auto_routes' in value or 'native_host_modes' in value:continue
         if not matches(raw,name,value,effort=level):continue
         item=model_choices.describe(name,value)
         choices=[{k:item[k] for k in ('key','label','group')} | {'routes':[item['route']]}]
@@ -52,7 +54,8 @@ def select(raw):
             if not local and level!='high':raise ValueError('Hosted coordinators require high reasoning.')
             eligible(chosen)
         except (ValueError,OSError,KeyError,TypeError) as error:
-            reasons.append(str(error));continue
+            if str(error) not in reasons:reasons.append(str(error))
+            continue
         if not any(c['native_profile']==chosen['native_profile'] for c in candidates):candidates.append(chosen)
     if len(candidates)!=1:
         raise ValueError('Coordinator selection '+raw+': '+('ambiguous connection; use a deployment name' if len(candidates)>1 else '; '.join(reasons) or 'no eligible connection'))
