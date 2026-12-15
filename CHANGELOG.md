@@ -4,6 +4,10 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Run a planned standalone Python assertion script through the normal check
+  permissions when the project has no test runner or registered check. Declining
+  to save a project check leaves the plan usable without writing configuration.
+
 - Avoid a second pytest run when a conversation plan lists a standalone Python
   assertion script already run by its selected check. Keep explicit pytest targets.
 

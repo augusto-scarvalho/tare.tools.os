@@ -67,10 +67,22 @@ def test_selected_script_keeps_its_command_without_a_second_pytest_run(tmp_path)
     assert unit['test_paths'][0] == 'checks/stock.py'
 
 
+def test_plan_can_run_an_existing_assertion_script_without_registering_it(tmp_path):
+    python = project_python(tmp_path)
+    (tmp_path/'check stock.py').write_text('from orders import stock\nassert stock() == 5\n')
+    config = {'conversation_flow': True, 'repositories': {'repo': str(tmp_path)}, 'verifiers': {}}
+    unit = {'verifiers': [], 'target_paths': ['orders.py'], 'test_paths': ['check stock.py']}
+    planned = {}
+    commands = work_units.checks(config, unit, 'repo', tmp_path, planned)
+    assert commands == {'python-script:check stock.py': [python, '-B', './check stock.py']}
+    assert planned == {'python-script:check stock.py': ['check stock.py']}
+    assert config['verifiers'] == {} and not (tmp_path/'.tare').exists()
+
+
 @pytest.mark.parametrize('case', [
     'not-selected', 'another-python', 'argument', 'optimized', 'other-file', 'selector',
     'has-tests', 'configured', 'conftest', 'changed', 'missing', 'test-name', 'invalid',
-    'imported-test', 'assigned-test', 'no-assertion',
+    'imported-test', 'assigned-test', 'no-assertion', 'main-guard',
 ])
 def test_ambiguous_script_coverage_keeps_pytest(tmp_path, case):
     python = project_python(tmp_path)
@@ -78,6 +90,7 @@ def test_ambiguous_script_coverage_keeps_pytest(tmp_path, case):
     body = {'has-tests': 'assert True\ndef test_stock(): assert False\n',
             'imported-test': 'from other import test_stock\nassert True\n',
             'assigned-test': 'test_stock = lambda: False\nassert True\n',
+            'main-guard': 'assert True\nif __name__ == "__main__": raise SystemExit(0)\n',
             'no-assertion': 'print(5)\n'}.get(case, 'assert True\n')
     if case != 'missing':
         (tmp_path/script).write_text('assert (' if case == 'invalid' else body)
@@ -94,6 +107,10 @@ def test_ambiguous_script_coverage_keeps_pytest(tmp_path, case):
             'test_paths': [script + ('::test_stock' if case == 'selector' else '')]}
     commands = work_units.checks(config, unit, 'repo', tmp_path)
     assert unit['test_paths'][0] in commands['pytest-tests:' + script]
+    if case in ('has-tests', 'configured', 'conftest', 'changed', 'missing', 'test-name', 'invalid',
+                'imported-test', 'assigned-test', 'no-assertion', 'main-guard', 'selector'):
+        commands = work_units.checks({**config, 'verifiers': {}}, {**unit, 'verifiers': []}, 'repo', tmp_path)
+        assert unit['test_paths'][0] in commands['pytest-tests:' + script]
 
 
 @pytest.mark.parametrize('extra',[[],['-k','one_case']])

@@ -146,12 +146,12 @@ def check_read(config, custody, root, mode, record, monkeypatch):
 
 
 def roles(profile, goal, target, before, after, monkeypatch, root, original, *, first_candidate=None,
-          examples=None, references=(), test_paths=()):
+          examples=None, references=(), test_paths=(), check='unit'):
     source = {'repository': 'repo', 'path': target, 'sha256': sha256(before).hexdigest()}
     plan = {'summary': goal, 'steps': [goal], 'criteria': [goal], 'sources': [source], 'remaining': [],
             'tasks': [{'key': 'fix', 'title': 'Repair the example', 'summary': goal, 'cluster': 'pilot',
                        'priority': 'P2', 'target_paths': [target], 'criteria': [goal], 'depends_on': [],
-                       'test_paths': list(test_paths), 'verifiers': ['unit']}]}
+                       'test_paths': list(test_paths), 'verifiers': ['unit'] if check == 'unit' else []}]}
     plan.update(examples or {})
     for path in references:
         plan['sources'].append({'repository': 'repo', 'path': path, 'sha256': sha256(original[path]).hexdigest()})
@@ -164,7 +164,7 @@ def roles(profile, goal, target, before, after, monkeypatch, root, original, *, 
         'planner': Client(steps=[read, *(('read', {'repository': 'repo', 'path': p}) for p in references),
                                  ('tare_deliver', plan)]),
         'implementer': Client(steps=[read, ('edit', {**source, 'search': before.decode(), 'replace': after.decode()}),
-            ('verify', {'name': 'unit'}), ('tare_deliver', {'summary': 'Changed the requested file.'})]),
+            ('verify', {'name': check}), ('tare_deliver', {'summary': 'Changed the requested file.'})]),
         # The reviewer deliberately accepts a plausible but wrong solution in adverse runs.
         'auditor': Client(steps=[('read', {'repository': 'candidate', 'path': target}),
             ('tare_deliver', {'summary': 'The provided example passes.', 'verdict': 'ACCEPT',
@@ -312,10 +312,11 @@ def test_shop_retry_reuses_saved_plan_after_budget_stop(setup, monkeypatch):
     projects.write(root, target, project.before)
     projects.write(root, 'AGENTS.md', 'Change only ' + target + '.\n')
     original = files(root)
-    config.update(writable={'repo': [target]}, verifiers={'unit': {'repository': 'repo', 'argv': project.visible}})
+    # The console user declined to persist .tare/checks.json. Only the plan names the script.
+    config.update(writable={'repo': [target]}, verifiers={})
     profile = deployment()
     run, steps, order, _ = roles(profile, project.goal, target, original[target], project.repair.encode(),
-                                 monkeypatch, root, original)
+                                 monkeypatch, root, original, test_paths=['verify.py'], check='python-script:verify.py')
     _, parent = execute(run, config, profile, custody, project.goal, steps, 'normal', lambda *a: None,
                         monkeypatch, seconds=120)
     pending = conversation_tasks.current(conversation_tasks.load(custody))
@@ -328,6 +329,11 @@ def test_shop_retry_reuses_saved_plan_after_budget_stop(setup, monkeypatch):
     assert resumed['coordinator_calls_started'] == client.generations == 0
     assert task['id'] == pending['id'] and task['plan']['sha256'] == pending['plan']['sha256']
     assert task['stage'] == 'DELIVERED', resumed['output']
+    assert task['plan']['unit']['verifiers'] == []
+    receipt, = (custody/'units').glob('*/receipt.json')
+    checked = json.loads(receipt.read_text(encoding='utf-8'))['result']
+    assert '$ python-script:verify.py (exit 1)' in checked['checks_before']
+    assert '$ python-script:verify.py (exit 0)' in checked['checks_after']
     assert order == ['planner', 'implementer', 'auditor']
     assert files(root) == {**original, target: project.repair.encode()}
     assert project.probe() == project.expected
