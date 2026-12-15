@@ -280,6 +280,54 @@ def test_a_check_the_sandbox_blocked_asks_before_running_outside_it_and_starts_o
         assert not checks_outside_sandbox(project)
 
 
+def test_identical_sandbox_questions_before_and_after_a_change_both_reach_the_keyboard(tmp_path):
+    import time
+    from types import SimpleNamespace
+    from relay import conversation_permissions as permissions, relay_mesh
+    from tare_tools_agent_runtime import BindingRef, CancellationToken, ExecutionControl
+    project, session = tmp_path/'project', tmp_path/'session'
+    project.mkdir()
+    session.mkdir()
+    selected = SimpleNamespace(session=str(session), root=str(project))
+    cancel = CancellationToken()
+    control = ExecutionControl(BindingRef('work', 'binding', 'operator', 1, 'opaque'), cancel,
+                               time.monotonic()+30)
+    decide = permissions.outside_sandbox(session, {'session_id': 'parent'}, None, 'effect', project,
+                                          control, tmp_path/'console', 'turn', local_producer=True)
+
+    async def scenario():
+        app = WorkConsole(tmp_path, backend=FakeBackend(), initial_mode='assistant')
+        async with app.run_test(size=(110, 40)) as pilot:
+            await app.workers.wait_for_complete()
+            previous = None
+            for _ in range(2):
+                worker = asyncio.create_task(asyncio.to_thread(
+                    decide, 'tests', ['python', '-m', 'pytest'], 'ISOLATION_NETWORK_DENIED: blocked'))
+                try:
+                    for _ in range(200):
+                        if request := permissions.pending(session):
+                            break
+                        await asyncio.sleep(.01)
+                    assert request
+                    app.refresh_execution_permission(selected)
+                    await pilot.pause()
+                    assert isinstance(app.screen, ExecutionPermissionPanel)
+                    app.refresh_execution_permission(selected)
+                    if previous:
+                        with pytest.raises(ValueError, match='changed or ended'):
+                            permissions.answer(session, previous, 'once', project=project,
+                                               directory=tmp_path/'console', control_root=relay_mesh.RELAY_ROOT)
+                    previous = request['id']
+                    await pilot.press('escape')
+                    assert not (await asyncio.wait_for(worker, 5))[0]
+                    assert not isinstance(app.screen, ExecutionPermissionPanel)
+                finally:
+                    if not worker.done():
+                        cancel.cancel()
+                        await worker
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize('keys,choice', [(('enter',), 'deny'), (('shift+tab', 'enter'), 'once')])
 def test_the_question_about_a_local_models_work_has_no_always(tmp_path, keys, choice):
     import json

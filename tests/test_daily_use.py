@@ -38,6 +38,23 @@ def test_opt_in_reports_do_not_store_paths_or_accept_free_text(tmp_path, state):
     assert daily_use.summary(b)['counts'] == {'codex': 1, 'tare': 1}
 
 
+def test_switch_reasons_exclude_repairs_and_stops_and_follow_undo(tmp_path, state):
+    a, b = tmp_path/'a', tmp_path/'b'
+    daily_use.record(a, 'repair', 'bug')
+    daily_use.record(a, 'stopped', 'limits')
+    daily_use.record(a, 'tare', 'quality')
+    daily_use.record(b, 'agy', 'review')
+    daily_use.record(a, 'codex', 'review')
+    daily_use.record(a, 'other', 'none')
+    before = state.read_bytes()
+    report = daily_use.summary(a)
+    assert report['switch_reasons'] == {'review': 2, 'none': 1}
+    assert report['reasons'] == {'bug': 1, 'limits': 1, 'quality': 1, 'review': 2}
+    assert state.read_bytes() == before
+    daily_use.undo(a, report['last']['id'])
+    assert daily_use.summary(b)['switch_reasons'] == {'review': 2}
+
+
 def test_corrupt_reports_are_preserved(tmp_path, state):
     state.parent.mkdir(parents=True)
     state.write_bytes(b'{')
@@ -86,6 +103,9 @@ def test_outcome_before_session_and_after_failed_review(tmp_path, state):
             await pilot.click('#workbench-outcome')
             await pilot.pause()
             assert isinstance(app.screen, OutcomePanel)
+            totals = app.screen.query_one('#daily-outcome-summary')
+            assert 'Switch reasons · Bug or crash 1' in str(totals.render())
+            assert totals.region.height >= 5
             await pilot.click('#outcome-undo')
             await pilot.pause()
             assert daily_use.summary(root)['total'] == 0

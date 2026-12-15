@@ -103,6 +103,16 @@ def test_planned_graph_worker_reuses_backlog_transactions_in_private_candidate(s
     assert graph['revision']==compute_revision_hash(graph) and 'project_graph' not in config
 
 
+def test_worker_brief_only_requests_available_verifiers():
+    unit = {'title': 'Local shop demo', 'target_paths': ['app.py'], 'criteria': ['Starts locally']}
+    empty, _ = work_units.worker_brief(unit, {}, None, host_review=True)
+    assert 'verify tool ()' not in empty
+    assert 'No checks are registered' in empty and 'what remains unverified' in empty
+    configured, _ = work_units.worker_brief(unit, {'shop': ['python', 'check.py']}, None, host_review=True)
+    assert 'verify tool (shop)' in configured and 'No checks are registered' not in configured
+    assert 'Do not change the checks themselves.' in empty and 'Do not change the checks themselves.' in configured
+
+
 def test_machine_reference_and_runtime_hints_preserve_the_existing_brief_prefix():
     unit={'title':'Compare evidence','target_paths':['result.txt'],'criteria':['Preserve evidence'],
           'planner_advice':'Observed source and concrete steps.'}

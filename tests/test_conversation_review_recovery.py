@@ -11,6 +11,41 @@ from test_conversation_tasks import host, intake, planned, effect, user_reply  #
 from test_native_agent import Client, deployment, setup  # noqa: F401
 
 
+def test_local_review_separates_missing_evidence_from_later_publication(reviewed):
+    _, run, _ = reviewed
+    gap = 'The required mobile layout has not been observed in a browser.'
+
+    def inspect(config, request, instruction):
+        assert request['review_phase'] == 'LOCAL_CANDIDATE_BEFORE_APPLICATION'
+        assert 'Do not list future application, CI, merge or publication in remaining' in instruction
+        assert 'Source inspection alone cannot prove a required browser interaction' in instruction
+        assert 'ACCEPT requires findings=[] and remaining=[]' in instruction
+
+    result = run('INCONCLUSIVE', with_findings=False, remaining=[gap], inspect=inspect)
+    assert result['verdict'] == 'INCONCLUSIVE' and result['remaining'] == [gap]
+
+
+def test_changed_rule_reaches_review_and_supersedes_the_old_plan_on_revision(reviewed):
+    host, run, _ = reviewed
+    clarification = 'Only completed orders count. The open one must be excluded, so the count is one.'
+    user_reply(host, clarification)
+
+    def inspect(config, request, instruction):
+        assert request['latest_user_instruction'] == clarification
+        assert 'value equals two' in request['criteria']
+        assert 'return REVISE with a cited finding even if an older planner example' in instruction
+        assert config['writable'] == {}
+
+    result = run('REVISE', inspect=inspect)
+    assert result['verdict'] == 'REVISE'
+    note = tasks.SPEC['implement']['parameters']['properties']['note']['description']
+    assert 'cannot override a saved criterion' in note and 'relation=revise' in note
+    intake(host, relation='revise', objective='Count completed orders.', criteria=['value equals one'])
+    task = tasks.current(tasks.load(host[0].root))
+    assert task['stage'] == 'DISCOVERY' and 'plan' not in task
+    assert task['criteria'] == ['value equals one']
+
+
 def test_review_receives_earlier_operator_authorization_and_preserves_spend_uncertainty(reviewed):
     from compute_plane.native_journal import NativeJournal,save_json
     host,run,*_=reviewed;tools=host[0]

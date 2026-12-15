@@ -4,6 +4,52 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Keep future publication steps out of local review obligations. Ask reviewers
+  to name missing evidence for required browser interactions and reserve
+  acceptance for a review with no outstanding items.
+
+- Keep Python examples in a separate verifier journal and scratch directory
+  so the original project checks can resume after review without corrupting
+  their history or blocking application of an accepted change.
+
+- Exercise quitting during launch at the actual launch boundary and wait for
+  child cancellation and the final checkpoint before closing the test screen.
+
+- Resolve project imports in Python acceptance examples from the sandboxed
+  candidate root while continuing to ignore the caller's Python search path.
+
+- Clarify how a user answer can invalidate a saved criterion. Direct the
+  coordinator to revise the plan and the auditor to flag a demonstrated
+  mismatch with the confirmed rule, even if the old example still passes.
+
+- Ask implementers to report unverified behavior when no checks are registered.
+  Only direct them to the verify tool when the unit supplies a check name.
+
+- Show the Python call that failed, including its positional arguments.
+  Preserve the original failure when automatic repair leaves the candidate
+  unchanged. Keep the recorded inputs, retry limit and delivery criteria intact.
+
+- Keep failures in newly created tests blocking delivery without attributing
+  them to the original project, including when a candidate is checked again.
+
+- Show repeated permission questions even when the check and reason are
+  identical before and after an edit. Bind answers to one prompt so a stale
+  answer cannot decide the next one.
+
+- Count repeated requests, model failures, plan requests and recorded execution
+  questions in local maturity results. Withhold totals for incomplete journals.
+
+- Keep automatic per-file pytest checks in unconfigured conversation projects
+  from reading a parent project's settings and fixtures. Preserve local suites,
+  planned configuration and explicit verification commands.
+
+- Exercise an interrupted invoice repair and a follow-up across two packages
+  in the same conversation. Check signed totals, local drafts and the Git index.
+  Replay mixed Python check selection and the local outcome report in the project lab.
+
+- Show reasons for switching tools separately in the optional local task report.
+  Reuse existing reports without collecting new data or asking another question.
+
 - Keep a selected standalone Python script out of the unit and session pytest
   runs even when the project also contains conventional pytest tests. Preserve
   explicit collection settings, test selectors and unrelated checks.

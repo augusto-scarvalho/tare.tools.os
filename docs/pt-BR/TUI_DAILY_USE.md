@@ -340,7 +340,10 @@ com uma nova contagem.
   Salve uma vez por tarefa, mesmo se a configuração falhou antes da primeira
   mensagem. Escolha como terminou e, se quiser, o motivo. **Undo last here**
   desfaz o último registro exibido deste projeto. Esc fecha sem salvar. Os totais
-  incluem todas as tarefas registradas nos projetos. O arquivo local
+  incluem todas as tarefas registradas nos projetos. Uma linha separada mostra
+  os motivos mais frequentes das trocas para Codex, AGY ou outra ferramenta,
+  inclusive trocas sem motivo informado. Correções e interrupções ficam fora
+  dessa contagem. O arquivo local
   `daily-use/outcomes.json` guarda um identificador aleatório, um hash do caminho
   do projeto e as duas categorias. O registro dispensa chamadas a modelos e
   não coleta arquivos nem mensagens.

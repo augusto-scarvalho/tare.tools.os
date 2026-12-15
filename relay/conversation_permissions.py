@@ -11,6 +11,7 @@ from contextvars import ContextVar
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
+import secrets
 import sys
 import time
 
@@ -107,8 +108,11 @@ def pending(root):
 
 
 def identity(value):
-    return hashlib.sha256(encode({k: value[k] for k in (
-        'session', 'effect', 'task', 'plan', 'project', 'paths', 'checks', 'tests', 'objective')}).encode()).hexdigest()
+    fields = {k: value[k] for k in (
+        'session', 'effect', 'task', 'plan', 'project', 'paths', 'checks', 'tests', 'objective')}
+    if 'question_id' in value:  # Preserve the identity of requests saved by earlier versions.
+        fields['question_id'] = value['question_id']
+    return hashlib.sha256(encode(fields).encode()).hexdigest()
 
 
 @contextmanager
@@ -297,6 +301,9 @@ def wait_for_answer(folder, request, control):
     """Publish one question for the conversation's TUI and return its answer, or None if the turn stops first.
     The turn's time stops while the user reads and decides, and no inference runs."""
     from .native_agent import read_json
+    # A check can ask the identical question before and after an edit, even within one effect.
+    # Deduplicate polls of this publication only. A late answer cannot decide the next question.
+    request['question_id'] = secrets.token_hex(16)
     request['id'] = identity(request)
     with custody_lock(folder):
         regular(folder/'answer.json').unlink(missing_ok=True)

@@ -35,7 +35,9 @@ python -B scripts/ops/run_maturity_lab.py --projects --mode adverse
 python -B scripts/ops/run_maturity_lab.py --task web-tickets --mode resume
 ```
 
-Each project starts with a working environment and a specific defect. Keep the write target narrow so the lab can also catch changes to data, checks and operator files. The complete `--projects` run has **33 expectations**. Fourteen correct deliveries must pass, seven plausible errors must escape the visible example and fail the independent probe, and twelve TARE regression checks must pass. The report counts regressions separately. A mode filter runs just seven cases. A task filter selects one project from either catalog.
+Each project starts with a working environment and a specific defect. Keep the write target narrow so the lab can also catch changes to data, checks and operator files. The complete `--projects` run has **36 expectations**. Fourteen correct deliveries must pass, seven plausible errors must escape the visible example and fail the independent probe, and fifteen TARE regression checks must pass. The report counts regressions separately. A mode filter runs just seven cases. A task filter selects one project from either catalog.
+
+The store regression starts with an incident log and a dirty Git index. It interrupts the first repair after application and resumes it. A second request in the saved conversation adds itemized receipts across two packages. A separate probe checks credits and totals. Both steps must preserve the operator’s drafts and staging. Model responses are scripted.
 
 | Task | Request | Reserved behavior |
 | --- | --- | --- |
@@ -204,6 +206,8 @@ python -B scripts/ops/score_local_maturity.py temporary-evidence/chat-a --output
 ```
 
 Each task starts with a clean session, the broken project, an instruction and a visible check for edits. Reference fixes, negative controls and reserved inputs stay outside the model's project. By default the native turn gets 10 calls and 180 seconds. Delegated work can add requests. The parent process allows 90 more seconds for shutdown. Repeat `--task` to select projects. Omit it for the original twelve. A change outside the target stops the batch.
+
+A request is a recorded model attempt, including delegated work. `Repeats` reuses the same call ID within one journal. `Failures` counts model failures. `Plans` counts coordinator requests to delegate planning, including fresh attempts. Execution questions come from the last saved task delivery. A dash means unavailable. JSON also separates context summaries and invalid deliveries. These counts do not measure billed calls or every dialog in the console.
 
 - `implementer` measures direct edits. The read-only question always uses an explorer conversation.
 - `conversation` exercises coordination and review. A local author without an eligible independent reviewer can stop at `PENDING` in a headless run. This lab cannot confirm same-family review on a user's behalf. A zero exit from the native agent and `PROPOSED` can still mean no change was applied.

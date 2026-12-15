@@ -146,7 +146,7 @@ def check_read(config, custody, root, mode, record, monkeypatch):
 
 
 def roles(profile, goal, target, before, after, monkeypatch, root, original, *, first_candidate=None,
-          examples=None, references=(), test_paths=(), check='unit'):
+          examples=None, references=(), test_paths=(), check='unit', additional_edits=None):
     source = {'repository': 'repo', 'path': target, 'sha256': sha256(before).hexdigest()}
     plan = {'summary': goal, 'steps': [goal], 'criteria': [goal], 'sources': [source], 'remaining': [],
             'tasks': [{'key': 'fix', 'title': 'Repair the example', 'summary': goal, 'cluster': 'pilot',
@@ -160,15 +160,24 @@ def roles(profile, goal, target, before, after, monkeypatch, root, original, *, 
              ('tare_deliver', {'summary': 'Reviewed the example.'})]
     read = ('read', {'repository': 'repo', 'path': target})
     review_source = {'repository': 'candidate', 'path': target, 'sha256': sha256(after).hexdigest()}
+    additional = []
+    audited = [review_source]
+    for path, replacement in (additional_edits or {}).items():
+        basis = {'repository': 'repo', 'path': path, 'sha256': sha256(original[path]).hexdigest()}
+        plan['tasks'][0]['target_paths'].append(path)
+        plan['sources'].append(basis)
+        additional.extend([('read', {'repository': 'repo', 'path': path}),
+                           ('edit', {**basis, 'search': original[path].decode(), 'replace': replacement.decode()})])
+        audited.append({'repository': 'candidate', 'path': path, 'sha256': sha256(replacement).hexdigest()})
     children = {
-        'planner': Client(steps=[read, *(('read', {'repository': 'repo', 'path': p}) for p in references),
-                                 ('tare_deliver', plan)]),
+        'planner': Client(steps=[read, *(('read', {'repository': 'repo', 'path': s['path']})
+                                         for s in plan['sources'][1:]), ('tare_deliver', plan)]),
         'implementer': Client(steps=[read, ('edit', {**source, 'search': before.decode(), 'replace': after.decode()}),
-            ('verify', {'name': check}), ('tare_deliver', {'summary': 'Changed the requested file.'})]),
+            *additional, ('verify', {'name': check}), ('tare_deliver', {'summary': 'Changed the requested files.'})]),
         # The reviewer deliberately accepts a plausible but wrong solution in adverse runs.
-        'auditor': Client(steps=[('read', {'repository': 'candidate', 'path': target}),
+        'auditor': Client(steps=[*(('read', {'repository': 'candidate', 'path': s['path']}) for s in audited),
             ('tare_deliver', {'summary': 'The provided example passes.', 'verdict': 'ACCEPT',
-             'findings': [], 'remaining': [], 'sources': [review_source]})])}
+             'findings': [], 'remaining': [], 'sources': audited})])}
     if first_candidate is not None:
         repair_source = {**source, 'replace': after.decode()}
         children['implementer'] = Client(steps=[
@@ -301,6 +310,50 @@ document.body.innerText = [money(net), paid.length, money(sum(paid) / paid.lengt
 def last_tool_result(client):
     packet = [payload for path, payload in client.calls if path == '/chat/completions'][-1]
     return [msg['content'] for msg in packet['messages'] if msg['role'] == 'tool'][-1]
+
+
+def test_store_incident_then_itemized_receipt_after_restart(setup, monkeypatch):
+    """Repair from logs, resume a delivered task, then evolve two packages with a dirty index."""
+    config, custody, root = setup
+    (root/'a.py').unlink()
+    project = projects.fixture('git-invoice', root)
+    billing, store = project.target, 'packages/store/checkout.py'
+    projects.write(root, billing, project.before)
+    projects.write(root, 'incident.log', 'order 17: two lines of 20 cents, legacy 44, checkout 40\n')
+    git = projects.init_git(root)
+    index, initial = git(), files(root)
+    config.update(writable={'repo': [billing, store]}, verifiers={'unit': {'repository': 'repo', 'argv': project.visible}})
+    profile = deployment()
+    goal = 'Fix the checkout discrepancy in incident.log. Preserve legacy totals, including credits.'
+    assert project.probe() != project.expected
+    with monkeypatch.context() as patch:
+        run, steps, order, _ = roles(profile, goal, billing, initial[billing], project.repair.encode(),
+                                     patch, root, initial, references=('incident.log', 'packages/old/receipt.py'))
+        execute(run, config, profile, custody, goal, steps, 'resume', lambda *a: None, patch)
+    first = conversation_tasks.current(conversation_tasks.load(custody))
+    assert first['stage'] == 'DELIVERED' and order == ['planner', 'implementer', 'auditor']
+    assert project.probe() == project.expected and git() == index
+    repaired = files(root)
+    assert repaired == {**initial, billing: project.repair.encode()}
+
+    goal = 'Add itemized receipts to checkout, with each signed line rounded like the legacy register.'
+    lines = repaired[billing] + b'\ndef itemized(lines):\n    return [total([line]) for line in lines]\n'
+    checkout = repaired[store] + (b'\nfrom packages.billing.invoice import itemized\n'
+                                  b'def receipt(lines):\n    return dict(checkout(lines), lines=itemized(lines))\n')
+    with monkeypatch.context() as patch:
+        run, steps, order, _ = roles(profile, goal, billing, repaired[billing], lines, patch, root,
+                                     repaired, additional_edits={store: checkout})
+        follow = Client(steps=steps)
+        result = run(None, None, custody, resume=True, follow_up=goal, message_id='itemize',
+                     client=follow, local_counter=follow)
+    second = conversation_tasks.current(conversation_tasks.load(custody))
+    assert second['stage'] == 'DELIVERED' and second['id'] != first['id'], result
+    assert order == ['planner', 'implementer', 'auditor']
+    assert files(root) == {**repaired, billing: lines, store: checkout} and git() == index
+    assert project.probe() == project.expected
+    probe = projects.python("import sys,json; sys.path.insert(0,'.'); from packages.store.checkout import receipt; "
+                            "print(json.dumps(receipt([(20,1),(20,1),(-20,1)])))")
+    assert json.loads(projects.run(root, probe)) == {'cents': 22, 'lines': [22, 22, -22]}
 
 
 def test_shop_retry_reuses_saved_plan_after_budget_stop(setup, monkeypatch):

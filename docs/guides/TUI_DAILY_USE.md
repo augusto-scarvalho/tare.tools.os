@@ -330,7 +330,9 @@ nothing is lost, and sending any message continues the conversation with a new c
   Save once per task, even if setup failed before the first message. Select how it
   ended and optionally why. **Undo last here** removes the latest report shown
   for this project. Esc closes without saving. Totals cover all reported tasks
-  across projects. The file `daily-use/outcomes.json` under local storage contains
+  across projects. A separate line shows the most common reasons for switching
+  to Codex, AGY or another tool, including switches without a reason. Repairs
+  and stops do not count as switches. The file `daily-use/outcomes.json` under local storage contains
   a random report ID, a project path hash and the two categories. No prompts or
   files are collected. Recording a report makes no model calls.
 - `/tasks` shows the current execution and retained tool activity grouped by

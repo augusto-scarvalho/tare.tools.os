@@ -1,6 +1,7 @@
 """Planner examples use host-owned checks, the existing consent boundary and one repair budget."""
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -72,6 +73,26 @@ def test_example_runner_needs_a_complete_typed_result(tmp_path, body, code):
                              json.dumps([{**CASE, 'expected_json': '1'}])],
                             cwd=tmp_path, capture_output=True, timeout=10)
     assert result.returncode == code and b'PASSED' not in result.stdout
+
+
+@pytest.mark.parametrize('present', [True, False])
+def test_example_imports_sibling_packages_from_candidate_only(tmp_path, present):
+    candidate = tmp_path / 'candidate'
+    checkout = candidate / 'packages/store/checkout.py'
+    checkout.parent.mkdir(parents=True)
+    checkout.write_text('from packages.billing.invoice import total\n'
+                        'def receipt(lines): return total(lines)\n')
+    ambient = tmp_path / 'ambient'
+    invoice = (candidate if present else ambient) / 'packages/billing/invoice.py'
+    invoice.parent.mkdir(parents=True)
+    invoice.write_text('def total(lines): return sum(lines)\n')
+    case = {'path': 'packages/store/checkout.py', 'function': 'receipt',
+            'args_json': '[[700, 55]]', 'expected_json': '755'}
+    result = subprocess.run([sys.executable, '-I', '-B', '-c', acceptance._PROGRAM,
+                             json.dumps([case])], cwd=candidate, text=True, capture_output=True,
+                            env={**os.environ, 'PYTHONPATH': str(ambient)}, timeout=10)
+    assert result.returncode == (0 if present else 2)
+    assert result.stdout.strip() == ('PASSED 1' if present else '')
 
 
 def answer_fixture(monkeypatch, custody, project, choice, *, descriptions=None):
@@ -225,6 +246,36 @@ def test_ticket_filter_repaired_before_application(setup, monkeypatch, chromium)
     assert actual[target].replace(b'\r\n', b'\n') == project.repair.encode()
     assert actual == {**original, target: actual[target]}
     assert project.probe() == project.expected
+
+
+def test_unchanged_repair_preserves_the_failed_positional_call(setup, monkeypatch):
+    from relay.project_permissions import save_show_plan_default
+    cfg, custody, root = setup
+    save_show_plan_default(custody.parent/'console', False)
+    monkeypatch.setattr(turn_engine, 'project_python', lambda _: sys.executable)
+    target, goal = 'a.py', 'Sum delivered orders.'
+    original = files(root)
+    code = b'def net(rows): return sum(v for status, v in rows if status == "done")\n'
+    case = {**CASE, 'path': target, 'args_json': '[["done", 20], ["open", 30]]', 'expected_json': '20'}
+    isolated_example_fixture(monkeypatch, case)
+    cfg.update(writable={'repo': [target]}, verifiers={'unit': {'repository': 'repo',
+        'argv': [sys.executable, '-I', '-B', '-c', 'from pathlib import Path; assert Path("a.py").is_file()']}})
+    profile = deployment()
+    run, steps, order, children = roles(profile, goal, target, original[target], code, monkeypatch,
+        root, original, first_candidate=code, examples={'python_examples': [case]})
+    # The second implementer reads the file but claims it works without making an edit.
+    actor = children['implementer']
+    actor.steps = iter([*list(actor.steps)[:5], ('tare_deliver', {'summary': 'Already works.'})])
+    execute(run, cfg, profile, custody, goal, steps, 'normal', lambda *a: None, monkeypatch,
+            permission_directory=custody.parent/'console')
+    task = conversation_tasks.current(conversation_tasks.load(custody))
+    assert task['stage'] == 'PENDING' and files(root) == original
+    assert order == ['planner', 'implementer', 'implementer']
+    delivery = task['delivery']
+    assert delivery['candidate'] and delivery['execution_questions'] == 0
+    assert 'made no changes' in delivery['reason'] and 'TypeError' in delivery['reason']
+    call = "net(['done', 20], ['open', 30])"
+    assert call in delivery['reason'] and call in json.dumps(actor.calls)
 
 
 @pytest.mark.parametrize('kind', ['python', 'browser', 'default', 'denied', 'unavailable', 'simple', 'string'])

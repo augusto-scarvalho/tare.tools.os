@@ -1091,7 +1091,7 @@ def _review(owner, task, tree, producer, unit, changed, checks, control, *, _una
         request_body = {'host_execution_selection': execution_selection(producer, deployment, planner=planner),
             'planner_provenance': planner_proof,
             'replanned_dependencies': ((task.get('delivery') or {}).get('candidate') or {}).get('replanned_dependencies', {}),
-            'review_phase': 'LOCAL_CANDIDATE_BEFORE_APPLICATION; CI, merge and publication remain separate gates',
+            'review_phase': 'LOCAL_CANDIDATE_BEFORE_APPLICATION',
             'objective': task['objective'], 'criteria': unit['criteria'],
             'requested_outcome': task['intent'], 'latest_user_instruction': messages[-1][-4000:] if messages else '',
             'recent_user_instructions':recent,
@@ -1226,10 +1226,16 @@ def _review(owner, task, tree, producer, unit, changed, checks, control, *, _una
             'obligations in remaining; do not exhaust the budget investigating unrelated issues. '
             'The current requested_outcome and latest user instruction determine the phase; a historical '
             'plan-only restriction does not override a later request to implement the saved technical tasks. '
+            'Compare the candidate with explicit user clarifications in latest_user_instruction and '
+            'recent_user_instructions. When observed code contradicts a confirmed rule within scope, '
+            'return REVISE with a cited finding even if an older planner example agrees with the code. '
+            'This does not expand the authorized scope. '
             'Give concrete observed criterion violations in findings, not speculative features or style preferences. '
+            'Do not list future application, CI, merge or publication in remaining for this local review. '
+            'Source inspection alone cannot prove a required browser interaction. '
             'Put unread files and missing coverage only in remaining, never in findings. '
-            'If incomplete source coverage is the only limitation, return INCONCLUSIVE with findings=[] '
-            'and exact unread obligations in remaining; this preserves the bounded coverage-continuation path. '
+            'If only evidence is missing, return INCONCLUSIVE with findings=[] and name the unverified criteria. '
+            'ACCEPT requires findings=[] and remaining=[]. Put nonblocking observations in summary. '
             +BLOCKER_RUBRIC,
             # A high-effort CLI review can outlast the deployment's ordinary
             # per-call default. Its enclosing review/shared deadline still wins.

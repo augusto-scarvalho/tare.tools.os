@@ -35,7 +35,9 @@ python -B scripts/ops/run_maturity_lab.py --projects --mode adverse
 python -B scripts/ops/run_maturity_lab.py --task web-tickets --mode resume
 ```
 
-Cada projeto começa com um ambiente funcional e um defeito específico. Limitar a escrita a um arquivo permite detectar alterações nos dados, nos testes e nos arquivos do usuário. A rodada completa de `--projects` tem **33 verificações**. Quatorze entregas corretas devem passar, sete erros plausíveis devem escapar do exemplo visível e falhar na verificação independente, e doze testes de regressão do TARE devem passar. O relatório conta as regressões separadamente. O filtro de modo executa apenas sete casos. O filtro de tarefa seleciona um projeto de qualquer uma das duas baterias.
+Cada projeto começa com um ambiente funcional e um defeito específico. Limitar a escrita a um arquivo permite detectar alterações nos dados, nos testes e nos arquivos do usuário. A rodada completa de `--projects` tem **36 verificações**. Quatorze entregas corretas devem passar, sete erros plausíveis devem escapar do exemplo visível e falhar na verificação independente, e quinze testes de regressão do TARE devem passar. O relatório conta as regressões separadamente. O filtro de modo executa apenas sete casos. O filtro de tarefa seleciona um projeto de qualquer uma das duas baterias.
+
+A regressão da loja começa com um registro de incidente e alterações locais no Git. A execução é interrompida após aplicar a correção e retomada. Um segundo pedido na mesma conversa acrescenta recibos detalhados em dois pacotes. Um teste independente confere créditos e totais. As duas etapas devem preservar os rascunhos e a seleção para o próximo commit. As respostas dos modelos são simuladas.
 
 | Tarefa | Pedido | Comportamento verificado com dados reservados |
 | --- | --- | --- |
@@ -209,6 +211,8 @@ python -B scripts/ops/score_local_maturity.py temporary-evidence/chat-a --output
 ```
 
 Cada tarefa começa com uma sessão nova, o projeto com defeito, uma instrução e, para edições, um teste visível. As soluções de referência, os controles negativos e as entradas reservadas ficam fora do projeto do modelo. O turno nativo recebe por padrão 10 chamadas e 180 segundos. O trabalho delegado pode gerar mais requisições. O processo principal concede mais 90 segundos para encerrar. Repita `--task` para selecionar projetos ou omita a opção para executar os doze originais. Uma alteração fora do escopo interrompe a rodada.
+
+Cada requisição corresponde a uma tentativa registrada, inclusive em trabalho delegado. `Repeats` conta repetições do mesmo identificador de chamada no mesmo registro. `Failures` conta falhas de modelo. `Plans` conta os pedidos de planejamento do coordenador, inclusive novas tentativas. As perguntas de execução vêm da entrega da última tarefa salva. Um traço indica dado indisponível. O JSON também separa resumos de contexto e entregas inválidas. Essas contagens não medem cobranças nem abrangem todos os diálogos do console.
 
 - `implementer` mede as edições diretas. A pergunta de leitura sempre usa uma conversa com o explorador.
 - `conversation` exercita a coordenação e a revisão. Sem um revisor independente elegível, a execução local sem interface pode parar em `PENDING`. O laboratório não confirma a revisão da mesma família em nome do usuário. Mesmo com código de saída zero e `PROPOSED`, o agente nativo pode deixar o projeto intacto.

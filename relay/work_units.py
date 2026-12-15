@@ -314,6 +314,20 @@ def narrowed(name, runner, tests):
     return None
 
 
+def _candidate_pytest(tree, unit, python, selectors):
+    """One file, possibly several nodes. Do not discover an unrelated enclosing project's pytest settings."""
+    argv = narrowed('pytest', python, selectors)
+    path = Path(test_file(selectors[0]))
+    configs = ('pytest.ini', '.pytest.ini', 'pytest.toml', '.pytest.toml', 'pyproject.toml', 'tox.ini', 'setup.cfg')
+    # Respect nested suites and configuration the implementer is about to add.
+    if (path.anchor or '..' in path.parts
+            or any(Path(p).name in configs for p in unit.get('target_paths') or [])
+            or any((Path(tree)/folder/name).is_file() for folder in path.parents for name in configs)):
+        return argv
+    # --rootdir alone still lets pytest open ancestor files before resolving the root.
+    return [*argv[:-len(selectors)], '-c', os.devnull, '--rootdir=.', '--confcutdir=.', *selectors]
+
+
 def pytest_scratch(argv, python, tree, *, previous_tree=None):
     """Own a conversation check's temporary root without changing an explicit one."""
     module = argv[1:]
@@ -597,8 +611,7 @@ def checks(config, unit, repository, tree, planned=None):
                 continue
             from .candidate_checks import command as candidate_command
             owned = candidate_command(tree, unit, python, selectors)
-            if owned is not None:
-                found[name] = owned
+            found[name] = owned or _candidate_pytest(tree, unit, python, selectors)
     if config.get('conversation_flow') and not config.get('command_protection'):
         for name, argv in found.items():
             found[name] = pytest_scratch(argv, python, tree)
@@ -1709,11 +1722,14 @@ def apply(root, tree, base, changed, writable):
 
 
 def brief(unit, commands, note, *, references=(), executables=(), host_review=False):
+    verification = ('Check it with the verify tool (' + ', '.join(commands) + ') until it passes, then deliver a short '
+                    'summary of what you changed. ' if commands else
+                    'No checks are registered for this unit. Skip the verify tool. Review the changed files and '
+                    'summarize what you changed and what remains unverified. ')
     lines = [f"Implement one unit of a change in this repository: {unit['title']}",
              'Change only: ' + ', '.join(unit['target_paths']), 'Done when:', *('- ' + c for c in unit['criteria']),
-             'Check it with the verify tool (' + ', '.join(commands) + ') until it passes, then deliver a short '
-             'summary of what you changed. ' + ('The independent auditor will also review any test changes.'
-                 if unit.get('planner_advice') else 'Do not change the checks themselves.')]
+             verification + ('The independent auditor will also review any test changes.'
+                             if unit.get('planner_advice') else 'Do not change the checks themselves.')]
     if unit.get('planner_advice'):
         lines += ['', 'The user has now requested implementation of these saved tasks. Any earlier '
                   'plan-only timing is history, not a current prohibition. Implement the task criteria '
@@ -2698,10 +2714,8 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                     from .candidate_checks import command as candidate_command
                     for rel_test in impacted:
                         cname = 'pytest-impact:' + rel_test
-                        argv_t = narrowed('pytest', py_exec, [rel_test])
                         owned_t = candidate_command(tree, unit, py_exec, [rel_test])
-                        if owned_t is not None:
-                            argv_t = owned_t
+                        argv_t = owned_t or _candidate_pytest(tree, unit, py_exec, [rel_test])
                         if not config.get('command_protection'):
                             argv_t = pytest_scratch(argv_t, py_exec, tree)
                         extra_commands[cname] = argv_t
@@ -2763,6 +2777,8 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                 changed=checked_changes
             if unchanged_candidate:
                 verdict_, reason, was_red = 'INCONCLUSIVE', 'the implementer made no changes to the retained candidate', []
+                if first_failure and repair_kind == 'example_repair':
+                    reason += '. The original example still failed. ' + first_failure['reason']
             elif has_goal_drift:
                 verdict_, reason, was_red = 'INCONCLUSIVE', 'the implementer reported a goal drift', []
             else:
@@ -2779,6 +2795,11 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                 )
                 was_red = ([n for n in already_red(before_for_red, checked_after) if n in after_commands]
                            if (verdict_ == 'NOT_VERIFIED' and before_for_red is not None) else [])
+                if was_red and basis is not None:
+                    # Failing to collect a file absent from the original project is not evidence
+                    # that its new tests used to fail. Retained candidates use the same source basis.
+                    was_red = [n for n in was_red if not any(
+                        basis.get(repository+':'+path, '') is None for path in planned.get(n, ()))]
             if state.get('conversation_flow') and not unchanged_candidate:
                 from .conversation_permissions import paths_allowed
                 if not paths_allowed(changed,unit['target_paths']):

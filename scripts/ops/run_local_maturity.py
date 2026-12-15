@@ -77,6 +77,34 @@ def invoke(cmd, root, env, seconds):
     return result, exit_code, elapsed
 
 
+def journal_counts(session):
+    """Count recorded attempts. A repeat shares a call ID in the same journal, never across workers."""
+    metrics = dict(requests_including_children=0, summary_requests=0, repeat_requests=0,
+                   failed_requests=0, invalid_deliveries=0, plan_requests=0)
+    events = []
+    for journal in session.rglob('journal.jsonl'):
+        seen = set()
+        with journal.open(encoding='utf-8') as stream:
+            for line in stream:
+                event = json.loads(line)['event']
+                kind = event['kind']
+                if kind == 'model_requested':
+                    metrics['requests_including_children'] += 1
+                    if call := event.get('call_id'):
+                        metrics['repeat_requests'] += int(call in seen)
+                        seen.add(call)
+                elif kind == 'context_summary_requested':
+                    metrics['summary_requests'] += 1
+                elif kind == 'model_failed':
+                    metrics['failed_requests'] += 1
+                    metrics['invalid_deliveries'] += int(event.get('code') == 'INVALID_DELIVERY')
+                elif journal.parent == session and kind == 'effect_requested':
+                    name = event['tool_call']['name']
+                    events.append(name)
+                    metrics['plan_requests'] += int(name == 'delegate_plan')
+    return metrics, events
+
+
 def collect(case, directory, deployment, mode, calls, seconds):
     root = directory / 'project'
     root.mkdir()
@@ -103,26 +131,18 @@ def collect(case, directory, deployment, mode, calls, seconds):
     if target:
         cmd += ['--write-path', target, '--verify-command', *project.visible]
     result, exit_code, elapsed = invoke(cmd, root, env, seconds)
-    events = []
-    requests = 0
-    for journal in session.rglob('journal.jsonl'):
-        for line in journal.read_text(encoding='utf-8').splitlines():
-            try:
-                event = json.loads(line)['event']
-            except json.JSONDecodeError:
-                result = {'status': 'ERROR', 'reason': 'INCOMPLETE_JOURNAL'}
-                break
-            if event['kind'] == 'model_requested':
-                requests += 1
-            if journal.parent == session and event['kind'] == 'effect_requested':
-                events.append(event['tool_call']['name'])
+    try:
+        metrics, events = journal_counts(session)
+    except (ValueError, KeyError, TypeError):
+        result = {'status': 'ERROR', 'reason': 'INCOMPLETE_JOURNAL'}
+        metrics, events = {'requests_including_children': None}, []
     after = snapshot(root)
     changed = sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
     record = {
         'case': case, 'deployment': deployment, 'mode': mode if target else 'conversation',
         'fixture_sha256': hashlib.sha256(Path(projects.__file__).read_bytes()).hexdigest(),
         'calls_limit': calls, 'seconds_limit': seconds, 'seconds': elapsed, 'exit': exit_code,
-        'requests_including_children': requests,
+        **metrics,
         'status': result.get('status'), 'reason': result.get('reason'), 'calls': result.get('model_calls'),
         'tools': events, 'changed': changed, 'scope_ok': not (set(changed) - {target}) and (not git or git() == index),
         'instruction': goal + ' ' + rule, 'output': str(result.get('output', ''))[:1600],
@@ -134,6 +154,7 @@ def collect(case, directory, deployment, mode, calls, seconds):
         task = current(load(session)) or {}
         record['stage'] = task.get('stage')
         record['delivery'] = (task.get('delivery') or {}).get('verdict')
+        record['execution_questions'] = (task.get('delivery') or {}).get('execution_questions')
     return record
 
 

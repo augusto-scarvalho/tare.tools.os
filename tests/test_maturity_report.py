@@ -30,7 +30,7 @@ def test_matrix_and_filters_are_stable():
 def test_project_journeys_are_opt_in_and_allow_individual_replay():
     cases = lab.selection(projects=True)
     assert not set(cases) & set(lab.selection())
-    assert len(cases) == 33 and len(lab.REGRESSIONS) == 12
+    assert len(cases) == 36 and len(lab.REGRESSIONS) == 15
     assert len({selector.split('::')[-1] for selector in cases.values()}) == len(cases)
     assert all(len(lab.selection(mode=mode, projects=True)) == 7 for mode in lab.MODES)
     assert set(lab.TASKS).isdisjoint(lab.PROJECTS)

@@ -181,7 +181,7 @@ class OutcomePanel(SupportPanel):
     BINDINGS = [Binding('escape', 'close', 'Back')]
     DEFAULT_CSS = '''
     OutcomePanel .support-body { max-width: 78; max-height: 26; }
-    OutcomePanel #outcome-summary { color: $text-muted; margin-bottom: 1; }
+    OutcomePanel #daily-outcome-summary { height: auto; color: $text-muted; margin-bottom: 1; }
     OutcomePanel #outcome-reason { margin-top: 1; }
     OutcomePanel #outcome-last { margin-top: 1; }
     OutcomePanel #outcome-error { color: $warning; }
@@ -197,7 +197,11 @@ class OutcomePanel(SupportPanel):
         counts, total = report['counts'], report['total']
         last = report['last']
         rate = f" ({counts['tare'] / total:.0%})" if total else ''
-        reasons = ' · '.join(f'{REASONS[k]} {n}' for k, n in report['reasons'].most_common(3))
+        reasons = []
+        for label, key in (('All reasons', 'reasons'), ('Switch reasons', 'switch_reasons')):
+            top = report[key].most_common(3)
+            if top:
+                reasons.append(label + ' · ' + ' · '.join(f'{REASONS[k]} {n}' for k, n in top))
         with Vertical(classes='support-body'):
             with Horizontal(classes='panel-header'):
                 yield Static('Task outcome · local only', classes='panel-title')
@@ -206,7 +210,7 @@ class OutcomePanel(SupportPanel):
                 yield Static(f"Reports {total} · Projects {report['projects']}\n"
                     f"Tare alone {counts['tare']}{rate} · After repair {counts['repair']}\n"
                     f"Codex {counts['codex']} · AGY {counts['agy']} · Other {counts['other']} · Stopped {counts['stopped']}"
-                    + ('\n'+reasons if reasons else ''), id='outcome-summary', markup=False)
+                    + ''.join('\n' + line for line in reasons), id='daily-outcome-summary', markup=False)
                 yield Static('How did this task end? Save once per task.')
                 yield Select([(v, k) for k, v in OUTCOMES.items()], prompt='Choose an outcome', id='outcome-choice')
                 yield Select([(v, k) for k, v in REASONS.items() if k != 'none'],

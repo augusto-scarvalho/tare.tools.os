@@ -13,7 +13,8 @@ def guidance(*, browser):
     from .command_protection import sandbox_available
     text = ('Reuse relevant test_paths and available checks first. Skip examples for wording, docs, or covered '
             'changes. For uncovered behavior give one small plan-level example with synthetic data if available. ')
-    text += ('Use python_examples for a pure function in a planned file, e.g. '
+    text += ('Use python_examples for a pure function in a planned file. Each outer args_json item is one '
+             'positional argument. For a single list use [[20,3]]. For two numbers use '
              '[{"path":"totals.py","function":"net","args_json":"[20,3]","expected_json":"17"}]. '
              if sandbox_available() else 'No sandbox. Omit python_examples. ')
     text += ('For self-contained static index.html use browser_steps, e.g. '
@@ -56,8 +57,10 @@ def browser_check(root, spec):
 
 # The payload is a separate argument. Only this fixed program is executable and only inside
 # the host's sandbox. Distinguish an early sys.exit(0) from a completed comparison.
-_PROGRAM = """import contextlib, json, runpy, sys
+_PROGRAM = """import contextlib, json, os, runpy, sys
 cases = json.loads(sys.argv.pop())
+# -I ignores PYTHONPATH and the working directory. Restore only the sandboxed project root.
+sys.path.insert(0, os.getcwd())
 def canonical(value):
     return json.dumps(value, sort_keys=True, allow_nan=False)
 for i, case in enumerate(cases, 1):
@@ -89,7 +92,9 @@ def python_check(cases, *, root, tree, job, config, unit, deployment, control, s
     argv = [project_python(root), '-I', '-B', '-c', _PROGRAM, json.dumps(cases, separators=(',', ':'))]
     run = None
     try:
-        run = conversation_verifier(control, job, config, deployment, tree, unit,
+        # Ordinary checks resume after review. Their open journal and scratch must
+        # not be shared with this separate verifier while its checks run.
+        run = conversation_verifier(control, Path(job)/'python-examples', config, deployment, tree, unit,
                                     {PYTHON: argv}, read_only=True, cancelled=stop)
         done = run(argv, cwd=tree, timeout=12, stdin=subprocess.DEVNULL, capture_output=True,
                    text=True, errors='replace')
@@ -108,7 +113,10 @@ def python_check(cases, *, root, tree, job, config, unit, deployment, control, s
         for i, case in enumerate(cases, 1):
             if marker.startswith(f'EXAMPLE {i} '):
                 outcome = marker.split()[-1][:60]
-                return 'red', (f'Python example {i} failed for {case["function"]}. '
-                               f'Expected {case["expected_json"]}, observed {outcome}. '
-                               f'Arguments: {case["args_json"]}')
+                args = json.loads(case['args_json'])
+                # Show the same positional call as the sandbox. A list of rows and several
+                # row arguments must never be confused or silently retried as each other.
+                call = case['function'] + '(' + ', '.join(map(repr, args)) + ')'
+                return 'red', (f'Python example {i} failed for {call} ({len(args)} positional arguments). '
+                               f'Expected {case["expected_json"]}, observed {outcome}.')
     return 'inconclusive', 'No complete example result. Check the Python environment and module imports.'

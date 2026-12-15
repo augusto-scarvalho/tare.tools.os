@@ -137,7 +137,9 @@ SPEC = {
             'independently audit the preserved candidate without another implementer call. Does not run when '
             'the demand is only to investigate or plan.',
         'parameters': {'type': 'object', 'properties': {
-            'note': {'type': 'string', 'description': 'Relevant new findings or audit corrections, at most 2000 characters.'},
+            'note': {'type': 'string', 'description': 'Findings or corrections within the plan, at most 2000 characters. '
+                'A note cannot override a saved criterion. If a user answer changes which results are correct, '
+                'call demand with relation=revise and update the plan before implementing. Reuse it for plain approval.'},
             'route': {'type': 'string'},
             'recheck_candidate': {'type': 'boolean', 'description': 'Reuse an unapplied retained candidate; checks and independent audit still must pass. No implementer inference or producer change.'},
             'effort': {'type': 'string', 'enum': ['low', 'medium', 'high', 'xhigh'],
