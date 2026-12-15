@@ -4,6 +4,10 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Exercise an interrupted invoice repair and a follow-up across two packages
+  in the same conversation. Check signed totals, local drafts and the Git index.
+  Replay mixed Python check selection and the local outcome report in the project lab.
+
 - Show reasons for switching tools separately in the optional local task report.
   Reuse existing reports without collecting new data or asking another question.
 

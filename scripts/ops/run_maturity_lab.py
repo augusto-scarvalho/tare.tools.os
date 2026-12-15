@@ -37,6 +37,9 @@ REGRESSIONS = {
     'budget-total': 'tests/test_conversation_wait_clock.py::test_explicit_total_time_grant_preserves_overdraw_and_call_budget',
     'shop-resume-plan': 'tests/test_maturity_lab.py::test_shop_retry_reuses_saved_plan_after_budget_stop',
     'ticket-browser-repair': 'tests/test_acceptance.py::test_ticket_filter_repaired_before_application',
+    '462-mixed-python': 'tests/test_conversation_check_coverage.py::test_selected_script_keeps_its_command_without_a_second_pytest_run[True]',
+    'store-follow-up': 'tests/test_maturity_lab.py::test_store_incident_then_itemized_receipt_after_restart',
+    'switch-reasons': 'tests/test_daily_use.py::test_switch_reasons_exclude_repairs_and_stops_and_follow_undo',
 }
 # Expected stage, new execution permission dialogs and automatic implementation retries.
 ACCEPTANCE = {

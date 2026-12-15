@@ -35,7 +35,9 @@ python -B scripts/ops/run_maturity_lab.py --projects --mode adverse
 python -B scripts/ops/run_maturity_lab.py --task web-tickets --mode resume
 ```
 
-Each project starts with a working environment and a specific defect. Keep the write target narrow so the lab can also catch changes to data, checks and operator files. The complete `--projects` run has **33 expectations**. Fourteen correct deliveries must pass, seven plausible errors must escape the visible example and fail the independent probe, and twelve TARE regression checks must pass. The report counts regressions separately. A mode filter runs just seven cases. A task filter selects one project from either catalog.
+Each project starts with a working environment and a specific defect. Keep the write target narrow so the lab can also catch changes to data, checks and operator files. The complete `--projects` run has **36 expectations**. Fourteen correct deliveries must pass, seven plausible errors must escape the visible example and fail the independent probe, and fifteen TARE regression checks must pass. The report counts regressions separately. A mode filter runs just seven cases. A task filter selects one project from either catalog.
+
+The store regression starts with an incident log and a dirty Git index. It interrupts the first repair after application and resumes it. A second request in the saved conversation adds itemized receipts across two packages. A separate probe checks credits and totals. Both steps must preserve the operator’s drafts and staging. Model responses are scripted.
 
 | Task | Request | Reserved behavior |
 | --- | --- | --- |

@@ -35,7 +35,9 @@ python -B scripts/ops/run_maturity_lab.py --projects --mode adverse
 python -B scripts/ops/run_maturity_lab.py --task web-tickets --mode resume
 ```
 
-Cada projeto começa com um ambiente funcional e um defeito específico. Limitar a escrita a um arquivo permite detectar alterações nos dados, nos testes e nos arquivos do usuário. A rodada completa de `--projects` tem **33 verificações**. Quatorze entregas corretas devem passar, sete erros plausíveis devem escapar do exemplo visível e falhar na verificação independente, e doze testes de regressão do TARE devem passar. O relatório conta as regressões separadamente. O filtro de modo executa apenas sete casos. O filtro de tarefa seleciona um projeto de qualquer uma das duas baterias.
+Cada projeto começa com um ambiente funcional e um defeito específico. Limitar a escrita a um arquivo permite detectar alterações nos dados, nos testes e nos arquivos do usuário. A rodada completa de `--projects` tem **36 verificações**. Quatorze entregas corretas devem passar, sete erros plausíveis devem escapar do exemplo visível e falhar na verificação independente, e quinze testes de regressão do TARE devem passar. O relatório conta as regressões separadamente. O filtro de modo executa apenas sete casos. O filtro de tarefa seleciona um projeto de qualquer uma das duas baterias.
+
+A regressão da loja começa com um registro de incidente e alterações locais no Git. A execução é interrompida após aplicar a correção e retomada. Um segundo pedido na mesma conversa acrescenta recibos detalhados em dois pacotes. Um teste independente confere créditos e totais. As duas etapas devem preservar os rascunhos e a seleção para o próximo commit. As respostas dos modelos são simuladas.
 
 | Tarefa | Pedido | Comportamento verificado com dados reservados |
 | --- | --- | --- |
