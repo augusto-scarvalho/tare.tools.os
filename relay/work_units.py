@@ -369,6 +369,9 @@ def scoped_verifiers(config, unit, repository, tree):
                 # the default first prevents recursion and preserves its origin.
                 without_default = {**config, 'verifiers': {
                     n: v for n, v in config['verifiers'].items() if n != name}}
+                # The recursive call no longer sees the selected commands. Account
+                # for their scripts first, even if that leaves no pytest targets.
+                tests = _runner_paths(tests, config, unit, repository, tree, python)
                 automatic = checks(without_default, {**unit, 'verifiers': [],
                                                     'test_paths': tests}, repository, tree)
                 for base, command in automatic.items():
@@ -428,6 +431,20 @@ def _runs_script(argv, python, path):
     return (len(argv) >= 2 and Path(argv[0]) == Path(python) and not argv[-1].startswith('-')
             and all(flag in ('-I', '-B') for flag in argv[1:-1])
             and Path(argv[-1]) == Path(path))
+
+
+def _runner_paths(paths, config, unit, repository, tree, python):
+    """A selected verifier can cover a script even when other files use pytest."""
+    from .turn_engine import pytest_configured
+    selected = [row['argv'] for name, row in config['verifiers'].items()
+                if name in (unit.get('verifiers') or ()) and row['repository'] == repository]
+    candidates = {t for t in paths if t.endswith('.py') and any(
+        _runs_script(argv, python, t) for argv in selected)}
+    # Discovery of other tests says nothing about this file. Explicit pytest
+    # configuration may change collection, so it remains authoritative.
+    if not candidates or pytest_configured(Path(tree)):
+        return paths
+    return [t for t in paths if t not in candidates or not _standalone_check(tree, t, unit.get('target_paths') or [])]
 
 
 def _standalone_check(tree, path, targets):
@@ -501,6 +518,8 @@ def checks(config, unit, repository, tree, planned=None):
     manual = declared['manual']
     manual_paths = {p for row in manual.values() for p in row.get('paths') or ()}
     tests = [t for t in (unit.get('test_paths') or []) if test_file(t).replace('\\', '/').lstrip('./') not in manual_paths]
+    if config.get('conversation_flow'):
+        tests = _runner_paths(tests, config, unit, repository, tree, python)
     if config.get('conversation_flow') and any(test_file(t).endswith('.py') for t in tests) \
             and not any(e['name'] == 'pytest' for e in ecosystems(Path(tree))):
         if 'pytest-tests' not in found:
@@ -513,16 +532,13 @@ def checks(config, unit, repository, tree, planned=None):
             for target in tests:
                 if not test_file(target).endswith('.py'):
                     continue
-                if _standalone_check(tree, target, unit.get('target_paths') or []):
-                    if any(_runs_script(argv, python, target) for argv in found.values()):
-                        continue
-                    if not configured:
-                        name = 'python-script:' + target
-                        found[name] = [python, '-B', './' + target]
-                        if planned is not None:
-                            planned[name] = [target]
-                        continue
-                fallback.append(target)
+                if not configured and _standalone_check(tree, target, unit.get('target_paths') or []):
+                    name = 'python-script:' + target
+                    found[name] = [python, '-B', './' + target]
+                    if planned is not None:
+                        planned[name] = [target]
+                else:
+                    fallback.append(target)
             add_pytest(fallback)
         tests = [t for t in tests if not test_file(t).endswith('.py')]
     godot_runner = None
