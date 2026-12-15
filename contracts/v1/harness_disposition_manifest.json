@@ -2601,8 +2601,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator views and draft composition; Runtime retains execution authority.",
-      "size_bytes": 58933,
-      "sha256": "fc10fa9f8b158d5cb0c0bb7af87a60a70c03fcc9eec7999513c1317496cc11c0"
+      "size_bytes": 59148,
+      "sha256": "48619657b604484ba54bd4a0f647c97a14dae78b65e83a553fceab882cd19d2c"
     },
     {
       "name": "console_workflows.py",
@@ -4841,8 +4841,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 3173,
-      "sha256": "dcd49e728a0a97639ea52a05ed8288bb572c1b8ea6b8cde8e955f01c9fa50e33"
+      "size_bytes": 3296,
+      "sha256": "e0e380e515502a304255cb00f3f7fe919bba16f11d0be647d8d40af8fc8b5026"
     },
     {
       "name": "acceptance.py",

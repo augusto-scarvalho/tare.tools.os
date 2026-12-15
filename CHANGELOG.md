@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Show reasons for switching tools separately in the optional local task report.
+  Reuse existing reports without collecting new data or asking another question.
+
 - Keep a selected standalone Python script out of the unit and session pytest
   runs even when the project also contains conventional pytest tests. Preserve
   explicit collection settings, test selectors and unrelated checks.

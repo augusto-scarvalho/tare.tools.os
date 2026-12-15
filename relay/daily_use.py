@@ -59,9 +59,10 @@ def summary(project):
     key = _key(project)
     counts = Counter(r['outcome'] for r in rows)
     reasons = Counter(r['reason'] for r in rows if r['reason'] != 'none')
+    switches = Counter(r['reason'] for r in rows if r['outcome'] in ('codex', 'agy', 'other'))
     last = next((r for r in reversed(rows) if r['project'] == key), None)
     return {'total': len(rows), 'projects': len({r['project'] for r in rows}),
-            'counts': counts, 'reasons': reasons, 'last': last}
+            'counts': counts, 'reasons': reasons, 'switch_reasons': switches, 'last': last}
 
 
 def record(project, outcome, reason):
