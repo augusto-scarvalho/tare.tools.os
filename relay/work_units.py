@@ -2790,6 +2790,11 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                 )
                 was_red = ([n for n in already_red(before_for_red, checked_after) if n in after_commands]
                            if (verdict_ == 'NOT_VERIFIED' and before_for_red is not None) else [])
+                if was_red and basis is not None:
+                    # Failing to collect a file absent from the original project is not evidence
+                    # that its new tests used to fail. Retained candidates use the same source basis.
+                    was_red = [n for n in was_red if not any(
+                        basis.get(repository+':'+path, '') is None for path in planned.get(n, ()))]
             if state.get('conversation_flow') and not unchanged_candidate:
                 from .conversation_permissions import paths_allowed
                 if not paths_allowed(changed,unit['target_paths']):

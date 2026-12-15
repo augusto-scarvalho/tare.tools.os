@@ -90,7 +90,7 @@ BROKEN = [sys.executable, '-B', '-c', 'raise SystemExit(3)']
 
 
 def asked_unit(setup, tmp_path, monkeypatch, answer, *, test_paths=(), verdicts=('ACCEPT',), written=True,
-               verifiers=('unit', 'broken')):
+               verifiers=('unit', 'broken'), add_failing_test=False):
     """A conversation unit whose check `broken` fails before any change; `answer` is the user's to the question.
     `written` False: the plan names its tests without writing them (they exist and fail, a bug to fix).
     asked_unit.named holds, per question, whether it said the plan names every failing check."""
@@ -106,12 +106,16 @@ def asked_unit(setup, tmp_path, monkeypatch, answer, *, test_paths=(), verdicts=
     def worker(child, deployment, path, instruction, **kwargs):
         workers.append((child, instruction))
         (Path(child['repositories']['repo'])/'a.py').write_text('value = 2\n')
+        if add_failing_test:
+            (Path(child['repositories']['repo'])/test_paths[0]).write_text('def test_new(): assert False\n')
         return {'status': 'PROPOSED', 'model_calls': 1}
     monkeypatch.setattr(native_agent, 'run_session', worker)
 
-    def check(argv, **kwargs):  # broken always fails, a planned test until it is written; unit always passes
+    def check(argv, **kwargs):
         planned = next((t for t in test_paths if t in argv), None)
-        code = 1 if argv == BROKEN else int(not written or not (Path(kwargs['cwd'])/planned).exists()) if planned else 0
+        code = int(argv == BROKEN)
+        if planned:
+            code = int(add_failing_test or not written or not (Path(kwargs['cwd'])/planned).exists())
         return subprocess.CompletedProcess(argv, code, '', '')
     real = work_units.run_checks
     monkeypatch.setattr(work_units, 'run_checks', lambda tree, commands: ran.append(sorted(commands)) or real(tree, commands))
@@ -198,6 +202,17 @@ def test_a_test_the_plan_writes_is_red_by_construction_and_never_asked_about(set
     assert [a[0] for a in asked] == [['broken']]  # only the check the plan does not write
     assert 'pytest-tests:tests/test_new.py' in workers[0][0]['verifiers']
     assert result['checks_set_aside'] == ['broken']
+
+
+@pytest.mark.parametrize('with_old_failure', [False, True])
+def test_failure_in_a_new_test_is_not_an_existing_project_failure(setup, tmp_path, monkeypatch, with_old_failure):
+    verifiers = ('unit', 'broken') if with_old_failure else ('unit',)
+    result, _, workers, _, audits, _ = asked_unit(setup, tmp_path, monkeypatch, 'once', verifiers=verifiers,
+        test_paths=('test_new.py',), add_failing_test=True)
+    assert workers and not audits and result['verdict'] == 'NOT_VERIFIED'
+    assert 'pytest-tests:test_new.py (exit 1)' in result['checks_after']
+    assert result.get('already_red', []) == (['broken'] if with_old_failure else [])
+    assert 'the checks fail after the change' in result['reason']
 
 
 def test_the_question_is_asked_once_per_turn_and_failing_checks_and_never_headless(tmp_path):

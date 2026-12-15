@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Keep failures in newly created tests blocking delivery without attributing
+  them to the original project, including when a candidate is checked again.
+
 - Show repeated permission questions even when the check and reason are
   identical before and after an edit. Bind answers to one prompt so a stale
   answer cannot decide the next one.
