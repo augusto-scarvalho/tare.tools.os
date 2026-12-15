@@ -128,6 +128,7 @@ Read [AGENTS.md](AGENTS.md) first: it holds the rules every contributor, human o
   and the whole suite nightly ([CI feedback](docs/guides/CI_FEEDBACK.md)).
 - Run the [offline maturity lab](docs/guides/MATURITY_LAB.md) with
   `python -B scripts/ops/run_maturity_lab.py` to exercise project tasks and console journeys.
+  Add `--acceptance` to run the separate checks for planner examples, automatic repairs and permission prompts.
 - CI runs on GitHub-hosted Linux and Windows runners, pull requests from forks included (GitHub asks a maintainer to
   approve a first-time contributor's run). The repository variables `CI_RUNNER_LINUX` and `CI_RUNNER_WINDOWS` move
   it to your own runners; pull requests from forks then skip it.

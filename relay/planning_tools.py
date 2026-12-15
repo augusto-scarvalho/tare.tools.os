@@ -524,8 +524,9 @@ def configure_model(profile):
 
 
 class PlanningTools:
-    def __init__(self, tools, root, state):
+    def __init__(self, tools, root, state, *, interactive=False):
         self.tools, self.root, self.state = tools, Path(root), state
+        self.interactive = interactive
         # Repair the former coordinator-as-planner fallback on resume without
         # rewriting the saved tool schema, system prefix or conversation.
         self.planning = (snapshot()
@@ -850,6 +851,9 @@ class PlanningTools:
                     }
                     for g_name, g_row in detected_gui_checks(self.state['config']).items()
                 }
+                if active['intent'] == 'deliver':
+                    from .acceptance import guidance
+                    task_contract += guidance(browser=self.interactive and not available_gui and not manual_checks)
                 if manual_checks:
                     m['manual_checks'] = manual_checks
                 if available_gui:

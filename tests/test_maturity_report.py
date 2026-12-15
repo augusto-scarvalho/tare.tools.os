@@ -7,6 +7,16 @@ import pytest
 from scripts.ops import run_maturity_lab as lab
 
 
+@pytest.mark.parametrize('questions,repairs,valid', [(1, 1, True), (2, 1, False), (1, 2, False),
+                                                    (True, 1, False), (None, 1, False)])
+def test_browser_prompt_budget(questions, repairs, valid):
+    case = ET.Element('testcase')
+    props = ET.SubElement(case, 'properties')
+    for key, value in dict(stage='DELIVERED', execution_questions=questions, repairs=repairs).items():
+        ET.SubElement(props, 'property', name=key, value=json.dumps(value))
+    assert (lab.assess('browser', case)['result'] == 'passed') is valid
+
+
 def test_matrix_and_filters_are_stable():
     cases = lab.selection()
     assert len(cases) == 39

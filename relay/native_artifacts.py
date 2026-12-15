@@ -5,7 +5,7 @@ from pathlib import Path, PurePosixPath
 import re
 from typing import Literal, get_origin
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 from compute_plane.native_journal import io_path, regular, save_json
 from compute_plane.native_models import encode, object_json
@@ -167,10 +167,58 @@ class GraphTask(Record):
         'mechanical and needs little.'))
 
 
+class BrowserStep(Record):
+    action: Literal['click', 'fill', 'select', 'press', 'reload', 'expect']
+    text: str = Field(default='', max_length=120, description=(
+        'Exact visible text for click or expect, field label for fill/select, key for press. Omit for reload.'))
+    value: str = Field(default='', max_length=120, description='Synthetic input or option label for fill/select only.')
+
+    @model_validator(mode='after')
+    def check_step(self):
+        if bool(self.text.strip()) != (self.action != 'reload') or (
+                self.action not in ('fill', 'select') and self.value):
+            raise ValueError('Give literal text for each browser action except reload. Only fill/select take value.')
+        if self.action == 'press' and self.text not in ('Enter', 'Escape', 'Tab', 'Space', 'ArrowUp', 'ArrowDown',
+                                                        'ArrowLeft', 'ArrowRight'):
+            raise ValueError('Use Enter, Escape, Tab, Space or an arrow key.')
+        return self
+
+
+class PythonExample(Record):
+    path: str = Field(min_length=1, max_length=180, description='Planned .py target containing a pure function.')
+    function: str = Field(pattern=r'^[a-zA-Z][a-zA-Z0-9_]{0,63}$')
+    args_json: str = Field(max_length=512, description='JSON array of positional inputs.')
+    expected_json: str = Field(max_length=512, description='Expected return value encoded as JSON.')
+
+    @model_validator(mode='after')
+    def check_json(self):
+        try:
+            args = json.loads(self.args_json)
+            json.dumps([args, json.loads(self.expected_json)], allow_nan=False)
+        except (ValueError, RecursionError):
+            raise ValueError('Use finite JSON inputs and expected output.') from None
+        if not isinstance(args, list):
+            raise ValueError('args_json must encode an array.')
+        return self
+
+
 class Plan(Proposal):
     steps: list[str] = Field(min_length=1)
     criteria: list[str] = Field(min_length=1)
     tasks: list[GraphTask] = Field(default_factory=list, max_length=32)
+    browser_steps: list[BrowserStep] = Field(default_factory=list, max_length=8, description=(
+        'Optional offline index.html journey for a conversation delivery. End with expect.'))
+    python_examples: list[PythonExample] = Field(default_factory=list, max_length=3, description=(
+        'Optional sandboxed examples for a conversation delivery. Use only for uncovered behavior.'))
+
+    @model_validator(mode='after')
+    def check_examples(self):
+        if self.browser_steps and self.browser_steps[-1].action != 'expect':
+            raise ValueError('End the browser journey with an observable expect step.')
+        targets = {p for task in self.tasks for p in task.target_paths}
+        if any(e.path not in targets or not e.path.endswith('.py') for e in self.python_examples):
+            raise ValueError('Use a planned Python file for each example.')
+        return self
 
 
 class Finding(Record):
@@ -232,6 +280,10 @@ def validate(role, value):
     else:
         from .agent_signals import validate_artifact_signals
         result['signals'] = validate_artifact_signals(role, result['signals'])
+    if role == 'planner':
+        for name in ('browser_steps', 'python_examples'):
+            if name not in value:
+                result.pop(name)  # Keep earlier plan digests stable.
     if role == 'planner' and 'tasks' not in value:
         result.pop('tasks')  # Preserve existing handoff bytes when graph planning is unused.
     elif role == 'planner':

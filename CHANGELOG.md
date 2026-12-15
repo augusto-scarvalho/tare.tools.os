@@ -4,6 +4,11 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Let the conversation planner supply bounded acceptance examples for pure Python functions
+  and offline static pages. Reuse project GUI checks and the existing one-repair limit.
+  Count execution permission requests and test the interaction budget with the maturity lab's
+  `--acceptance` matrix.
+
 - Let projects require a consented GUI check and request one bounded repair before review.
   Preserve both attempts, run verification again and hold delivery when the check cannot run.
   The Pulso lab now supports an opt-in offline browser check with automatic repair.

@@ -130,6 +130,7 @@ Leia primeiro o [AGENTS.md](AGENTS.md), que reúne as regras seguidas aqui por q
   e a suíte inteira toda noite ([CI feedback](docs/guides/CI_FEEDBACK.md)).
 - Execute o [laboratório de maturidade offline](docs/pt-BR/MATURITY_LAB.md) com
   `python -B scripts/ops/run_maturity_lab.py` para testar tarefas de projeto e jornadas do console.
+  Use `--acceptance` para medir à parte os exemplos do planejador, os reparos automáticos e as perguntas de permissão.
 - O CI roda em runners Linux e Windows hospedados pelo GitHub, inclusive para pull requests de forks (o GitHub pede
   que um mantenedor aprove a execução de quem contribui pela primeira vez). As variáveis de repositório
   `CI_RUNNER_LINUX` e `CI_RUNNER_WINDOWS` levam o CI para runners próprios; aí os pull requests de forks o pulam.

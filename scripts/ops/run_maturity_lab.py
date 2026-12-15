@@ -20,6 +20,16 @@ JOURNEYS = {
     'ui-cancel': 'tests/test_console_task_journeys.py::test_cancel_from_tasks_observes_actual_runner_completion',
     'ui-reopen': 'tests/test_flow_journey.py::test_tui_replaces_remaining_work_then_resumes_without_reexecuting_completed_work',
 }
+# Expected stage, new execution permission dialogs and automatic implementation retries.
+ACCEPTANCE = {
+    'simple': ('DELIVERED', 0, 0),
+    'python': ('DELIVERED', 0, 1),
+    'browser': ('DELIVERED', 1, 1),
+    'default': ('DELIVERED', 2, 1),
+    'denied': ('PENDING', 1, 0),
+    'unavailable': ('PENDING', 0, 0),
+}
+PROBES = {key: f'tests/test_acceptance.py::test_planned_acceptance[{key}]' for key in ACCEPTANCE}
 SCHEMA = 'tare.tools/maturity-lab/1'
 
 
@@ -53,6 +63,11 @@ def assess(key, case):
         if name in data:
             return dict(row, result='invalid')
         data[name] = json.loads(prop.get('value'))
+    if key in ACCEPTANCE:
+        observed = (data.get('stage'), data.get('execution_questions'), data.get('repairs'))
+        valid = observed == ACCEPTANCE[key] and all(type(n) is int for n in observed[1:])
+        return {**data, **row, 'verdict': 'delivery' if observed[0] == 'DELIVERED' else 'blocked',
+                'result': 'passed' if valid else 'invalid'}
     task, mode = key.rsplit('-', 1)
     blocked = key == 'python-export-adverse'
     verdict = 'blocked' if blocked else 'rejected' if mode == 'adverse' else 'accepted'
@@ -90,7 +105,7 @@ def summarize(folder, selected, receipt):
                 and bool(rows) and all(row['result'] == 'passed' for row in rows))
     counts = Counter(row['verdict'] for row in rows if row['result'] == 'passed')
     return {'schema': SCHEMA, 'offline': True, 'complete': complete,
-            'scope': 'full' if selected == selection() else 'subset',
+            'scope': 'acceptance' if selected == PROBES else 'full' if selected == selection() else 'subset',
             'platform': platform.system(), 'python': platform.python_version(),
             'seconds': receipt['seconds'], 'exit_code': receipt['exit_code'],
             'scratch_removed': receipt['scratch_removed'], 'unexpected': sorted(by_name),
@@ -119,14 +134,25 @@ def markdown(report):
              f"**{'Complete' if report['complete'] else 'Incomplete'}** · {report['scope']} · "
              f"{passed}/{len(report['cases'])} expectations met · {report['seconds']:.1f} s",
              f"{report['platform']} · Python {report['python']} · revision {report['revision']}", '']
-    lines.extend([
-        'Model replies and reviewer decisions are scripted. Rejections and budget stops are '
-        'negative controls. Count only accepted outputs as successful solutions.', '',
-        f"**{counts.get('accepted', 0)}** accepted · **{counts.get('rejected', 0)}** expected rejections · "
-        f"**{counts.get('blocked', 0)}** expected stops · **{counts.get('interface', 0)}** interface checks", '',
-        '| Case | Test | Task stage | Independent check | Scripted calls | Questions | Seconds |',
-        '| --- | --- | --- | --- | ---: | ---: | ---: |'])
-    fields = ('case', 'result', 'stage', 'verdict', 'scripted_calls', 'execution_questions', 'seconds')
+    if report['scope'] == 'acceptance':
+        lines.extend([
+            'Offline fixtures count actual execution permission dialogs, including plan confirmation. '
+            'Model replies, the sandbox for Python cases, consent choices and reviews are simulated. '
+            'Browser interactions run in Chromium.', '',
+            'Only **default** enables the initial plan dialog. **denied** and **unavailable** must stay pending. '
+            'A repair reuses the same browser permission during the turn.', '',
+            '| Case | Test | Task stage | Questions | Repairs | Seconds |',
+            '| --- | --- | --- | ---: | ---: | ---: |'])
+        fields = ('case', 'result', 'stage', 'execution_questions', 'repairs', 'seconds')
+    else:
+        lines.extend([
+            'Model replies and reviewer decisions are scripted. Rejections and budget stops are '
+            'negative controls. Count only accepted outputs as successful solutions.', '',
+            f"**{counts.get('accepted', 0)}** accepted · **{counts.get('rejected', 0)}** expected rejections · "
+            f"**{counts.get('blocked', 0)}** expected stops · **{counts.get('interface', 0)}** interface checks", '',
+            '| Case | Test | Task stage | Independent check | Scripted calls | Questions | Seconds |',
+            '| --- | --- | --- | --- | ---: | ---: | ---: |'])
+        fields = ('case', 'result', 'stage', 'verdict', 'scripted_calls', 'execution_questions', 'seconds')
     for row in report['cases']:
         lines.append('| ' + ' | '.join(str(row.get(k, '—')) for k in fields) + ' |')
     if not report['complete']:
@@ -149,11 +175,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--task', choices=TASKS)
     parser.add_argument('--mode', choices=MODES)
+    parser.add_argument('--acceptance', action='store_true', help='Measure generated examples and user prompts.')
     parser.add_argument('--list', action='store_true', help='Show selected case IDs and exit.')
     parser.add_argument('--output', type=Path, help='New evidence directory, ignored by Git.')
     parser.add_argument('--baseline', type=Path, help='Compare against report.json from the same selection.')
     args = parser.parse_args(argv)
-    selected = selection(args.task, args.mode)
+    if args.acceptance and (args.task or args.mode):
+        parser.error('--acceptance is a separate matrix. Omit --task and --mode.')
+    selected = PROBES if args.acceptance else selection(args.task, args.mode)
     if args.list:
         print('\n'.join(selected))
         return 0

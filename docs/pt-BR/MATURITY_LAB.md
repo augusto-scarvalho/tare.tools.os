@@ -27,6 +27,34 @@ São **12 tarefas × 3 variantes** e **3 jornadas separadas do console**. O labo
 
 A matriz usa o motor de conversas do TARE com rotas, respostas dos modelos e decisões de auditoria simuladas. As jornadas da interface verificam envio de anexos pela CLI a um serviço local de teste, cancelamento e reabertura de uma sequência revisada sem repetir trabalho concluído. A bateria não mede qualidade de modelos reais, custos de produção, a versão instalada ou a satisfação do usuário. Mantenha os resultados separados de `/outcome` e do piloto de uso real.
 
+## Conferir a entrega e contar interrupções
+
+```powershell
+python -B scripts/ops/run_maturity_lab.py --acceptance
+```
+
+Essa rodada separada mede seis situações. O laboratório simula modelos, decisões de permissão, isolamento de Python e pareceres. Ele usa a conversa nativa, a troca de pedidos e respostas de permissão por arquivo e o Chromium real. O campo `execution_questions` conta pedidos de permissão publicados na chamada de implementação. Autorizações reutilizadas não entram na conta. Perguntas em mensagens de conversa e outras etapas ficam de fora.
+
+| Caso | Perguntas esperadas | Correções automáticas | Resultado esperado |
+| --- | ---: | ---: | --- |
+| Palavra no README | 0 | 0 | Entrega |
+| Cálculo de receita | 0 | 1 | Entrega |
+| Página que perde o pedido ao recarregar | 1 | 1 | Entrega |
+| Mesma página com confirmação do plano | 2 | 1 | Entrega |
+| Navegador recusado | 1 | 0 | Pendente |
+| Isolamento indisponível para um exemplo já planejado | 0 | 0 | Pendente |
+
+Os casos já têm autorização para editar os arquivos e só o quarto usa a confirmação padrão do plano. Uma permissão para o mesmo comando de navegador vale para a correção dentro do turno. A rodada falha se a contagem, a etapa ou o total de correções divergirem. Em uma conversa real, o escopo, as políticas do projeto e a independência da revisão podem exigir outras decisões.
+
+### Como o TARE seleciona exemplos
+
+Peça a mudança normalmente. O planejador recebe orientação para aproveitar os testes existentes e dispensar exemplos em ajustes de texto ou comportamentos já cobertos. Para uma entrega com comportamento sem cobertura, pode incluir exemplos no próprio plano. Isso dispensa editar `.tare/checks.json` ou abrir uma segunda sessão de planejamento.
+
+- **Python.** Até três chamadas de funções puras em arquivos planejados, com argumentos posicionais e resultados em JSON. O TARE compara os resultados em até 12 segundos no isolamento de comandos, sem alternativa de execução direta. Não inicia servidores. Um exemplo pode conferir separadamente as receitas das lojas A e B após um cancelamento.
+- **Página estática.** Até oito passos, terminando em texto visível esperado. O teste pode preencher um campo pelo rótulo, clicar, selecionar uma opção, pressionar uma tecla e recarregar. Ele repete o percurso em 1280 e 360 pixels, confere erros e largura da página e salva capturas. Requer Playwright e Chromium no Python do projeto. O processo de verificação roda sob sua conta, fora do isolamento de comandos, com a autorização de interface habitual. O navegador usa um contexto offline com até 32 arquivos estáticos do plano e das fontes citadas, totalizando até 8 MiB, incluindo `index.html`. Se houver verificação de interface do projeto, ela tem preferência. Um jogo em canvas ou uma aplicação com servidor pode exigir um teste próprio.
+
+O TARE executa os exemplos na cópia privada depois dos testes normais. Uma falha observada pode gerar uma única correção automática compartilhada com os testes de interface, seguindo os limites abaixo. Se um teste planejado não puder ser executado, a entrega fica pendente. Depois de resolver a causa, use `/recheck` para repetir as verificações da versão guardada. Os exemplos verificam apenas os comportamentos descritos e passam pela revisão normal.
+
 ## Repetir e comparar
 
 ```powershell

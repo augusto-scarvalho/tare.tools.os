@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 484,
+  "total_modules": 486,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -2651,8 +2651,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 54562,
-      "sha256": "445a51b8cfc9bf71252e1fb9b61d41c906251e58ad7543d6219cec0cb9416e59"
+      "size_bytes": 55007,
+      "sha256": "c6a3a383ce84842036acdc4d6b6011dbd0a1c349d7eaf8e0256e6f086ff9c1d1"
     },
     {
       "name": "conversation_recheck.py",
@@ -2691,8 +2691,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 194626,
-      "sha256": "27753a5fed01e1765c3110ac3e8fb6fe5b17039cd66b4722c2bdae2e13a9c568"
+      "size_bytes": 196612,
+      "sha256": "7c90c3da9b9a45ef692d28e92efa5a99b532f2c3e09f7342715531bdc6add669"
     },
     {
       "name": "conversation_workspace.py",
@@ -3241,8 +3241,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 167879,
-      "sha256": "cb072798644e5a6319ce7ad5b67892e6bd82f52c660ffdd0cd27d9feb19e7ed4"
+      "size_bytes": 167925,
+      "sha256": "7b945a3d7d43d9ed6c40231b3e7dab4c70f63f6379d346c8125bc1997baf78ec"
     },
     {
       "name": "native_artifacts.py",
@@ -3251,8 +3251,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 23431,
-      "sha256": "eebbedaa38a63baee05bd7dae98ba806b6271068cedec9bf294e0b26c2a5e528"
+      "size_bytes": 26403,
+      "sha256": "1289887c2b7530789873d2ddff0c9a9a4c464cfc73bbd8cc838d5dd5f6203ed7"
     },
     {
       "name": "native_attachments.py",
@@ -3741,8 +3741,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 86072,
-      "sha256": "dfab031cf5f608079fa332a9d260b2b2c3047ef9cfb5c2ad883752c40b5dfb7a"
+      "size_bytes": 86352,
+      "sha256": "d4c680a20ba529394b1e25fbc54ef7b995a1f74ba8c42b04e55ba39f9ce76bb2"
     },
     {
       "name": "project_admission.py",
@@ -4681,8 +4681,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 196029,
-      "sha256": "9400580b3c210fe9e52aab8a56728412d0f7860a95097f162deab7456e56c2df"
+      "size_bytes": 198434,
+      "sha256": "4a2ec6b4e1f1872873d2040be77f57c0ab177e9660d2639184002858892d584e"
     },
     {
       "name": "worker_wait.py",
@@ -4843,6 +4843,26 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 3173,
       "sha256": "dcd49e728a0a97639ea52a05ed8288bb572c1b8ea6b8cde8e955f01c9fa50e33"
+    },
+    {
+      "name": "acceptance.py",
+      "path": "tare.tools.os/relay/acceptance.py",
+      "summary": "Bind planner examples to a private candidate and evaluate sandboxed Python cases",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 6340,
+      "sha256": "4382e60b14f36fdd5ae876ad97249e0d36d16ec0b5165d457ea98186b4525442"
+    },
+    {
+      "name": "browser_acceptance.py",
+      "path": "tare.tools.os/relay/browser_acceptance.py",
+      "summary": "Run bounded offline browser journeys for static project candidates with desktop consent",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 4796,
+      "sha256": "79571bd19036949eaceca01321e9db56d09ba4780f8feea28bfc9539a7da8dc6"
     }
   ]
 }

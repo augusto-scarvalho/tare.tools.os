@@ -466,7 +466,7 @@ def delivery_view(value, *, config=None, unit=None):
                                   'reason', 'files', 'route', 'checks', 'suite',
                                   'checks_before', 'checks_after', 'gui_checks', 'already_red', 'checks_set_aside', 'needs', 'route_class', 'kind', 'class_source', 'kinds', 'critical', 'effort', 'effort_from', 'review_edits', 'source_state', 'implementer_report',
                                   'verification', 'summary', 'remaining', 'next', 'folder_access_request','last_attempt','implementation_stop',
-                                  'gui_repair', 'pending_gui_checks',
+                                  'gui_repair', 'pending_gui_checks', 'acceptance', 'example_repair', 'execution_questions',
                                   'checks_proposal_outcome', 'goal_drift', 'goal_drift_stop', 'out_of_scope_blockers') if k in value}
     if value.get('split_units'):
         result['split_units'] = [
@@ -628,6 +628,10 @@ def delivery_view(value, *, config=None, unit=None):
         result['next'] = (result.get('next', '') +
             ' .tare/checks.json was saved by the user; if checks failed due to missing/wrong check config and the '
             'candidate is preserved, you can reverify with implement(recheck_candidate=true).').strip()
+    if result.get('acceptance') and result.get('applied'):
+        result['next'] = (result.get('next', '') + ' Briefly summarize the acceptance results. '
+                          'project_checks means the project GUI checks took precedence. Only claim the cases '
+                          'the host actually ran. Keep raw logs and step lists for follow-up questions.').strip()
     return result
 
 
@@ -766,6 +770,9 @@ def delivery_recovery(delivery):
         if audit.get('failure_code') in ('INVALID_DELIVERY', 'DEADLINE', 'MODEL_FAILURE') and delivery.get('candidate'):
             action = 'Review did not finish. Check the cause and budget before using /recheck on the saved candidate.'
             command = '/recheck'
+    elif (latest.get('acceptance') or {}).get('python') == 'inconclusive' and delivery.get('candidate'):
+        action = 'Python examples incomplete. Check the sandbox and project environment, then use /recheck.'
+        command = '/recheck'
     elif latest.get('pending_gui_checks') and delivery.get('candidate'):
         checks = ', '.join(latest['pending_gui_checks'])
         if latest.get('verdict') == 'INCONCLUSIVE':
@@ -851,7 +858,7 @@ def _unchanged_out_of_scope_blocker(config, task, plan, previous):
 def retained_delivery(output):
     result={k:output[k] for k in ('verdict','applied','files','reason','route','receipt','targets',
         'source_state','candidate','worker','folder_access_request','implementer_report','implementation_stop',
-        'handoff_index','scope_needed','checks_proposal_outcome','goal_drift','goal_drift_stop','gui_repair','pending_gui_checks',
+        'handoff_index','scope_needed','checks_proposal_outcome','goal_drift','goal_drift_stop','gui_repair','pending_gui_checks','acceptance','example_repair','execution_questions',
         'out_of_scope_blockers','out_of_scope_blocker_state','split_deliveries','active_split_unit') if k in output}
     if output.get('audit'):
         # The labels are kept as well: confirm_apply's refusal has no review session to classify again (labelled).
@@ -1153,6 +1160,9 @@ def task_plan(root, config, task, result, *, parent=None, chosen=None):
             unit['test_paths'].append(path)
     from .candidate_checks import admit
     admit(config['repositories'][repository],unit)
+    if task['intent'] == 'deliver' and (plan.get('browser_steps') or plan.get('python_examples')):
+        from .acceptance import compile_plan
+        unit['acceptance'] = compile_plan(plan, unit)
     proposal = {'units': [unit], 'criteria': plan['criteria']}
     executable = {**config, 'conversation_flow': True,
                   'verifiers': {**config['verifiers'], **detected_checks(config), **host_checks(config, unit)}}
@@ -1667,6 +1677,11 @@ class ConversationTools:
         return {'goal_drift': goal_drifts, 'blockers': blockers, 'checks': checks_outcome}
 
     def execute(self, request, control):
+        from .conversation_permissions import count_questions
+        with count_questions() as questions:
+            return self._execute(request, control, questions)
+
+    def _execute(self, request, control, questions):
         from tare_tools_agent_runtime import EffectResult
         def refused(reason, *, context=False, **details):
             result = {'reason': str(reason)[:700], **details}
@@ -2359,6 +2374,8 @@ class ConversationTools:
                 from .native_agent import read_json
                 payload = read_json(artifact, 65536)['payload']
                 advice=deepcopy({k: payload[k] for k in ('steps', 'tasks', 'sources')})
+                if execution_unit.get('acceptance'):
+                    advice['acceptance'] = execution_unit['acceptance']
                 for planned_task in advice['tasks']:
                     if all(c in execution_unit['criteria'] for c in planned_task.get('criteria',[])):
                         planned_task.pop('criteria',None)  # already present in the complete Done-when list
@@ -2424,6 +2441,12 @@ class ConversationTools:
                             su['verification_contract'] = contract
                             su['verification_contract_digest'] = hashlib.sha256(encode(contract).encode()).hexdigest()
                         su['proof_paths'] = proof_paths(config, plan['unit'] if is_final else su, plan.get('sources', []))
+                        if execution_unit.get('acceptance'):
+                            # Function examples stay with their owner. The page needs the integrated application.
+                            checks = execution_unit['acceptance']
+                            examples = [e for e in checks.get('python', ()) if e['path'] in su['target_paths']]
+                            su['acceptance'] = {**({'python': examples} if examples else {}),
+                                                **({'browser': checks['browser']} if is_final and 'browser' in checks else {})}
                         su_advice = deepcopy(advice)
                         tkeys = set((split_meta.get(su['key']) or {}).get('task_keys') or ())
                         if tkeys:
@@ -2553,6 +2576,7 @@ class ConversationTools:
                         output['source_state'] = source_state(self.state['config'], output['targets'])
                     if needed := audit_scope(output, plan['unit']):
                         output['scope_needed'] = needed
+                    output['execution_questions'] = len(questions)
                     retained = retained_delivery({**output, 'split_deliveries': split_deliveries,
                                                   **({'active_split_unit': active_failed_key} if active_failed_key else {})})
                     if (not output.get('applied') and not output.get('candidate') and not output.get('worker')
@@ -2639,6 +2663,7 @@ class ConversationTools:
                         output['source_state'] = source_state(self.state['config'], output['targets'])
                     if needed := audit_scope(output, plan['unit']):
                         output['scope_needed'] = needed
+                    output['execution_questions'] = len(questions)
                     retained = retained_delivery(output)
                     if (not output.get('applied') and not output.get('candidate') and not output.get('worker')
                             and previous.get('candidate')):

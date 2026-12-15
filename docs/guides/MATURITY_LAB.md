@@ -27,6 +27,34 @@ There are **12 tasks × 3 variants** and **3 separate console journeys**. The la
 
 The matrix calls TARE's native conversation engine with scripted routing, model replies and audit decisions. The separate UI journeys cover sending attachments through the CLI to a local loopback fixture, cancelling a run and reopening a revised sequence without repeating completed work. The matrix does not measure live model quality, production costs, the installed release or user satisfaction. Keep it separate from `/outcome` and the real-use pilot.
 
+## Check delivery and count interruptions
+
+```powershell
+python -B scripts/ops/run_maturity_lab.py --acceptance
+```
+
+This separate run measures six scenarios. It scripts the models, consent decisions, Python sandbox and review outcomes. It exercises the native conversation, the file-based permission handshake and real Chromium. The `execution_questions` field counts permission requests actually published during the implementation call. Reused grants, conversational questions and other phases are excluded.
+
+| Case | Expected questions | Automatic repairs | Expected outcome |
+| --- | ---: | ---: | --- |
+| README typo | 0 | 0 | Delivered |
+| Revenue calculation | 0 | 1 | Delivered |
+| Page loses the order on reload | 1 | 1 | Delivered |
+| Same page with plan confirmation | 2 | 1 | Delivered |
+| Browser permission declined | 1 | 0 | Pending |
+| Sandbox unavailable for a planned example | 0 | 0 | Pending |
+
+All cases have edit authority and only the fourth uses the default plan confirmation. One grant covers the same browser command on a repair within the turn. A mismatch in dialog count, stage or repairs fails the run. In a real conversation, scope, project policy and review independence may require other decisions.
+
+### How TARE selects examples
+
+Ask for a change normally. The planner is directed to reuse relevant project checks and skip examples for wording or covered behavior. When a delivery has uncovered behavior, it can include examples in the plan itself. This requires neither a `.tare/checks.json` edit nor an extra planning session.
+
+- **Python.** Up to three calls to pure functions in planned files with JSON positional inputs and expected results. TARE compares the results in the command sandbox with a 12-second limit and no direct fallback. It does not start servers. For instance, check the revenue of shops A and B separately after a cancellation.
+- **Static page.** Up to eight steps ending in an expected visible string. A journey may fill a labeled field, click, select an option, press a key and reload. It runs at 1280 and 360 pixels, checks page errors and horizontal overflow, and saves screenshots. Requires Playwright and Chromium in the project's Python environment. The checker runs as the user outside the command sandbox, with the usual GUI authorization. The browser uses an offline context with up to 32 static files from the plan and cited sources, up to 8 MiB total, including `index.html`. Project GUI checks take precedence. A canvas game or a server-backed application may need dedicated checks.
+
+TARE runs examples on the private candidate after the ordinary checks. A behavioral failure can trigger one automatic repair shared with GUI checks, subject to the limits below. If a planned check cannot run, delivery stays pending. Resolve the cause, then use `/recheck` to verify the retained candidate. Examples cover only the stated behavior. The normal review still applies.
+
 ## Repeat and compare
 
 ```powershell

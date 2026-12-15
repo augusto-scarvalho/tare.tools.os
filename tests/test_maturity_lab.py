@@ -247,8 +247,10 @@ document.body.innerText = [money(net), paid.length, money(sum(paid) / paid.lengt
     config.update(writable={'repo': [target]}, verifiers={'unit': {'repository': 'repo',
         'argv': [sys.executable, '-I', '-B', '-c', 'from pathlib import Path; assert Path("index.html").is_file()']}})
     profile = deployment()
+    # A project verifier takes precedence even when a planner suggests another browser journey.
+    suggested = {'browser_steps': [{'action': 'expect', 'text': '69 payments'}]} if scenario == 'repaired' else {}
     run, steps, order, children = roles(profile, goal, target, original[target], final,
-                                       monkeypatch, root, original, first_candidate=first)
+                                       monkeypatch, root, original, first_candidate=first, examples=suggested)
     prompts = []
 
     def decide(name, argv, description, **kwargs):
@@ -272,6 +274,9 @@ document.body.innerText = [money(net), paid.length, money(sum(paid) / paid.lengt
         assert receipt['rungs'][0]['gui_checks']['screen']['status'] == 'red'
         assert receipt['rungs'][1]['repair_of'] == receipt['result']['gui_repair']['initial_patch_sha256']
         assert task['delivery']['gui_repair']['checks'] == ['screen']
+    if suggested:
+        assert task['delivery']['acceptance'] == {'browser': 'project_checks'}
+        assert set(receipt['result']['gui_checks']) == {'screen'}
     if scenario == 'browser':
         images = [img for row in receipt['rungs'] for img in row['gui_checks']['screen']['artifacts']]
         assert len({img['saved_path'] for img in images}) == 8
