@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Replay the ticket dashboard's false positive in Chromium. Verify that a planned team
+  filter catches the same defect before application and reuses permission for one repair.
+
 - Specify the unsigned refund convention in the monthly closing task so its input matches
   the reserved test data.
 

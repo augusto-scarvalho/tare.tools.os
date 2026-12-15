@@ -145,20 +145,24 @@ def check_read(config, custody, root, mode, record, monkeypatch):
     assert accepted == (mode != 'adverse')
 
 
-def roles(profile, goal, target, before, after, monkeypatch, root, original, *, first_candidate=None, examples=None):
+def roles(profile, goal, target, before, after, monkeypatch, root, original, *, first_candidate=None,
+          examples=None, references=()):
     source = {'repository': 'repo', 'path': target, 'sha256': sha256(before).hexdigest()}
     plan = {'summary': goal, 'steps': [goal], 'criteria': [goal], 'sources': [source], 'remaining': [],
             'tasks': [{'key': 'fix', 'title': 'Repair the example', 'summary': goal, 'cluster': 'pilot',
                        'priority': 'P2', 'target_paths': [target], 'criteria': [goal], 'depends_on': [],
                        'test_paths': [], 'verifiers': ['unit']}]}
     plan.update(examples or {})
+    for path in references:
+        plan['sources'].append({'repository': 'repo', 'path': path, 'sha256': sha256(original[path]).hexdigest()})
     steps = [('demand', {'intent': 'deliver', 'relation': 'new', 'objective': goal, 'criteria': [goal]}),
              ('delegate_plan', {'instruction': goal}), ('implement', {}),
              ('tare_deliver', {'summary': 'Reviewed the example.'})]
     read = ('read', {'repository': 'repo', 'path': target})
     review_source = {'repository': 'candidate', 'path': target, 'sha256': sha256(after).hexdigest()}
     children = {
-        'planner': Client(steps=[read, ('tare_deliver', plan)]),
+        'planner': Client(steps=[read, *(('read', {'repository': 'repo', 'path': p}) for p in references),
+                                 ('tare_deliver', plan)]),
         'implementer': Client(steps=[read, ('edit', {**source, 'search': before.decode(), 'replace': after.decode()}),
             ('verify', {'name': 'unit'}), ('tare_deliver', {'summary': 'Changed the requested file.'})]),
         # The reviewer deliberately accepts a plausible but wrong solution in adverse runs.

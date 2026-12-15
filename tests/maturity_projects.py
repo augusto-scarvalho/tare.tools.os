@@ -29,6 +29,8 @@ def fixture(case, root, browser=None, *, execute=None):
     if case == 'docs-read':
         write(root, 'shipping.py', 'def free(total):\n    return total >= 50\n')
         return None
+    if case == 'web-tickets':
+        return ticket_dashboard(root, browser)
     if case.startswith('web-'):
         return web(root, browser, keyboard=case == 'web-keyboard')
     if case == 'docs-links':
@@ -527,3 +529,86 @@ console.log(JSON.stringify(result));
                    lambda: json.loads(execute(root, [node, '-e', workload])),
                    [['b:2'], ['b:2'], True, ['a:5', 'b:2']],
                    [['b:2'], ['a:4', 'b:2'], True, ['a:5', 'b:2']])
+
+
+def ticket_dashboard(root, browser):
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Requires Node.js')
+    goal = ('Fix overdue(rows, team, rules) in metrics.js for the ticket dashboard. Return IDs of open '
+            'tickets strictly above their configured age limit. Only urgent and normal are priorities. '
+            'Match the exact team or * for all, highest overdue minutes first, input order on ties. '
+            'Keep the browser and CommonJS entry points and leave all inputs untouched.')
+    write(root, 'index.html', """<!doctype html><meta name="viewport" content="width=device-width">
+<label for="team">Team</label><select id="team"><option>*</option><option>Web</option><option>Shop</option>
+<option>Empty</option></select><output id="late"></output>
+<script src="metrics.js"></script>
+<script>
+const rules = {urgent:15, normal:90, pageSize:15};
+const rows = [
+  {id:'A', team:'Shop', status:'open', priority:'urgent', age:22},
+  {id:'B', team:'Web', status:'open', priority:'normal', age:97},
+  {id:'C', team:'Web', status:'open', priority:'pageSize', age:180},
+  {id:'D', team:'Web', status:'done', priority:'normal', age:200}
+];
+const team = document.querySelector('#team');
+function render() {
+  document.querySelector('#late').textContent = overdue(rows, team.value, rules).join(', ') || 'Clear';
+}
+team.onchange = render;
+render();
+</script>
+""")
+    write(root, 'verify.cjs', """const overdue = require('./metrics.js');
+const ticket = {id:'X', team:'A', status:'open', priority:'urgent', age:17};
+require('node:assert/strict').deepEqual(overdue([ticket], 'A', {urgent:15,normal:90}), ['X']);
+""")
+    head = 'function overdue(rows, team, rules) {\n'
+    tail = "}\nif (typeof module !== 'undefined') module.exports = overdue;\n"
+    before = head + '  return [];\n' + tail
+    repair = head + """  const late = r => r.age - rules[r.priority];
+  return rows.filter(r => r.status === 'open' && (team === '*' || r.team === team)
+    && ['urgent','normal'].includes(r.priority) && late(r) > 0)
+    .sort((a,b) => late(b) - late(a)).map(r => r.id);
+""" + tail
+    decoy = repair.replace("['urgent','normal'].includes(r.priority)",
+                            'Object.prototype.hasOwnProperty.call(rules, r.priority)')
+
+    def probe():
+        # Serve only fixture HTML and the candidate. An extra batch is never in the model's project.
+        origin = 'https://tickets.invalid/'
+        def serve(route):
+            name = {origin: 'index.html', origin + 'metrics.js': 'metrics.js'}.get(route.request.url)
+            if not name:
+                return route.abort()
+            route.fulfill(body=(root/name).read_bytes(),
+                          content_type='text/html' if name == 'index.html' else 'text/javascript')
+
+        result = []
+        for width in (360, 1280):
+            page = browser.new_page(offline=True, viewport={'width': width, 'height': 640},
+                                    service_workers='block', accept_downloads=False)
+            try:
+                page.set_default_timeout(4000)
+                page.route('**/*', serve)
+                page.goto(origin)
+                labels = []
+                for team in ('*', 'Web', 'Empty', 'Shop'):
+                    page.get_by_label('Team', exact=True).select_option(label=team)
+                    labels.append(page.locator('output').inner_text())
+                extra = page.evaluate("""() => {
+                  const batch = Object.freeze([
+                    {id:'E', team:'Web', status:'open', priority:'normal', age:50},
+                    {id:'F', team:'Web', status:'open', priority:'urgent', age:27},
+                    {id:'G', team:'Web', status:'open', priority:'normal', age:66},
+                    {id:'H', team:'Web2', status:'open', priority:'urgent', age:60}
+                  ].map(Object.freeze));
+                  return overdue(batch, 'Web', Object.freeze({urgent:20, normal:50}));
+                }""")
+                result.append([labels, extra])
+            finally:
+                page.close()
+        return result
+    return Project(goal, 'metrics.js', before, repair, decoy, [node, 'verify.cjs'], probe,
+                   [[['A, B', 'B', 'Clear', 'A'], ['G', 'F']]] * 2,
+                   [[['C, A, B', 'C, B', 'Clear', 'A'], ['G', 'F']]] * 2)

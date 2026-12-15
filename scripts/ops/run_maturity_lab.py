@@ -14,7 +14,8 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[2]
 TASKS = ('python-sum', 'python-export', 'node-pages', 'node-retry', 'web-width', 'web-keyboard',
          'godot-inventory', 'godot-save', 'docs-links', 'docs-read', 'git-contract', 'git-migration')
-PROJECTS = ('shop-cancel', 'office-close', 'home-restore', 'git-invoice', 'offline-sync', 'godot-checkpoint')
+PROJECTS = ('shop-cancel', 'office-close', 'home-restore', 'git-invoice', 'offline-sync', 'godot-checkpoint',
+            'web-tickets')
 ALL_TASKS = TASKS + PROJECTS
 MODES = ('normal', 'resume', 'adverse')
 JOURNEYS = {
