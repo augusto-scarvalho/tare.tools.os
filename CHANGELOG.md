@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Exercise quitting during launch at the actual launch boundary and wait for
+  child cancellation and the final checkpoint before closing the test screen.
+
 - Resolve project imports in Python acceptance examples from the sandboxed
   candidate root while continuing to ignore the caller's Python search path.
 

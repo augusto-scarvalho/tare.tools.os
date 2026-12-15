@@ -285,16 +285,21 @@ def test_controls_wait_for_saved_session_selection_refresh(tmp_path,monkeypatch)
 def test_quit_during_launch_still_cancels_child(tmp_path,monkeypatch):
     monkeypatch.setattr('relay.native_agent.session_root',lambda:tmp_path/'custody')
     async def scenario():
-        backend=FakeBackend();gate=asyncio.Event();original=backend.launch
+        backend=FakeBackend();gate=asyncio.Event();entered=asyncio.Event();original=backend.launch
         async def launch(*args):
+            entered.set()
             await gate.wait();return await original(*args)
         backend.launch=launch
         app=WorkConsole(tmp_path,backend=backend)
         async with app.run_test(size=(130,44)) as pilot:
             await pilot.pause();app.query_one('#prompt',TextArea).load_text('Task')
-            app.execute(False);await pilot.pause();app.action_quit()
-            gate.set();await pilot.pause()
-            assert backend.cancelled==1
+            app.execute(False)
+            await asyncio.wait_for(entered.wait(),timeout=10)
+            app.action_quit()
+            gate.set()
+            # Keep the screen mounted through the worker's final session checkpoint.
+            await asyncio.wait_for(app.workers.wait_for_complete(),timeout=10)
+            assert backend.cancelled==1 and backend.process.returncode==2
     asyncio.run(scenario())
 
 
