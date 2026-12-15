@@ -866,6 +866,8 @@ def judged(ask):
         answer = ask()
         value = {'choice': answer['choice'], 'probabilities': answer['probabilities'],
                  'model': answer['model_identity']['model'], 'input_tokens': answer['usage']['input_tokens']}
+        if 'scores' in answer:
+            value['scores'] = answer['scores']
     except Exception as exc:  # ponytail: a shadow never fails the turn; the reason is kept
         value = {'failure': str(exc)[:120]}
     value['ms'] = round((datetime.now(timezone.utc) - started).total_seconds() * 1000)
@@ -900,13 +902,36 @@ def jev_shadow(text, observed):
     return row if judge_log('jev-shadow', row) else None
 
 
-def judges(request, local=True, timeout=10, *, model=None):
+def _with_nouls(request, questions, *, model, key, timeout):
+    """Keep a valid intent decision even if an optional score is missing. Never retry the batch."""
+    from compute_plane import jev_choice_worker as worker
+    payload = worker.body(request, model)
+    payload['questions'].update({name: {'type': 'noul', 'instructions': question}
+                                 for name, question in questions.items()})
+    if len(json.dumps(payload, ensure_ascii=False).encode()) > 8192:
+        return worker.assess(request, key=key, model=model, timeout=timeout)
+    response = worker.post(payload, key=key, base_url=worker.BASE_URL, timeout=timeout)
+    answer = worker.answer(request, response)
+    scores = {}
+    for name in questions:
+        item = response['answers'].get(name)
+        if not isinstance(item, dict) or item.get('type') != 'noul':
+            return answer
+        p = item.get('noul')
+        if type(p) not in (int, float) or not 0 <= p <= 1:
+            return answer
+        scores[name] = p
+    return {**answer, 'scores': scores}
+
+
+def judges(request, local=True, timeout=10, *, model=None, nouls=None):
     """{'jev': …, 'local': …}: hosted Jev when TYPESAFE_API_KEY is set (the request goes to TypeSafe) and the
     resident local judge while loaded and idle, each a judged() value; {} when neither is available.
     TARE_JEV_SHADOW=off disables every judge call. `local=False` asks Jev alone: the local judge answers one
     request at a time (about 4.5 per second at 1 to 16 concurrent, 2026-10-04), so it serves single decisions,
     not exploration's dozens of candidates. `model` optionally pins only the hosted judge;
-    local-only/disabled launch policy still applies, and a different returned model is unavailable."""
+    local-only/disabled launch policy still applies, and a different returned model is unavailable.
+    Optional yes/no questions share the hosted choice request. Local judges still see just the choice."""
     if os.environ.get('TARE_JEV_SHADOW', '').lower() == 'off':
         return {}
     from .environment import decides
@@ -920,7 +945,10 @@ def judges(request, local=True, timeout=10, *, model=None):
     if key and decides('jev'):
         from compute_plane.jev_choice_worker import assess
         def hosted():
-            answer = assess(request, key=key, timeout=timeout, **({'model': model} if model else {}))
+            if nouls:
+                answer = _with_nouls(request, nouls, model=model, key=key, timeout=timeout)
+            else:
+                answer = assess(request, key=key, timeout=timeout, **({'model': model} if model else {}))
             if model and answer['model_identity'].get('model') != model:
                 raise ValueError('ASSESSMENT_CHECKPOINT_CHANGED')
             return answer

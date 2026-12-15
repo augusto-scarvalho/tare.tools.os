@@ -711,8 +711,13 @@ def assess_intent(root, state, intent):
     except ValueError as error:
         return {'status': 'UNDERSTOOD', 'assessment': {'source': 'coordinator', 'failure': str(error)}}
     from .turn_engine import deciding
-    verdicts = judges(request, local=False, timeout=2, model=INTENT_JEV_MODEL)
+    from .delivery_triage import QUESTIONS, document
+    target = document(initial) if intent == 'deliver' and not task and not recent else None
+    verdicts = judges(request, local=False, timeout=2, model=INTENT_JEV_MODEL,
+                      **({'nouls': QUESTIONS} if target else {}))
     answer = deciding(verdicts) or {'source': 'coordinator'}
+    if target and answer.get('scores'):
+        answer = {**answer, 'document': target}
     if 'choice' not in answer:
         failures = {name: value['failure'] for name, value in verdicts.items() if value.get('failure')}
         if failures: answer['unavailable'] = failures
@@ -1402,7 +1407,6 @@ class ConversationTools:
             task = {'id': 'task-'+uuid4().hex[:12], 'objective': objective, 'criteria': criteria,
                     'intent': intent, 'intent_input': self.input_id(), 'stage': 'DISCOVERY', 'question': question,
                     **({'kinds': kinds} if kinds else {})}
-            if assessment: task['interpretation'] = assessment
             value['tasks'].append(task); value['current'] = task['id']
         elif relation == 'revise':
             if task.get('delivery') and task.get('intent_input') == self.input_id():
@@ -1465,6 +1469,8 @@ class ConversationTools:
                         task['planning_revision'] = task.get('planning_revision', 0)+1
                         task['planning_revision_input'] = self.input_id()
                 task['stage'] = 'PLANNED' if task.get('plan') else 'DISCOVERY'
+        if assessment:
+            task['interpretation'] = assessment
         if question:
             if task['stage'] != 'WAITING_INPUT': task['waiting_from'] = task['stage']
             task.update(stage='WAITING_INPUT', question_input=self.input_id())

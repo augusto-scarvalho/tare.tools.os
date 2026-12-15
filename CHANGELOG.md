@@ -4,6 +4,10 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Shorten the first planning brief for a localized copy edit in one named document.
+  Two optional scope questions share the hosted Jev intent request. Missing or uncertain
+  scope keeps standard planning without asking the user to classify the task.
+
 - Let the conversation planner supply bounded acceptance examples for pure Python functions
   and offline static pages. Reuse project GUI checks and the existing one-repair limit.
   Count execution permission requests and test the interaction budget with the maturity lab's

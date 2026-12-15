@@ -46,6 +46,24 @@ Essa rodada separada mede seis situações. O laboratório simula modelos, decis
 
 Os casos já têm autorização para editar os arquivos e só o quarto usa a confirmação padrão do plano. Uma permissão para o mesmo comando de navegador vale para a correção dentro do turno. A rodada falha se a contagem, a etapa ou o total de correções divergirem. Em uma conversa real, o escopo, as políticas do projeto e a independência da revisão podem exigir outras decisões.
 
+### Planejamento de um pequeno ajuste de texto
+
+O caso do README simula uma resposta do Jev hospedado. O teste verifica se a mesma requisição
+sobre a intenção também pergunta se a edição afeta um único trecho e se preserva o sentido.
+O TARE só encurta a instrução na primeira tentativa de planejar uma entrega nova. O pedido
+e o objetivo registrado precisam citar o mesmo arquivo Markdown, reStructuredText ou AsciiDoc
+já existente, de até 32 KiB, em um único projeto. Os limiares iniciais são 0,70 para entrega e
+0,85 para cada pergunta sobre escopo. O teste mede o número de chamadas e o comportamento com
+respostas fixas. A precisão do modelo precisa de uma avaliação separada.
+
+Por exemplo, “Corrija a grafia de aplicatvio em README.md” pode receber a instrução curta.
+“Altere a política de reembolso em README.md” muda o sentido e deve receber a instrução completa.
+Se o escopo ficar incerto, faltar uma resposta, o juiz for apenas local ou houver replanejamento,
+o TARE mantém o fluxo normal. A dúvida sobre escopo não gera uma pergunta ao usuário. Um conflito
+sobre a intenção ainda pode pedir esclarecimento. O planejador continua lendo o arquivo, citando
+a fonte e registrando a tarefa. As verificações do projeto, permissões e revisão continuam valendo.
+O recibo de planejamento registra `planning_brief: compact` quando a primeira instrução é curta.
+
 ### Como o TARE seleciona exemplos
 
 Peça a mudança normalmente. O planejador recebe orientação para aproveitar os testes existentes e dispensar exemplos em ajustes de texto ou comportamentos já cobertos. Para uma entrega com comportamento sem cobertura, pode incluir exemplos no próprio plano. Isso dispensa editar `.tare/checks.json` ou abrir uma segunda sessão de planejamento.

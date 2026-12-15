@@ -146,6 +146,14 @@ def test_planned_acceptance(setup, monkeypatch, kind, request):
         prompts = answer_fixture(monkeypatch, custody, root, 'once' if repair else 'deny')
     elif kind == 'simple':
         target, goal = 'README.md', 'Fix the typo Teh in README.md.'
+        calls = []
+        def judge(request, **kwargs):
+            if request['options'] != conversation_tasks.INTENT_OPTIONS:
+                return {}
+            calls.append(kwargs)
+            return {'jev': {'choice': 'deliver', 'model': kwargs['model'], 'probabilities': {'deliver': .99},
+                            'scores': {'localized': .99, 'copy_only': .99}}}
+        monkeypatch.setattr(turn_engine, 'judges', judge)
         before, first, final, examples = b'Teh cafe', None, b'The cafe', {}
     else:
         target, goal = 'cost.py', 'Subtract refunds from gross sales.'
@@ -166,7 +174,15 @@ def test_planned_acceptance(setup, monkeypatch, kind, request):
     result, _ = execute(run, cfg, profile, custody, goal, steps, 'normal', lambda *a: None, monkeypatch,
                         permission_directory=custody.parent/'console')
     task = conversation_tasks.current(conversation_tasks.load(custody))
-    assert 'python_examples' in json.dumps(children['planner'].calls)
+    planner_input = json.dumps(children['planner'].calls)
+    if kind == 'simple':
+        from relay.planning_tools import records
+        assert len(calls) == 1 and set(calls[0]['nouls']) == {'localized', 'copy_only'}
+        assert 'localized copy edit' in planner_input and 'unit' in planner_input
+        assert conversation_tasks.BACKLOG_CHECK not in planner_input
+        assert records(custody)[0]['planning_brief'] == 'compact'
+    else:
+        assert 'python_examples' in planner_input and 'localized copy edit' not in planner_input
     delivered = repair or kind == 'simple'
     assert order == ['planner', 'implementer'] + ['implementer'] * repair + ['auditor'] * delivered, result['output']
     assert task['stage'] == ('DELIVERED' if delivered else 'PENDING'), result

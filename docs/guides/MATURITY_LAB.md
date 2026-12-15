@@ -46,6 +46,22 @@ This separate run measures six scenarios. It scripts the models, consent decisio
 
 All cases have edit authority and only the fourth uses the default plan confirmation. One grant covers the same browser command on a repair within the turn. A mismatch in dialog count, stage or repairs fails the run. In a real conversation, scope, project policy and review independence may require other decisions.
 
+### Planning a small copy edit
+
+The README case simulates a hosted Jev reply. It checks that the same intent request also asks
+whether the edit affects a single passage and preserves meaning. TARE selects the shorter brief
+only for the first planning attempt on a fresh delivery. The operator and recorded objective must
+name the same existing Markdown, reStructuredText or AsciiDoc file of at most 32 KiB in one project.
+The initial cutoffs are 0.70 for delivery and 0.85 for each scope question. These are routing
+heuristics. The test measures request count and behavior with fixed answers, not model accuracy.
+
+For example, “Fix the typo Ths in README.md” can qualify. “Change the refund policy in README.md”
+changes meaning and should get the full brief. Missing or uncertain scope, a local-only judge and
+replanning keep standard planning. Only an intent conflict can trigger the existing intent
+clarification. The planner still reads the file, cites the source and records a task. Project
+checks, permissions and review still apply. A compact first brief records
+`planning_brief: compact` in the planning receipt.
+
 ### How TARE selects examples
 
 Ask for a change normally. The planner is directed to reuse relevant project checks and skip examples for wording or covered behavior. When a delivery has uncovered behavior, it can include examples in the plan itself. This requires neither a `.tare/checks.json` edit nor an extra planning session.

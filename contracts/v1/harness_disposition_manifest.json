@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 486,
+  "total_modules": 487,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -2691,8 +2691,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 196612,
-      "sha256": "7c90c3da9b9a45ef692d28e92efa5a99b532f2c3e09f7342715531bdc6add669"
+      "size_bytes": 196919,
+      "sha256": "1ff723b545f3b658d7c6cdece5c8a74ed1bb76701018f64a00a4d726c2253479"
     },
     {
       "name": "conversation_workspace.py",
@@ -3741,8 +3741,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 86352,
-      "sha256": "d4c680a20ba529394b1e25fbc54ef7b995a1f74ba8c42b04e55ba39f9ce76bb2"
+      "size_bytes": 87217,
+      "sha256": "d25d94b1a9ec14f9572ef4bf41ae0fd8dc06a6f3e6c3e294ccf84e4804f712e4"
     },
     {
       "name": "project_admission.py",
@@ -4401,8 +4401,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns the product turn coordination shared by its frontends; the agent loop stays in the runtime.",
-      "size_bytes": 151370,
-      "sha256": "83cd8533166d39acb6ca50461296dc1d9f2dfcbbe5c3a2280b85047a31c9ddab"
+      "size_bytes": 152761,
+      "sha256": "391b875614a8f7d1b2c99a54557eca714eb03cb213b0024d7737c9e83f22152c"
     },
     {
       "name": "user_refutation.py",
@@ -4863,6 +4863,16 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 4796,
       "sha256": "79571bd19036949eaceca01321e9db56d09ba4780f8feea28bfc9539a7da8dc6"
+    },
+    {
+      "name": "delivery_triage.py",
+      "path": "tare.tools.os/relay/delivery_triage.py",
+      "summary": "Select a concise first planning brief for a single localized editorial change",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 3315,
+      "sha256": "8dc14d1990ea0fd51eae1a4a83c622c7e551c5759c4fb045ca723f2c345afd78"
     }
   ]
 }
