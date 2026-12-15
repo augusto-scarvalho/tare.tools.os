@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Pair the extended project run with twelve regression checks, including saved-plan retries
+  after a budget stop. Report these checks separately from the seven project outcomes.
+
 - Replay the ticket dashboard's false positive in Chromium. Verify that a planned team
   filter catches the same defect before application and reuses permission for one repair.
 
