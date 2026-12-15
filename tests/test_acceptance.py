@@ -74,7 +74,7 @@ def test_example_runner_needs_a_complete_typed_result(tmp_path, body, code):
     assert result.returncode == code and b'PASSED' not in result.stdout
 
 
-def answer_fixture(monkeypatch, custody, project, choice):
+def answer_fixture(monkeypatch, custody, project, choice, *, descriptions=None):
     # Connect only the GUI question. Exercise the actual file handshake and turn grant cache.
     console = custody.parent/'console'
     prompts = []
@@ -84,6 +84,8 @@ def answer_fixture(monkeypatch, custody, project, choice):
         request = conversation_permissions.pending(custody)
         if request.get('kind') == 'gui_check':
             prompts.append(request['gui_check']['check'])
+            if descriptions is not None:
+                descriptions.append(request['gui_check'].get('description', ''))
             answer_choice = choice
         else:
             assert request.get('artifact')
@@ -95,6 +97,67 @@ def answer_fixture(monkeypatch, custody, project, choice):
 
     monkeypatch.setattr(conversation_permissions, 'waiting_for_user', answer)
     return prompts
+
+
+@pytest.mark.parametrize('planned,choice,delivered', [
+    (True, 'deny', False), (True, 'once', True), (False, 'deny', True), (True, None, False),
+])
+def test_optional_visual_check_with_and_without_browser_plan(setup, monkeypatch, planned, choice, delivered):
+    from relay.project_permissions import save_show_plan_default
+    cfg, custody, root = setup
+    target, goal = 'index.html', 'Show Ready on first load.'
+    before, after = b'<body>Waiting</body>', b'<body>Ready</body>'
+    (root/'a.py').unlink()
+    (root/target).write_bytes(before)
+    (root/'AGENTS.md').write_text('Change only index.html')
+    (root/'.tare').mkdir()
+    argv = ['python', '-I', '-B', '-c', 'from pathlib import Path; assert "Ready" in Path("index.html").read_text()']
+    (root/'.tare/checks.json').write_text(json.dumps({'checks': {'screen': {'mode': 'gui', 'argv': argv}}}))
+    assert 'screen' in turn_engine.project_gui_checks(root)
+    cfg.update(writable={'repo': [target]}, verifiers={'unit': {'repository': 'repo',
+        'argv': [sys.executable, '-I', '-B', '-c', 'from pathlib import Path; assert Path("index.html").is_file()']}})
+    save_show_plan_default(custody.parent/'console', False)
+    descriptions = []
+    prompts = answer_fixture(monkeypatch, custody, root, choice, descriptions=descriptions)
+    if choice is None:
+        monkeypatch.setattr(conversation_permissions, 'gui_check_permission', lambda *a, **kw: None)
+    examples = {'browser_steps': [{'action': 'expect', 'text': 'Ready'}]} if planned else {}
+    original, profile = files(root), deployment()
+    run, steps, order, _ = roles(profile, goal, target, before, after, monkeypatch, root, original, examples=examples)
+    result, _ = execute(run, cfg, profile, custody, goal, steps, 'normal', lambda *a: None, monkeypatch,
+                        permission_directory=custody.parent/'console')
+    task = conversation_tasks.current(conversation_tasks.load(custody))
+    assert task['stage'] == ('DELIVERED' if delivered else 'PENDING')
+    delivery = task['delivery']
+    assert prompts == ([] if choice is None else ['screen'])
+    assert delivery['execution_questions'] == len(prompts)
+    if prompts:
+        assert ('leaves delivery pending' in descriptions[0]) is planned
+    assert order == ['planner', 'implementer'] + ['auditor'] * delivered
+    assert files(root) == ({**original, target: after} if delivered else original)
+    checks = json.loads(Path(delivery['receipt']).read_bytes())['result'].get('gui_checks', {})
+    assert list(checks) == prompts
+    if prompts:
+        assert checks['screen']['status'] == ('green' if choice == 'once' else 'skipped')
+    if planned:
+        assert delivery['acceptance']['browser'] == ('project_checks' if delivered else 'inconclusive')
+    if not delivered:
+        assert delivery['verdict'] == 'INCONCLUSIVE' and delivery['candidate']['patch']
+        assert delivery['pending_gui_checks'] == ['screen'] and '/recheck' in result['output']
+
+    if choice == 'deny' and planned:
+        # Only an explicit recheck with fresh consent runs the command and releases the saved patch.
+        from test_native_agent import Client
+        retry_prompts = answer_fixture(monkeypatch, custody, root, 'once')
+        client = Client(steps=[])
+        retry = run(None, None, custody, resume=True, recheck_candidate=True, client=client, local_counter=client,
+                    permission_directory=custody.parent/'console')
+        saved = conversation_tasks.current(conversation_tasks.load(custody))
+        assert retry_prompts == ['screen'] and retry['coordinator_calls_started'] == 0
+        assert order == ['planner', 'implementer', 'auditor']
+        assert saved['stage'] == 'DELIVERED', retry['output']
+        assert saved['delivery']['acceptance']['browser'] == 'project_checks'
+        assert files(root) == {**original, target: after}
 
 
 def isolated_example_fixture(monkeypatch, case=CASE):

@@ -2817,36 +2817,46 @@ def run_unit(custody, state, args, stop, batch=None, *, review=None, candidate=N
                     and not stop() and not has_goal_drift and not unchanged_candidate):
                 from .challenger import local as is_local_deployment
                 declared_gui = _select_unit_gui_checks(Path(root), unit, changed)
+                project_browser = bool(acceptance.get('browser') and declared_gui)
                 if acceptance.get('browser'):
                     from .acceptance import BROWSER, browser_check
-                    if declared_gui:
-                        evidence['browser'] = 'project_checks'
-                    elif not required_gui or BROWSER in required_gui:
+                    evidence['browser'] = 'inconclusive'
+                    if not declared_gui and (not required_gui or BROWSER in required_gui):
                         entry = browser_check(root, acceptance['browser'])
                         declared_gui[BROWSER] = entry
                         required_gui.setdefault(BROWSER, entry['argv'])
-                        evidence['browser'] = 'inconclusive'
                         evidence['steps'] = len(acceptance['browser']['steps'])
-                if required_gui and (gui_check is None or any(
+                if gui_check is None or any(
                         not argv or declared_gui.get(n, {}).get('argv') != argv
-                        or not declared_gui[n].get('repair_on_failure') for n, argv in required_gui.items())):
+                        or not declared_gui[n].get('repair_on_failure') for n, argv in required_gui.items()):
                     verdict_, reason = 'INCONCLUSIVE', 'A required GUI check is unavailable or changed. Restore it and recheck.'
                     row.update(verdict=verdict_, reason=reason)
-                    result.update(verdict=verdict_, reason=reason, pending_gui_checks=sorted(required_gui))
+                    result.update(verdict=verdict_, reason=reason, pending_gui_checks=sorted(required_gui or declared_gui))
                 elif declared_gui:
+                    def decide(name, argv, description=''):
+                        if project_browser and not required_gui:
+                            description = ('The plan needs a visual check. Skipping all project GUI checks leaves '
+                                           'delivery pending. ' + description)
+                        return gui_check(name, argv, description, local_producer=is_local_deployment(deployment))
+
                     gui_state, gui_text, gui_details = run_gui_checks(
-                        tree,
-                        declared_gui,
-                        lambda n, a, d='': gui_check(n, a, d, local_producer=is_local_deployment(deployment)),
+                        tree, declared_gui, decide,
                         stop=stop,
                         job=job / 'repair' if first_failure else job,
                         base=base,
                         changed_before_gui=changed,
                     )
                     row['gui_checks'] = result['gui_checks'] = gui_details
-                    if acceptance.get('browser') and evidence.get('steps'):
-                        evidence['browser'] = gui_details[BROWSER]['status']
                     pending_gui = sorted(n for n in required_gui if gui_details[n]['status'] != 'green')
+                    if project_browser:
+                        # A declared check replaces the planned journey only after a successful run.
+                        if gui_state == 'skipped':
+                            gui_state = 'inconclusive'
+                        evidence['browser'] = 'project_checks' if gui_state == 'green' else gui_state
+                        if gui_state != 'green' and not pending_gui:
+                            pending_gui = sorted(n for n, detail in gui_details.items() if detail['status'] != 'green')
+                    elif acceptance.get('browser') and evidence.get('steps'):
+                        evidence['browser'] = gui_details[BROWSER]['status']
                     if pending_gui:
                         result['pending_gui_checks'] = pending_gui
                     if gui_text:
