@@ -51,20 +51,47 @@ def test_another_python_environment_does_not_supply_the_automatic_check(tmp_path
     assert set(work_units.checks(config,unit,'repo',tmp_path))=={'check','pytest-tests:tests/test_a.py'}
 
 
-def test_selected_script_keeps_its_command_without_a_second_pytest_run(tmp_path):
+@pytest.mark.parametrize('with_suite', [False, True])
+def test_selected_script_keeps_its_command_without_a_second_pytest_run(tmp_path, with_suite):
     python = project_python(tmp_path)
     (tmp_path/'checks').mkdir()
     (tmp_path/'checks'/'stock.py').write_text('from orders import stock\nassert stock() == 5\n')
+    other = 'tests/test_other.py' if with_suite else 'other.py'
+    if with_suite:
+        (tmp_path/'tests').mkdir()
+    (tmp_path/other).write_text('def test_order(): assert True\n')
     argv = [python, '-I', '-B', 'checks/stock.py']
     config = {'conversation_flow': True, 'repositories': {'repo': str(tmp_path)},
               'verifiers': {'stock': {'repository': 'repo', 'argv': argv}}}
-    unit = {'verifiers': ['stock'], 'test_paths': ['checks/stock.py', 'other.py::test_order']}
+    unit = {'verifiers': ['stock'], 'test_paths': ['checks/stock.py', other + '::test_order']}
     planned = {}
     commands = work_units.checks(config, unit, 'repo', tmp_path, planned)
-    assert set(commands) == {'stock', 'pytest-tests:other.py'}
+    assert set(commands) == {'stock', 'pytest-tests:' + other}
     assert commands['stock'] == argv
-    assert planned == {'pytest-tests:other.py': ['other.py']}
+    assert other + '::test_order' in commands['pytest-tests:' + other]
+    assert planned == {'pytest-tests:' + other: [other]}
     assert unit['test_paths'][0] == 'checks/stock.py'
+    unselected = work_units.checks(config, {**unit, 'verifiers': []}, 'repo', tmp_path)
+    assert set(unselected) == {'pytest-tests:checks/stock.py', 'pytest-tests:' + other}
+
+
+@pytest.mark.parametrize('include_test', [False, True])
+def test_scoped_session_suite_does_not_restore_a_script_covered_by_the_unit(tmp_path, include_test):
+    python = project_python(tmp_path)
+    (tmp_path/'verify.py').write_text('assert 2 + 2 == 4\n')
+    (tmp_path/'tests').mkdir()
+    (tmp_path/'tests/test_other.py').write_text('def test_other(): assert True\n')
+    config = {'conversation_flow': True, 'repositories': {'repo': str(tmp_path)}, 'verifiers': {
+        'check': {'repository': 'repo', 'argv': [python, '-B', 'verify.py']},
+        'tests': {'repository': 'repo', 'argv': [python, '-m', 'pytest', '-q']}}}
+    unit = {'verifiers': ['check', 'tests'], 'test_paths': ['verify.py']}
+    expected = {'check'}
+    if include_test:
+        unit['test_paths'].append('tests/test_other.py')
+        expected.add('pytest-tests:tests/test_other.py')
+    scoped = work_units.scoped_verifiers(config, unit, 'repo', tmp_path)
+    assert set(work_units.session_suite(scoped, 'repo')) == expected
+    assert set(work_units.checks(config, unit, 'repo', tmp_path)) == expected
 
 
 def test_plan_can_run_an_existing_assertion_script_without_registering_it(tmp_path):

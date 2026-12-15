@@ -4401,8 +4401,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns the product turn coordination shared by its frontends; the agent loop stays in the runtime.",
-      "size_bytes": 152761,
-      "sha256": "391b875614a8f7d1b2c99a54557eca714eb03cb213b0024d7737c9e83f22152c"
+      "size_bytes": 152915,
+      "sha256": "39a4973842de839298c6cdcd62097f05ad95f2e6c6b8216b002d470e013da8d9"
     },
     {
       "name": "user_refutation.py",
@@ -4681,8 +4681,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 201911,
-      "sha256": "a361b9729c55e43f632252ac671127735aaa65576472cc9dcf98e1674f7a8ae3"
+      "size_bytes": 202947,
+      "sha256": "3f9affb11ad00d62b1b1328e853229d54ce2f68a18b6cf7e623d5e6440820cc5"
     },
     {
       "name": "worker_wait.py",

@@ -1354,14 +1354,19 @@ def restore(root, base, latest):
     return restored, kept
 
 
+def pytest_configured(root):
+    """Explicit pytest configuration, independent of conventional test file discovery."""
+    return ((root/'pytest.ini').is_file()
+            or _pytest_in_config(root, 'pyproject.toml', b'[tool.pytest')
+            or _pytest_in_config(root, 'setup.cfg', b'[tool:pytest]'))
+
+
 def python_tests(root):
     """How many test files (counted up to VERIFY_MAX_TEST_FILES + 1) when the project uses pytest, else None."""
     root = Path(root)
     test_files = sum(1 for _ in islice((root/'tests').rglob('test_*.py'), VERIFY_MAX_TEST_FILES + 1)) \
         if (root/'tests').is_dir() else 0
-    if test_files or (root/'pytest.ini').is_file() \
-            or _pytest_in_config(root, 'pyproject.toml', b'[tool.pytest') \
-            or _pytest_in_config(root, 'setup.cfg', b'[tool:pytest]'):
+    if test_files or pytest_configured(root):
         return test_files
     return None
 

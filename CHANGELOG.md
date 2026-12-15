@@ -4,6 +4,10 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Keep a selected standalone Python script out of the unit and session pytest
+  runs even when the project also contains conventional pytest tests. Preserve
+  explicit collection settings, test selectors and unrelated checks.
+
 - Reserve space for the vertical scrollbar when opening settings in a compact
   terminal so content fits on the first layout.
 
