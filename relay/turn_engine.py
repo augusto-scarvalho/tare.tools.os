@@ -1420,7 +1420,7 @@ def validate_project_checks_data(root, data, *, strict=False, check_executables=
             if strict:
                 raise ValueError(f'Invalid or reserved check name/entry: {name!r}.')
             continue
-        unknown = set(entry) - {'argv', 'mode', 'timeout_seconds', 'description', 'paths'}
+        unknown = set(entry) - {'argv', 'mode', 'timeout_seconds', 'description', 'paths', 'repair_on_failure'}
         if unknown:
             if strict:
                 raise ValueError(f'Check {name!r} has unsupported fields: {", ".join(sorted(unknown))}.')
@@ -1429,6 +1429,11 @@ def validate_project_checks_data(root, data, *, strict=False, check_executables=
         if not isinstance(mode, str) or mode not in PROJECT_CHECK_MODES:
             if strict:
                 raise ValueError(f'Check {name!r} has invalid mode: {mode!r}.')
+            continue
+        if 'repair_on_failure' in entry and (
+                mode != 'gui' or not entry.get('argv') or type(entry['repair_on_failure']) is not bool):
+            if strict:
+                raise ValueError(f'Check {name!r} repair_on_failure requires a boolean and an explicit GUI command.')
             continue
         if mode in ('manual', 'gui'):
             has_argv = 'argv' in entry and entry['argv'] is not None
@@ -1439,6 +1444,8 @@ def validate_project_checks_data(root, data, *, strict=False, check_executables=
                 raise ValueError(f'Check {name!r} with mode="gui" requires argv when timeout_seconds is set.')
             row = {'mode': mode}
             norm_row = {'mode': mode}
+            if 'repair_on_failure' in entry:
+                row['repair_on_failure'] = norm_row['repair_on_failure'] = entry['repair_on_failure']
             if 'description' in entry and entry['description'] is not None:
                 desc = entry['description']
                 if not isinstance(desc, str) or not desc.strip() or len(desc.strip()) > 240:
@@ -1741,6 +1748,7 @@ def project_gui_checks(root, *, include_autodetected=True):
                 'repository': 'workspace',
                 'argv': list(row['argv']),
                 'source': 'declared',
+                **({'repair_on_failure': True} if row.get('repair_on_failure') else {}),
                 **({'timeout_seconds': row['timeout_seconds']} if 'timeout_seconds' in row else {}),
                 **({'description': row['description']} if 'description' in row else {}),
                 **({'paths': list(paths)} if paths else {}),

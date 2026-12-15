@@ -204,6 +204,91 @@ def roles(profile, goal, target, before, after, monkeypatch, root, original, *, 
     return run, steps, order, children
 
 
+@pytest.mark.parametrize('scenario', [
+    'repaired', 'still-failing', 'denied', 'unavailable', 'no-change', 'declined-recheck', 'browser', 'optional',
+])
+def test_required_gui_delivery(setup, monkeypatch, scenario, request):
+    from relay import conversation_permissions
+    config, custody, root = setup
+    target = 'index.html'
+    goal = 'Show 69 payments on first load.'
+    (root / 'a.py').unlink()
+    projects.write(root, 'AGENTS.md', 'Change only index.html.\n')
+    projects.write(root, target, '<body>Loading</body>')
+    first = b'<body>0 payments</body>'
+    final = b'<body>69 payments</body>'
+    if scenario == 'still-failing':
+        final = b'<body>1 payment</body>'
+    if scenario == 'no-change':
+        final = first
+    script = ("from pathlib import Path; print('First load must show 69 payments'); "
+              "raise SystemExit(0 if '69 payments' in Path('index.html').read_text() else 1)")
+    if scenario == 'unavailable':
+        script = 'raise SystemExit(2)'
+    argv = ['python', '-I', '-B', '-c', script]
+    if scenario == 'browser':
+        from scripts.ops import check_pulso
+        request.getfixturevalue('chromium')
+        projects.write(root, 'vendas.js', check_pulso.sales())
+        projects.write(root, 'style.css', 'body {margin: 0}')
+        projects.write(root, 'app.js', """
+const paid = window.VENDAS.filter(r => r.status === 'pago');
+const sum = rows => rows.reduce((n, r) => n + r.valor_centavos, 0);
+const net = sum(paid) - sum(window.VENDAS.filter(r => r.status === 'estornado'));
+const money = n => (n / 100).toFixed(2).replace('.', ',');
+document.body.innerText = [money(net), paid.length, money(sum(paid) / paid.length)].join(' ');
+""")
+        final = b'<body><script src="vendas.js"></script><script src="app.js"></script></body>'
+        argv = ['python', '-I', '-B', str(Path(check_pulso.__file__).resolve()), '.', '--screenshots']
+    (root / '.tare').mkdir()
+    projects.write(root, '.tare/checks.json', json.dumps({'checks': {'screen': {
+        'mode': 'gui', **({} if scenario == 'optional' else {'repair_on_failure': True}), 'argv': argv}}}))
+    original = files(root)
+    config.update(writable={'repo': [target]}, verifiers={'unit': {'repository': 'repo',
+        'argv': [sys.executable, '-I', '-B', '-c', 'from pathlib import Path; assert Path("index.html").is_file()']}})
+    profile = deployment()
+    run, steps, order, children = roles(profile, goal, target, original[target], final,
+                                       monkeypatch, root, original, first_candidate=first)
+    prompts = []
+
+    def decide(name, argv, description, **kwargs):
+        prompts.append(name)
+        allow = scenario != 'denied' and not (scenario == 'declined-recheck' and len(prompts) == 2)
+        return allow, 'test fixture'
+
+    monkeypatch.setattr(turn_engine, 'project_python', lambda _root: sys.executable)
+    monkeypatch.setattr(conversation_permissions, 'gui_check_permission', lambda *args: decide)
+    result, _ = execute(run, config, profile, custody, goal, steps, 'normal', lambda *a: None, monkeypatch)
+    task = conversation_tasks.current(conversation_tasks.load(custody))
+    repaired = scenario in ('repaired', 'browser')
+    correction = scenario not in ('denied', 'unavailable', 'optional')
+    assert order == ['planner', 'implementer'] + ['implementer'] * correction + ['auditor'] * repaired, task
+    assert prompts == ['screen'] * (1 + int(correction and scenario != 'no-change'))
+    assert task['stage'] == ('DELIVERED' if repaired else 'PENDING')
+    assert files(root) == ({**original, target: final} if repaired else original)
+    receipt = json.loads(next((custody / 'units').glob('*/receipt.json')).read_bytes())
+    if correction:
+        assert 'First load' in json.dumps(children['implementer'].calls)
+        assert receipt['rungs'][0]['gui_checks']['screen']['status'] == 'red'
+        assert receipt['rungs'][1]['repair_of'] == receipt['result']['gui_repair']['initial_patch_sha256']
+        assert task['delivery']['gui_repair']['checks'] == ['screen']
+    if scenario == 'browser':
+        images = [img for row in receipt['rungs'] for img in row['gui_checks']['screen']['artifacts']]
+        assert len({img['saved_path'] for img in images}) == 8
+        assert all(sha256(Path(img['saved_path']).read_bytes()).hexdigest() == img['sha256'] for img in images)
+    if scenario == 'still-failing':
+        assert 'still failed after one repair (screen)' in result['output']
+        with pytest.raises(work_units.GuardRefusal):
+            work_units.check_failures(custody, receipt['unit'], conversation=True)
+    if scenario in ('denied', 'declined-recheck', 'unavailable'):
+        assert 'Required GUI checks incomplete (screen)' in result['output']
+        assert '/recheck' in result['output']
+    if not repaired:
+        assert 'Not applied' in result['output']
+        assert task['delivery']['candidate']['patch']
+        assert receipt['result']['verdict'] != 'VERIFIED'
+
+
 @pytest.mark.parametrize('case,mode', [
     pytest.param(case, mode, id=f'{case}-{mode}')
     for case in TASKS for mode in MODES

@@ -169,6 +169,7 @@ SPEC = {
                     'name': {'type': 'string', 'minLength': 1, 'maxLength': 64},
                     'remove': {'type': 'boolean', 'description': 'true to remove an existing check (replace=false only).'},
                     'mode': {'type': 'string', 'enum': ['headless', 'manual', 'gui']},
+                    'repair_on_failure': {'type': 'boolean', 'description': 'For an explicit GUI command only. Require a passing run before delivery and allow one same-scope repair on exit 1. Other nonzero exits mean unavailable.'},
                     'argv': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1, 'maxItems': 32},
                     'timeout_seconds': {'type': 'integer', 'minimum': 5, 'maximum': 3600},
                     'description': {'type': 'string', 'maxLength': 240},
@@ -465,6 +466,7 @@ def delivery_view(value, *, config=None, unit=None):
                                   'reason', 'files', 'route', 'checks', 'suite',
                                   'checks_before', 'checks_after', 'gui_checks', 'already_red', 'checks_set_aside', 'needs', 'route_class', 'kind', 'class_source', 'kinds', 'critical', 'effort', 'effort_from', 'review_edits', 'source_state', 'implementer_report',
                                   'verification', 'summary', 'remaining', 'next', 'folder_access_request','last_attempt','implementation_stop',
+                                  'gui_repair', 'pending_gui_checks',
                                   'checks_proposal_outcome', 'goal_drift', 'goal_drift_stop', 'out_of_scope_blockers') if k in value}
     if value.get('split_units'):
         result['split_units'] = [
@@ -764,6 +766,15 @@ def delivery_recovery(delivery):
         if audit.get('failure_code') in ('INVALID_DELIVERY', 'DEADLINE', 'MODEL_FAILURE') and delivery.get('candidate'):
             action = 'Review did not finish. Check the cause and budget before using /recheck on the saved candidate.'
             command = '/recheck'
+    elif latest.get('pending_gui_checks') and delivery.get('candidate'):
+        checks = ', '.join(latest['pending_gui_checks'])
+        if latest.get('verdict') == 'INCONCLUSIVE':
+            action = f'Required GUI checks incomplete ({checks}). Check availability and consent, then use /recheck.'
+        elif latest.get('gui_repair'):
+            action = f'Required GUI checks still failed after one repair ({checks}). Review the failures before retrying.'
+        else:
+            action = f'Required GUI checks failed ({checks}). Review the failures before retrying.'
+        command = '/recheck' if latest.get('verdict') == 'INCONCLUSIVE' else None
     elif latest.get('verdict') == 'NOT_VERIFIED' and delivery.get('candidate'):
         action = 'Checks failed. Ask for a correction or use /recheck after fixing the check environment.'
         command = '/recheck'
@@ -840,7 +851,7 @@ def _unchanged_out_of_scope_blocker(config, task, plan, previous):
 def retained_delivery(output):
     result={k:output[k] for k in ('verdict','applied','files','reason','route','receipt','targets',
         'source_state','candidate','worker','folder_access_request','implementer_report','implementation_stop',
-        'handoff_index','scope_needed','checks_proposal_outcome','goal_drift','goal_drift_stop',
+        'handoff_index','scope_needed','checks_proposal_outcome','goal_drift','goal_drift_stop','gui_repair','pending_gui_checks',
         'out_of_scope_blockers','out_of_scope_blocker_state','split_deliveries','active_split_unit') if k in output}
     if output.get('audit'):
         # The labels are kept as well: confirm_apply's refusal has no review session to classify again (labelled).

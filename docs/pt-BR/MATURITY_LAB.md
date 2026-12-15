@@ -67,6 +67,29 @@ python -B scripts/ops/run_product_lab.py pulso --deployment qwen38-gsq --browser
 
 Essa opção do Pulso executa o JavaScript gerado em um novo contexto do Chromium sem rede, usando Playwright para Python. O verificador fica fora do projeto editável. Após a checagem de arquivos, o laboratório copia as quatro entradas, confere os hashes e captura as telas de computador e celular com os dados originais e com um pagamento cancelado. Se o teste falhar, o implementador recebe um pedido de correção com o diagnóstico na mesma sessão. O laboratório repete os dois cenários com os arquivos revisados. Com `--change`, a alteração solicitada só começa após a primeira aprovação e tem direito a uma correção dentro dos limites compartilhados. Cada etapa gera um registro JSON e uma pasta `screen-<etapa>/`. Confira se `browser.status` é `passed`. Falha repetida, ausência de alterações, navegador indisponível, limite esgotado ou entrada modificada encerram a execução com código diferente de zero. O jogo e o servidor exigem verificadores próprios revisados.
 
+### Exigir um teste de interface em uma conversa do TARE
+
+Para o Pulso, copie o arquivo independente `scripts/ops/check_pulso.py` para `qa/check_pulso.py` no projeto, fora dos caminhos de edição propostos. Instale Playwright e seu Chromium no ambiente Python do projeto. Adicione esta entrada a `.tare/checks.json` no projeto original. Escolha um verificador confiável adequado ao seu projeto. Para um jogo, ele poderia testar os controles e o reinício. Para um serviço, poderia repetir o envio de um pedido em um banco descartável.
+
+```json
+{
+  "checks": {
+    "screen": {
+      "mode": "gui",
+      "argv": ["python", "-I", "-B", "qa/check_pulso.py", ".", "--screenshots"],
+      "timeout_seconds": 60,
+      "repair_on_failure": true
+    }
+  }
+}
+```
+
+Na conversa interativa, o TARE solicita a permissão usual para executar o comando no computador. Confira o comando antes de aprovar. Um comando de interface usa a sua conta fora do isolamento de comandos. Neste exemplo o Chromium roda sem janela com o isolamento do navegador ativo. Pular um teste obrigatório ou perder o executável mantém a tarefa pendente. Deixe livres os quatro nomes de arquivo usados para as capturas.
+
+- O código 0 permite seguir para a revisão habitual. As autorizações de revisão e aplicação continuam valendo.
+- O código 1 indica uma falha observada. Em uma implementação nova com orçamento disponível e sem política de gastos tarifados na sessão principal, o TARE pode repetir uma vez com a mesma rota. Ele restaura as alterações privadas, entrega um diagnóstico limitado e repete os testes. As capturas de cada rodada ficam separadas. Duas falhas contam para o limite já existente.
+- Outros códigos, tempo esgotado, um teste que modifica o código ou uma decisão em aberto interrompem a correção automática. Pedidos apenas de verificação e `/recheck` nunca iniciam reparo. Os testes sem essa opção mantêm o comportamento anterior.
+
 ### Verificações restantes
 
 | Projeto | Jornadas independentes de uso |

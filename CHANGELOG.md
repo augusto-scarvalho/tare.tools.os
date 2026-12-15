@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Let projects require a consented GUI check and request one bounded repair before review.
+  Preserve both attempts, run verification again and hold delivery when the check cannot run.
+  The Pulso lab now supports an opt-in offline browser check with automatic repair.
 - Resolve the project Python interpreter for checks in conversations with string repository paths.
 - Report a local coordinator's availability error once, without mixing in an automatic route's rejection.
 - Add opt-in local builds for an arcade game, a two-shop service desk and a sales dashboard.

@@ -67,6 +67,29 @@ python -B scripts/ops/run_product_lab.py pulso --deployment qwen38-gsq --browser
 
 This opt-in Pulso run executes generated JavaScript in a fresh, offline Chromium context using Python Playwright. The checker is outside the writable project. After each successful file check it copies the four inputs, verifies their hashes and captures the original and cancelled-payment screens on desktop and mobile. On a test failure the implementer gets one follow-up with the observed failures in the same session. The host repeats both data sets on the revised files. With `--change`, the requested change starts only after the build passes and gets its own single repair within the shared limits. Each turn has a JSON receipt and a separate `screen-<turn>/` folder. Look for `browser.status` equal to `passed`. A repeated failure, no change, unavailable browser, expired budget or changed input stops the run with a nonzero exit. The game and server require their own reviewed checks.
 
+### Require an interface check in a TARE conversation
+
+For Pulso, copy the standalone `scripts/ops/check_pulso.py` to `qa/check_pulso.py` in the project, outside the proposed edit paths. Install Playwright and its Chromium in the project Python environment. Add this entry to `.tare/checks.json` in the original project. Use a trusted verifier appropriate to your project. For a game it could test input and restart. A service could test saving an order twice in a disposable database.
+
+```json
+{
+  "checks": {
+    "screen": {
+      "mode": "gui",
+      "argv": ["python", "-I", "-B", "qa/check_pulso.py", ".", "--screenshots"],
+      "timeout_seconds": 60,
+      "repair_on_failure": true
+    }
+  }
+}
+```
+
+In an interactive conversation TARE requests the usual desktop permission for this command. Inspect it before approving. A GUI command runs as your account outside the command sandbox. This example opens Chromium headlessly with its browser sandbox enabled. Skipping a required check or losing its executable keeps the work pending. Keep the four screenshot names free in the candidate.
+
+- Exit 0 allows the candidate to proceed to the usual review. Review and application permissions still apply.
+- Exit 1 means an observed failure. On a fresh implementation with budget left and no metered parent spend policy, TARE can retry once on the same route. It restores the private patch, passes a bounded diagnostic, and repeats the checks. The original and repaired screenshots stay separate. Both failures count towards the existing failure limit.
+- Other exits, a timeout, a check that modifies candidate sources or an unresolved decision stop automatic repair. A verification-only request and `/recheck` never start a repair. Checks without the opt-in retain their existing behavior.
+
 ### Remaining checks
 
 | Project | Independent user journeys |
