@@ -23,6 +23,7 @@ JOURNEYS = {
 # Expected stage, new execution permission dialogs and automatic implementation retries.
 ACCEPTANCE = {
     'simple': ('DELIVERED', 0, 0),
+    'string': ('DELIVERED', 0, 1),
     'python': ('DELIVERED', 0, 1),
     'browser': ('DELIVERED', 1, 1),
     'default': ('DELIVERED', 2, 1),
