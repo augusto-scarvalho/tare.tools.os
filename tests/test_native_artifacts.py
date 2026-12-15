@@ -217,6 +217,56 @@ def test_a_list_field_sent_as_its_json_text_is_read_as_the_list(setup, text, acc
         assert result['failure_code']=='INVALID_DELIVERY' and not (custody/'artifact.json').exists()
 
 
+def _initials_plan(root):
+    return dict(payload('planner', root), tasks=[{
+        'key': 'fix-initials', 'summary': 'Use every word.', 'cluster': 'names', 'priority': 'P1',
+        'target_paths': ['a.py'], 'criteria': ['Ada Lovelace gives AL'], 'depends_on': []}],
+        python_examples=[{'path': 'a.py', 'function': 'initials',
+                          'args_json': '["Ada Lovelace"]', 'expected_json': '"AL"'}])
+
+
+@pytest.mark.parametrize('signals', [None, {
+    'kind': 'goal_drift', 'summary': 'Confirm the changed interface', 'reason': 'It now takes two arguments.',
+    'payload': {'expected': 'One name', 'discovered': 'Two arguments', 'proposed_objective': 'Update the caller'}}])
+def test_live_planner_recovers_presentation_fields_without_another_turn(setup, signals):
+    config, custody, root = setup
+    config.update(role='planner', typed_output=True, writable={}, verifiers={})
+    wire = dict(_initials_plan(root), signals=signals)
+    client = Client(steps=[('read', {'repository': 'repo', 'path': 'a.py'}), ('tare_deliver', wire)])
+    result = run(config, custody, client, limits={'max_model_calls': 2})
+    assert result['status'] == 'PROPOSED' and client.generations == 2
+    saved = native_artifacts.read_input(custody/'artifact.json')['artifact']
+    expected = _initials_plan(root)
+    expected['tasks'][0]['title'] = 'fix initials'
+    if signals is not None:
+        expected['signals'] = [signals]
+    assert saved['payload'] == native_artifacts.validate('planner', expected)
+    assert saved['authority'] == 'NONE'
+    # Stored artifacts still have to meet the strict contract.
+    with pytest.raises(ValueError):
+        native_artifacts.validate('planner', wire)
+
+
+@pytest.mark.parametrize('field,bad', [
+    ('signals', {}), ('signals', 'invalid'), ('signals', False),
+    ('signals', {'kind': 'goal_drift', 'reason': 'missing context'}),
+    ('signals', {'kind': 'not_a_signal', 'summary': 'x', 'reason': 'x', 'payload': {}}),
+    ('target_paths', []), ('criteria', []), ('key', 'invalid key'), ('title', None),
+])
+def test_live_planner_cannot_invent_scope_or_erase_invalid_signals(setup, field, bad):
+    config, custody, root = setup
+    config.update(role='planner', typed_output=True, writable={}, verifiers={})
+    wire = _initials_plan(root)
+    if field == 'signals':
+        wire[field] = bad
+    else:
+        wire['tasks'][0][field] = bad
+    client = Client(steps=[('read', {'repository': 'repo', 'path': 'a.py'}), ('tare_deliver', wire)])
+    result = run(config, custody, client, limits={'max_model_calls': 2})
+    assert result['failure_code'] == 'INVALID_DELIVERY' and not (custody/'artifact.json').exists()
+    assert any(field in i['field'] for i in result['delivery_validation']['issues'])
+
+
 def test_an_empty_list_sent_as_text_is_read_before_the_same_family_reading_of_an_accept(tmp_path):
     # "[]" as text is truthy: read as text, an ACCEPT with no findings would have become a REVISE with none.
     from types import SimpleNamespace

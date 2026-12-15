@@ -325,12 +325,28 @@ NOT_ACCEPTED = ('tare read this review as not accepted: the auditor answered ACC
                 'remaining items. ')
 
 
+def _planner_fields(value):
+    """Normalize a live response only. The saved plan and all signals still undergo full validation."""
+    if value.get('signals') is None:
+        value.pop('signals', None)
+    elif isinstance(value['signals'], dict):
+        value['signals'] = [value['signals']]
+    # A task key already names the task. Do not manufacture criteria, targets or verification.
+    if isinstance(value.get('tasks'), list):
+        value['tasks'] = [
+            {**task, 'title': task['key'].replace('-', ' ')}
+            if isinstance(task, dict) and 'title' not in task and isinstance(task.get('key'), str) else task
+            for task in value['tasks']]
+
+
 def validator(role, tools, roots, *, versioned_targets=False, same_family_audit=False):
     """same_family_audit: only the local-only conversation review of a same-family candidate sets it (config).
     There an ACCEPT that lists open items is read as not accepted (REVISE with findings, else INCONCLUSIVE), its
     items kept, instead of discarding the whole review; validate() and every other auditor keep refusing it."""
     def check(value):
         value = lists(role, value)
+        if role == 'planner' and isinstance(value, dict):
+            _planner_fields(value)
         if (same_family_audit and role == 'auditor' and isinstance(value, dict) and value.get('verdict') == 'ACCEPT'
                 and (value.get('findings') or value.get('remaining'))):
             value['verdict'] = 'REVISE' if value.get('findings') else 'INCONCLUSIVE'

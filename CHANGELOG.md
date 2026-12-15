@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Use the planner's task key as a missing title and accept a single structured advisory
+  or an explicit null for optional signals. Keep malformed signals and incomplete scope blocked.
+
 - Keep the candidate pending when a plan requires browser verification and all project
   GUI checks are skipped. A later `/recheck` can verify the saved candidate with fresh consent.
 
