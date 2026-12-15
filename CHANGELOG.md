@@ -4,6 +4,15 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Guide planners to attach named checks to the change they verify, keeping standalone
+  verification scripts out of the requested write scope when they only need to run.
+
+- Offer the built-in Backlog Graph check when the planning request identifies graph work.
+  A delegated plan that selects it without a JSON target can use the existing correction turn.
+
+- Use the planner's task key as a missing title and accept a single structured advisory
+  or an explicit null for optional signals. Keep malformed signals and incomplete scope blocked.
+
 - Keep the candidate pending when a plan requires browser verification and all project
   GUI checks are skipped. A later `/recheck` can verify the saved candidate with fresh consent.
 

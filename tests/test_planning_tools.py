@@ -341,6 +341,64 @@ def test_conversation_planner_receives_actual_check_names_separately_from_coordi
         assert 'host_contracts' not in mission
 
 
+def test_named_check_script_does_not_need_a_write_task(planner, monkeypatch):
+    from relay import conversation_tasks, work_units
+    parent, state, candidate = planner
+    state['conversation_flow'] = True
+    config = state['config']
+    root = Path(config['repositories']['repo'])
+    (root/'verify.py').write_text('from a import value\nassert value == 2\n')
+    command = ['python', '-B', 'verify.py']
+    config['verifiers'] = {'check': {'repository': 'repo', 'argv': command}}
+    calls = []
+    stub_child(monkeypatch, candidate, calls)
+    control = execution()
+    tool = wrap(parent, state, control)
+    coordinator = conversation_tasks.ConversationTools(tool, parent, state, 'turn')
+    coordinator.understand({'intent': 'deliver', 'relation': 'new', 'objective': 'Fix a.py and run verify.py.',
+                            'criteria': ['Value is two.']})
+    result = tool.execute(request({'instruction': 'Plan the recorded goal.'}), control)
+    assert result.status == 'succeeded', result.output_json
+    brief = calls[0][3]
+    assert 'Attach checks to the tasks they verify' in brief
+    assert 'standalone script run by a named check needs only the verifier name' in brief
+    assert 'python -B verify.py' in json.loads(brief.splitlines()[-1])['available_verifiers']['check']
+    plan = dict(PLAN, tasks=[dict(key='fix', title='Fix value', summary='Return two.', cluster='value',
+        priority='P2', target_paths=['a.py'], criteria=['Value is two.'], depends_on=[], verifiers=['check'])])
+    artifact = parent/'planning'/'example'/'artifact.json'
+    artifact.parent.mkdir()
+    save_json(artifact, {'payload': plan})
+    task = conversation_tasks.current(conversation_tasks.load(parent))
+    conversation_tasks.task_plan(parent, config, task, {'artifact': str(artifact)})
+    unit = task['plan']['unit']
+    assert unit['target_paths'] == ['a.py'] and unit['test_paths'] == []
+    assert work_units.checks({**config, 'conversation_flow': True}, unit, 'repo', root) == {'check': command}
+
+
+@pytest.mark.parametrize('goal,offer', [
+    ('Fix initials in letters.py.', False),
+    ('Repair monthly revenue and order export in this two-shop SaaS.', False),
+    ('Fix graph labels in the dashboard and update labels.json.', False),
+    ('Create work-graph.json for the sprint.', True),
+    ('Create a Backlog Graph document for the sprint.', True),
+])
+def test_host_graph_verifier_is_offered_only_for_graph_work(planner, monkeypatch, goal, offer):
+    from relay import conversation_tasks
+    parent, state, candidate = planner
+    state['conversation_flow'] = True
+    state['config']['verifiers'] = {'unit': {'repository': 'repo', 'argv': ['python', '-m', 'pytest']}}
+    calls = []
+    stub_child(monkeypatch, candidate, calls)
+    control = execution()
+    tool = wrap(parent, state, control)
+    coordinator = conversation_tasks.ConversationTools(tool, parent, state, 'turn')
+    coordinator.understand({'intent': 'deliver', 'relation': 'new', 'objective': goal, 'criteria': [goal]})
+    result = tool.execute(request({'instruction': 'Plan the recorded goal.'}), control)
+    assert result.status == 'succeeded', result.output_json
+    mission = json.loads(calls[0][3].splitlines()[-1])
+    assert set(mission['available_verifiers']) == ({'unit', conversation_tasks.BACKLOG_CHECK} if offer else {'unit'})
+
+
 @pytest.mark.parametrize('cause', ['budget', 'cancelled', 'binding', 'arguments'])
 def test_refusal_never_starts_a_child(planner, monkeypatch, cause):
     parent, state, candidate = planner

@@ -217,6 +217,93 @@ def test_a_list_field_sent_as_its_json_text_is_read_as_the_list(setup, text, acc
         assert result['failure_code']=='INVALID_DELIVERY' and not (custody/'artifact.json').exists()
 
 
+def _initials_plan(root):
+    return dict(payload('planner', root), tasks=[{
+        'key': 'fix-initials', 'summary': 'Use every word.', 'cluster': 'names', 'priority': 'P1',
+        'target_paths': ['a.py'], 'criteria': ['Ada Lovelace gives AL'], 'depends_on': []}],
+        python_examples=[{'path': 'a.py', 'function': 'initials',
+                          'args_json': '["Ada Lovelace"]', 'expected_json': '"AL"'}])
+
+
+@pytest.mark.parametrize('signals', [None, {
+    'kind': 'goal_drift', 'summary': 'Confirm the changed interface', 'reason': 'It now takes two arguments.',
+    'payload': {'expected': 'One name', 'discovered': 'Two arguments', 'proposed_objective': 'Update the caller'}}])
+def test_live_planner_recovers_presentation_fields_without_another_turn(setup, signals):
+    config, custody, root = setup
+    config.update(role='planner', typed_output=True, writable={}, verifiers={})
+    wire = dict(_initials_plan(root), signals=signals)
+    client = Client(steps=[('read', {'repository': 'repo', 'path': 'a.py'}), ('tare_deliver', wire)])
+    result = run(config, custody, client, limits={'max_model_calls': 2})
+    assert result['status'] == 'PROPOSED' and client.generations == 2
+    saved = native_artifacts.read_input(custody/'artifact.json')['artifact']
+    expected = _initials_plan(root)
+    expected['tasks'][0]['title'] = 'fix initials'
+    if signals is not None:
+        expected['signals'] = [signals]
+    assert saved['payload'] == native_artifacts.validate('planner', expected)
+    assert saved['authority'] == 'NONE'
+    # Stored artifacts still have to meet the strict contract.
+    with pytest.raises(ValueError):
+        native_artifacts.validate('planner', wire)
+
+
+@pytest.mark.parametrize('field,bad', [
+    ('signals', {}), ('signals', 'invalid'), ('signals', False),
+    ('signals', {'kind': 'goal_drift', 'reason': 'missing context'}),
+    ('signals', {'kind': 'not_a_signal', 'summary': 'x', 'reason': 'x', 'payload': {}}),
+    ('target_paths', []), ('criteria', []), ('key', 'invalid key'), ('title', None),
+])
+def test_live_planner_cannot_invent_scope_or_erase_invalid_signals(setup, field, bad):
+    config, custody, root = setup
+    config.update(role='planner', typed_output=True, writable={}, verifiers={})
+    wire = _initials_plan(root)
+    if field == 'signals':
+        wire[field] = bad
+    else:
+        wire['tasks'][0][field] = bad
+    client = Client(steps=[('read', {'repository': 'repo', 'path': 'a.py'}), ('tare_deliver', wire)])
+    result = run(config, custody, client, limits={'max_model_calls': 2})
+    assert result['failure_code'] == 'INVALID_DELIVERY' and not (custody/'artifact.json').exists()
+    assert any(field in i['field'] for i in result['delivery_validation']['issues'])
+
+
+@pytest.mark.parametrize('retry', ['corrected', 'repeated'])
+def test_unusable_graph_check_gets_the_existing_correction_turn(setup, retry):
+    from relay.conversation_tasks import BACKLOG_CHECK
+    config, custody, root = setup
+    config.update(role='planner', typed_output=True, writable={}, verifiers={})
+    initial = _initials_plan(root)
+    initial['tasks'][0]['verifiers'] = [BACKLOG_CHECK]
+    second = dict(_initials_plan(root), signals=None) if retry == 'corrected' else initial
+    client = Client(steps=[('read', {'repository': 'repo', 'path': 'a.py'}),
+                           ('tare_deliver', initial), ('tare_deliver', second)])
+    result = run(config, custody, client, delegated_leaf=True, limits={'max_model_calls': 4})
+    assert client.generations == 3
+    messages = json.dumps(client.calls[-1])
+    assert 'tasks.0.verifiers.0' in messages and 'backlog_check_requires_json_target' in messages
+    if retry == 'repeated':
+        assert result['failure_code'] == 'INVALID_DELIVERY' and not (custody/'artifact.json').exists()
+        return
+    assert result['status'] == 'PROPOSED'
+    saved = native_artifacts.read_input(custody/'artifact.json')['artifact']['payload']
+    assert saved['python_examples'] == initial['python_examples']
+    assert saved['tasks'][0]['verifiers'] == [] and saved['tasks'][0]['title'] == 'fix initials'
+
+
+def test_graph_check_is_preserved_for_a_planned_json_target(setup):
+    from relay.conversation_tasks import BACKLOG_CHECK
+    config, custody, root = setup
+    config.update(role='planner', typed_output=True, writable={}, verifiers={})
+    graph = _initials_plan(root)
+    del graph['python_examples']
+    graph['tasks'][0].update(key='plan-graph', target_paths=['work-graph.json'], verifiers=[BACKLOG_CHECK])
+    client = Client(steps=[('read', {'repository': 'repo', 'path': 'a.py'}), ('tare_deliver', graph)])
+    result = run(config, custody, client, delegated_leaf=True, limits={'max_model_calls': 2})
+    assert result['status'] == 'PROPOSED' and client.generations == 2
+    saved = native_artifacts.read_input(custody/'artifact.json')['artifact']['payload']
+    assert saved['tasks'][0]['verifiers'] == [BACKLOG_CHECK]
+
+
 def test_an_empty_list_sent_as_text_is_read_before_the_same_family_reading_of_an_accept(tmp_path):
     # "[]" as text is truthy: read as text, an ACCEPT with no findings would have become a REVISE with none.
     from types import SimpleNamespace
