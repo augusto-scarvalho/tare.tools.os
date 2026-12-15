@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Keep the candidate pending when a plan requires browser verification and all project
+  GUI checks are skipped. A later `/recheck` can verify the saved candidate with fresh consent.
+
 - Give a localized Python string fix a shorter first planning brief when the user provides
   an input and expected output. Share the intent request and keep the standard brief for
   unclear scope or interface changes. Test the example through failure, repair and review.
