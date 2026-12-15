@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Resolve project imports in Python acceptance examples from the sandboxed
+  candidate root while continuing to ignore the caller's Python search path.
+
 - Clarify how a user answer can invalidate a saved criterion. Direct the
   coordinator to revise the plan and the auditor to flag a demonstrated
   mismatch with the confirmed rule, even if the old example still passes.

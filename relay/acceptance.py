@@ -57,8 +57,10 @@ def browser_check(root, spec):
 
 # The payload is a separate argument. Only this fixed program is executable and only inside
 # the host's sandbox. Distinguish an early sys.exit(0) from a completed comparison.
-_PROGRAM = """import contextlib, json, runpy, sys
+_PROGRAM = """import contextlib, json, os, runpy, sys
 cases = json.loads(sys.argv.pop())
+# -I ignores PYTHONPATH and the working directory. Restore only the sandboxed project root.
+sys.path.insert(0, os.getcwd())
 def canonical(value):
     return json.dumps(value, sort_keys=True, allow_nan=False)
 for i, case in enumerate(cases, 1):

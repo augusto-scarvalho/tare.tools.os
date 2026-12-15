@@ -4851,8 +4851,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 6729,
-      "sha256": "c8fd4e4579edd5b9016de44d02621a95c58ef6dfb5f1b90e731d276affc3b481"
+      "size_bytes": 6857,
+      "sha256": "65c4487d294c306bf1217c12ae92605bb4eb57045bfc128c230380b35b96e5af"
     },
     {
       "name": "browser_acceptance.py",

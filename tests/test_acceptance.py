@@ -1,6 +1,7 @@
 """Planner examples use host-owned checks, the existing consent boundary and one repair budget."""
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -72,6 +73,26 @@ def test_example_runner_needs_a_complete_typed_result(tmp_path, body, code):
                              json.dumps([{**CASE, 'expected_json': '1'}])],
                             cwd=tmp_path, capture_output=True, timeout=10)
     assert result.returncode == code and b'PASSED' not in result.stdout
+
+
+@pytest.mark.parametrize('present', [True, False])
+def test_example_imports_sibling_packages_from_candidate_only(tmp_path, present):
+    candidate = tmp_path / 'candidate'
+    checkout = candidate / 'packages/store/checkout.py'
+    checkout.parent.mkdir(parents=True)
+    checkout.write_text('from packages.billing.invoice import total\n'
+                        'def receipt(lines): return total(lines)\n')
+    ambient = tmp_path / 'ambient'
+    invoice = (candidate if present else ambient) / 'packages/billing/invoice.py'
+    invoice.parent.mkdir(parents=True)
+    invoice.write_text('def total(lines): return sum(lines)\n')
+    case = {'path': 'packages/store/checkout.py', 'function': 'receipt',
+            'args_json': '[[700, 55]]', 'expected_json': '755'}
+    result = subprocess.run([sys.executable, '-I', '-B', '-c', acceptance._PROGRAM,
+                             json.dumps([case])], cwd=candidate, text=True, capture_output=True,
+                            env={**os.environ, 'PYTHONPATH': str(ambient)}, timeout=10)
+    assert result.returncode == (0 if present else 2)
+    assert result.stdout.strip() == ('PASSED 1' if present else '')
 
 
 def answer_fixture(monkeypatch, custody, project, choice, *, descriptions=None):
