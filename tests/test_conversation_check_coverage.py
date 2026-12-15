@@ -1,4 +1,6 @@
 """Declared pytest coverage avoids a duplicate runner, without accepting filters as full coverage."""
+import os
+import subprocess
 import sys
 import pytest
 from relay import work_units
@@ -9,6 +11,28 @@ def project_python(tmp_path):
     runner.parent.mkdir(parents=True)
     runner.write_bytes(b'Compiler fixture only; never executed.')
     return str(runner)
+
+
+@pytest.mark.parametrize('local', [None, 'pytest.ini', 'tests/pytest.ini'])
+def test_automatic_pytest_stays_in_the_candidate(tmp_path, monkeypatch, local):
+    monkeypatch.setattr('relay.turn_engine.project_python', lambda path: sys.executable)
+    (tmp_path/'pyproject.toml').write_text('[tool.pytest.ini_options]\naddopts = "--unrelated-project"\n')
+    (tmp_path/'conftest.py').write_text("raise AssertionError('unrelated project')\n")
+    root = tmp_path/'candidate'
+    (root/'tests').mkdir(parents=True)
+    if local:
+        (root/local).write_text('[pytest]\npython_functions = scenario_*\n')
+    scope = (root/local).parent if local else root
+    (scope/'conftest.py').write_text("import pytest\n@pytest.fixture\ndef value(): return 42\n")
+    name = 'scenario_order' if local else 'test_order'
+    path = 'tests/test_order.py'
+    (root/path).write_text(f'def {name}(value): assert value == 42\n')
+    config = {'conversation_flow': True, 'repositories': {'repo': str(root)}, 'verifiers': {}}
+    commands = work_units.checks(config, {'verifiers': [], 'test_paths': [path+'::'+name]}, 'repo', root)
+    argv = commands['pytest-tests:'+path]
+    env = dict(os.environ, PYTEST_DISABLE_PLUGIN_AUTOLOAD='1', PYTEST_ADDOPTS='')
+    result = subprocess.run(argv, cwd=root, env=env, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0 and '1 passed' in result.stdout, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize('tail,duplicate',[

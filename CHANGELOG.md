@@ -4,6 +4,10 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Keep automatic per-file pytest checks in unconfigured conversation projects
+  from reading a parent project's settings and fixtures. Preserve local suites,
+  planned configuration and explicit verification commands.
+
 - Exercise an interrupted invoice repair and a follow-up across two packages
   in the same conversation. Check signed totals, local drafts and the Git index.
   Replay mixed Python check selection and the local outcome report in the project lab.
