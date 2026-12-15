@@ -27,6 +27,34 @@ São **12 tarefas × 3 variantes** e **3 jornadas separadas do console**. O labo
 
 A matriz usa o motor de conversas do TARE com rotas, respostas dos modelos e decisões de auditoria simuladas. As jornadas da interface verificam envio de anexos pela CLI a um serviço local de teste, cancelamento e reabertura de uma sequência revisada sem repetir trabalho concluído. A bateria não mede qualidade de modelos reais, custos de produção, a versão instalada ou a satisfação do usuário. Mantenha os resultados separados de `/outcome` e do piloto de uso real.
 
+## Reproduzir projetos pessoais e profissionais maiores
+
+```powershell
+python -B scripts/ops/run_maturity_lab.py --projects
+python -B scripts/ops/run_maturity_lab.py --projects --mode adverse
+python -B scripts/ops/run_maturity_lab.py --task web-tickets --mode resume
+```
+
+Cada projeto começa com um ambiente funcional e um defeito específico. Limitar a escrita a um arquivo permite detectar alterações nos dados, nos testes e nos arquivos do usuário. A rodada completa de `--projects` tem **33 verificações**. Quatorze entregas corretas devem passar, sete erros plausíveis devem escapar do exemplo visível e falhar na verificação independente, e doze testes de regressão do TARE devem passar. O relatório conta as regressões separadamente. O filtro de modo executa apenas sete casos. O filtro de tarefa seleciona um projeto de qualquer uma das duas baterias.
+
+| Tarefa | Pedido | Comportamento verificado com dados reservados |
+| --- | --- | --- |
+| `shop-cancel` | Cancelar uma ordem de serviço no SQLite de duas lojas. | Repetir o pedido, tentar cancelar uma ordem entregue e outra inexistente e conferir o estoque e as ordens das duas lojas. |
+| `office-close` | Consolidar exportações mensais em CSV com valores sem sinal. | Conciliar um arquivo sobreposto, IDs repetidos entre filiais, estornos, pendências, o mês anterior e um mês vazio. |
+| `home-restore` | Escolher um backup recuperável de fotos após uma queda de energia. | Rejeitar bytes corrompidos mesmo quando o arquivo existe. Encontrar uma versão íntegra apesar de arquivos ausentes, registros vazios e JSON incompleto. |
+| `git-invoice` | Migrar o arredondamento de impostos para aritmética inteira. | Comparar um segundo pacote com a versão antiga em créditos, empates de meio centavo e várias linhas. Preservar o trabalho local no Git. |
+| `offline-sync` | Sincronizar notas após reiniciar o aplicativo. | Reaplicar mudanças antigas após uma exclusão, resolver empates de versão e aceitar uma edição mais nova sem alterar as entradas. |
+| `godot-checkpoint` | Restaurar o progresso de um jogo de lanternas. | Pausar, coletar, salvar, recarregar, revisitar o item e coletar o mesmo ID em outra fase no Godot sem janela. |
+| `web-tickets` | Corrigir o filtro do painel de atendimento. | No Chromium a 360 e 1280 px, excluir a prioridade `pageSize`, trocar de equipe, conferir empates e variar os limites. |
+
+### Por que testar as regressões junto com os projetos?
+
+Compare `web-tickets-adverse` e `ticket-browser-repair`. O mesmo JavaScript incorreto passa no exemplo comum dos dois casos. O primeiro detecta o defeito após a aplicação no projeto descartável. No segundo, uma interação planejada no navegador revela o erro **antes** da aplicação. O implementador simulado corrige o código com a autorização de navegador já concedida. Esse caso começa com a verificação do projeto passando para separar a pergunta sobre uma falha prévia de uma eventual segunda autorização do navegador.
+
+As linhas numeradas executam testes existentes na revisão atual. Cobrem cobranças interrompidas (#453), recuperação com o console ocupado (#454–455), avaliação única da intenção e exemplo compacto de Python (#456–457), recusa da verificação gráfica (#458), formatação do plano, seleção do verificador de grafo e escopo das verificações (#459). Os dois testes de orçamento cobrem o limite acumulado e o cancelamento interrompido de uma ordem de serviço. Uma tentativa explícita com mais tempo precisa reutilizar o plano sem chamar novamente o planejador ou o coordenador.
+
+Os exercícios cobrem mudanças específicas em projetos maiores. Para construir um aplicativo inteiro, use o laboratório de produto abaixo. Para inferência local real, selecione os novos casos explicitamente com `--task` em `run_local_maturity.py`. O padrão continua em doze tarefas. A avaliação mostra os casos ausentes na bateria selecionada ou nas duas quando os registros são misturados. Preserve a primeira tentativa ao refinar um pedido e compare as instruções registradas.
+
 ## Conferir a entrega e contar interrupções
 
 ```powershell
@@ -163,7 +191,7 @@ python -B scripts/ops/run_local_maturity.py --mode conversation --deployment qwe
 python -B scripts/ops/score_local_maturity.py temporary-evidence/chat-a --output temporary-evidence/chat-check-a
 ```
 
-Cada tarefa começa com uma sessão nova, o projeto com defeito, uma instrução e, para edições, um teste visível. As soluções de referência, os controles negativos e as entradas reservadas ficam fora do projeto do modelo. O turno nativo recebe por padrão 10 chamadas e 180 segundos. O trabalho delegado pode gerar mais requisições. O processo principal concede mais 90 segundos para encerrar. Repita `--task` para selecionar projetos ou omita a opção para executar os doze. Uma alteração fora do escopo interrompe a rodada.
+Cada tarefa começa com uma sessão nova, o projeto com defeito, uma instrução e, para edições, um teste visível. As soluções de referência, os controles negativos e as entradas reservadas ficam fora do projeto do modelo. O turno nativo recebe por padrão 10 chamadas e 180 segundos. O trabalho delegado pode gerar mais requisições. O processo principal concede mais 90 segundos para encerrar. Repita `--task` para selecionar projetos ou omita a opção para executar os doze originais. Uma alteração fora do escopo interrompe a rodada.
 
 - `implementer` mede as edições diretas. A pergunta de leitura sempre usa uma conversa com o explorador.
 - `conversation` exercita a coordenação e a revisão. Sem um revisor independente elegível, a execução local sem interface pode parar em `PENDING`. O laboratório não confirma a revisão da mesma família em nome do usuário. Mesmo com código de saída zero e `PROPOSED`, o agente nativo pode deixar o projeto intacto.

@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 
 import maturity_projects as projects
 from relay import command_protection
-from scripts.ops.run_maturity_lab import TASKS
+from scripts.ops.run_maturity_lab import ALL_TASKS, PROJECTS, TASKS
 from tare_tools_agent_runtime import BindingRef, CancellationToken, ExecutionControl
 
 
@@ -100,7 +100,7 @@ def check(record, root):
 def evaluate(path):
     data = path.read_bytes()
     record = json.loads(data)
-    if record['case'] not in TASKS or path.stem != record['case']:
+    if record['case'] not in ALL_TASKS or path.stem != record['case']:
         raise ValueError('Unknown project or mismatched filename.')
     row = {key: record.get(key) for key in ('case', 'deployment', 'mode', 'status', 'reason', 'stage',
            'delivery', 'calls', 'requests_including_children', 'seconds', 'calls_limit', 'seconds_limit',
@@ -119,10 +119,13 @@ def evaluate(path):
 
 def report(rows):
     totals = dict(Counter(r['verdict'] for r in rows))
-    missing = sorted(set(TASKS) - {r['case'] for r in rows})
+    attempted = {r['case'] for r in rows}
+    # Preserve the default cohort for historical batches. Mixed batches cover both catalogs.
+    catalog = TASKS if attempted <= set(TASKS) else PROJECTS if attempted <= set(PROJECTS) else ALL_TASKS
+    missing = sorted(set(catalog) - attempted)
     body = ['# TARE local maturity', '', 'One proposal per project. Check read-only answers by hand.',
             'These checks assess project behavior. They do not certify reviewed delivery.', '',
-            f"Projects attempted: {len(rows)}/{len(TASKS)}. Missing: {', '.join(missing) or 'none'}.",
+            f"Projects attempted: {len(rows)}/{len(catalog)}. Missing: {', '.join(missing) or 'none'}.",
             ', '.join(f'{k} = {v}' for k, v in totals.items()), '',
             '| Project | Mode | Model | Runtime | Stage | Review | Root calls | All requests | Seconds | Check |',
             '|---|---|---|---|---|---|---:|---:|---:|---|']
@@ -143,7 +146,7 @@ def main(argv=None):
     parser.add_argument('sources', type=Path, nargs='+')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args(argv)
-    paths = [src / (name + '.json') for name in TASKS for src in args.sources if (src / (name + '.json')).is_file()]
+    paths = [src / (name + '.json') for name in ALL_TASKS for src in args.sources if (src / (name + '.json')).is_file()]
     if not paths or len({p.name for p in paths}) != len(paths):
         parser.error('Provide one or more disjoint batches with at least one record.')
     args.output.mkdir(parents=True)

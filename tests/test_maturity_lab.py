@@ -13,7 +13,7 @@ from compute_plane.native_journal import NativeJournal
 from relay import conversation_tasks, native_agent, planning_tools, turn_engine, work_units
 from relay.native_review import review
 from relay.native_review_actions import undo_edit
-from scripts.ops.run_maturity_lab import MODES, TASKS
+from scripts.ops.run_maturity_lab import ALL_TASKS, MODES
 from test_native_agent import Client, deployment, setup  # noqa: F401
 import maturity_projects as projects
 
@@ -145,20 +145,24 @@ def check_read(config, custody, root, mode, record, monkeypatch):
     assert accepted == (mode != 'adverse')
 
 
-def roles(profile, goal, target, before, after, monkeypatch, root, original, *, first_candidate=None, examples=None):
+def roles(profile, goal, target, before, after, monkeypatch, root, original, *, first_candidate=None,
+          examples=None, references=()):
     source = {'repository': 'repo', 'path': target, 'sha256': sha256(before).hexdigest()}
     plan = {'summary': goal, 'steps': [goal], 'criteria': [goal], 'sources': [source], 'remaining': [],
             'tasks': [{'key': 'fix', 'title': 'Repair the example', 'summary': goal, 'cluster': 'pilot',
                        'priority': 'P2', 'target_paths': [target], 'criteria': [goal], 'depends_on': [],
                        'test_paths': [], 'verifiers': ['unit']}]}
     plan.update(examples or {})
+    for path in references:
+        plan['sources'].append({'repository': 'repo', 'path': path, 'sha256': sha256(original[path]).hexdigest()})
     steps = [('demand', {'intent': 'deliver', 'relation': 'new', 'objective': goal, 'criteria': [goal]}),
              ('delegate_plan', {'instruction': goal}), ('implement', {}),
              ('tare_deliver', {'summary': 'Reviewed the example.'})]
     read = ('read', {'repository': 'repo', 'path': target})
     review_source = {'repository': 'candidate', 'path': target, 'sha256': sha256(after).hexdigest()}
     children = {
-        'planner': Client(steps=[read, ('tare_deliver', plan)]),
+        'planner': Client(steps=[read, *(('read', {'repository': 'repo', 'path': p}) for p in references),
+                                 ('tare_deliver', plan)]),
         'implementer': Client(steps=[read, ('edit', {**source, 'search': before.decode(), 'replace': after.decode()}),
             ('verify', {'name': 'unit'}), ('tare_deliver', {'summary': 'Changed the requested file.'})]),
         # The reviewer deliberately accepts a plausible but wrong solution in adverse runs.
@@ -294,9 +298,44 @@ document.body.innerText = [money(net), paid.length, money(sum(paid) / paid.lengt
         assert receipt['result']['verdict'] != 'VERIFIED'
 
 
+def last_tool_result(client):
+    packet = [payload for path, payload in client.calls if path == '/chat/completions'][-1]
+    return [msg['content'] for msg in packet['messages'] if msg['role'] == 'tool'][-1]
+
+
+def test_shop_retry_reuses_saved_plan_after_budget_stop(setup, monkeypatch):
+    """A fresh, explicit time grant funds implementation without starting another planner."""
+    config, custody, root = setup
+    (root/'a.py').unlink()
+    project = projects.fixture('shop-cancel', root)
+    target = project.target
+    projects.write(root, target, project.before)
+    projects.write(root, 'AGENTS.md', 'Change only ' + target + '.\n')
+    original = files(root)
+    config.update(writable={'repo': [target]}, verifiers={'unit': {'repository': 'repo', 'argv': project.visible}})
+    profile = deployment()
+    run, steps, order, _ = roles(profile, project.goal, target, original[target], project.repair.encode(),
+                                 monkeypatch, root, original)
+    _, parent = execute(run, config, profile, custody, project.goal, steps, 'normal', lambda *a: None,
+                        monkeypatch, seconds=120)
+    pending = conversation_tasks.current(conversation_tasks.load(custody))
+    assert pending['stage'] == 'PENDING' and order == ['planner'] and files(root) == original
+    assert 'Insufficient implementer funding' in last_tool_result(parent)
+    client = Client(steps=[])
+    resumed = run(None, None, custody, resume=True, retry_delivery=True, active_time_budget=900,
+                  client=client, local_counter=client)
+    task = conversation_tasks.current(conversation_tasks.load(custody))
+    assert resumed['coordinator_calls_started'] == client.generations == 0
+    assert task['id'] == pending['id'] and task['plan']['sha256'] == pending['plan']['sha256']
+    assert task['stage'] == 'DELIVERED', resumed['output']
+    assert order == ['planner', 'implementer', 'auditor']
+    assert files(root) == {**original, target: project.repair.encode()}
+    assert project.probe() == project.expected
+
+
 @pytest.mark.parametrize('case,mode', [
     pytest.param(case, mode, id=f'{case}-{mode}')
-    for case in TASKS for mode in MODES
+    for case in ALL_TASKS for mode in MODES
 ])
 def test_maturity(setup, monkeypatch, case, mode, request):
     def record(key, value):
@@ -327,9 +366,6 @@ def test_maturity(setup, monkeypatch, case, mode, request):
                                          monkeypatch, root, original)
     result, parent = execute(run, config, profile, custody, project.goal, steps, mode, record, monkeypatch,
                              seconds=120 if short else 900)
-    def last_tool():
-        last = [packet for path, packet in parent.calls if path == '/chat/completions'][-1]
-        return [msg['content'] for msg in last['messages'] if msg['role'] == 'tool'][-1]
 
     record('scripted_calls', parent.generations + sum(c.generations for c in children.values())
            + int(mode == 'resume'))
@@ -338,14 +374,14 @@ def test_maturity(setup, monkeypatch, case, mode, request):
     if task.get('delivery') and 'execution_questions' in task['delivery']:
         record('execution_questions', task['delivery']['execution_questions'])
     if short:
-        reason = last_tool()
+        reason = last_tool_result(parent)
         assert 'Insufficient implementer funding' in reason
         assert task['stage'] == 'PENDING' and order == ['planner'] and files(root) == original
         record('observation', json.loads(reason)['reason'])
         record('verdict', 'blocked')
         return
     if task['stage'] != 'DELIVERED':
-        print('Last tool:', last_tool()[:1200])
+        print('Last tool:', last_tool_result(parent)[:1200])
     assert task['stage'] == 'DELIVERED', result
     assert order == ['planner', 'implementer', 'auditor']
     assert files(root) == {**original, target: after}

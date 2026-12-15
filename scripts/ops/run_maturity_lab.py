@@ -14,11 +14,29 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[2]
 TASKS = ('python-sum', 'python-export', 'node-pages', 'node-retry', 'web-width', 'web-keyboard',
          'godot-inventory', 'godot-save', 'docs-links', 'docs-read', 'git-contract', 'git-migration')
+PROJECTS = ('shop-cancel', 'office-close', 'home-restore', 'git-invoice', 'offline-sync', 'godot-checkpoint',
+            'web-tickets')
+ALL_TASKS = TASKS + PROJECTS
 MODES = ('normal', 'resume', 'adverse')
 JOURNEYS = {
     'ui-attachments': 'tests/test_console_attachments.py::test_tui_snapshot_reaches_real_cli_and_followup_after_source_deletion',
     'ui-cancel': 'tests/test_console_task_journeys.py::test_cancel_from_tasks_observes_actual_runner_completion',
     'ui-reopen': 'tests/test_flow_journey.py::test_tui_replaces_remaining_work_then_resumes_without_reexecuting_completed_work',
+}
+# Replay product regressions once per extended run, never once per synthetic project.
+REGRESSIONS = {
+    '453-charge-tail': 'tests/test_flow04_limits_outside_work.py::test_torn_charge_pauses_api_and_cannot_swallow_the_next_post',
+    '455-busy-enter': 'tests/test_console_task_journeys.py::test_busy_recovery_keeps_draft_out_of_message_queue[enter]',
+    '455-busy-resume': 'tests/test_console_task_journeys.py::test_busy_recovery_keeps_draft_out_of_message_queue[resume]',
+    '456-one-assessment': 'tests/test_delivery_triage.py::test_one_state_one_call_cached_per_input',
+    '457-string-example': 'tests/test_acceptance.py::test_planned_acceptance[string]',
+    '458-declined-gui': 'tests/test_acceptance.py::test_optional_visual_check_with_and_without_browser_plan[True-deny-False]',
+    '459-planner-title': 'tests/test_native_artifacts.py::test_live_planner_recovers_presentation_fields_without_another_turn[None]',
+    '459-graph-retry': 'tests/test_native_artifacts.py::test_unusable_graph_check_gets_the_existing_correction_turn[corrected]',
+    '459-check-scope': 'tests/test_planning_tools.py::test_named_check_script_does_not_need_a_write_task',
+    'budget-total': 'tests/test_conversation_wait_clock.py::test_explicit_total_time_grant_preserves_overdraw_and_call_budget',
+    'shop-resume-plan': 'tests/test_maturity_lab.py::test_shop_retry_reuses_saved_plan_after_budget_stop',
+    'ticket-browser-repair': 'tests/test_acceptance.py::test_ticket_filter_repaired_before_application',
 }
 # Expected stage, new execution permission dialogs and automatic implementation retries.
 ACCEPTANCE = {
@@ -34,16 +52,17 @@ PROBES = {key: f'tests/test_acceptance.py::test_planned_acceptance[{key}]' for k
 SCHEMA = 'tare.tools/maturity-lab/1'
 
 
-def selection(task=None, mode=None):
+def selection(task=None, mode=None, *, projects=False):
     selected = {}
-    for name in TASKS:
+    names = ALL_TASKS if task else PROJECTS if projects else TASKS
+    for name in names:
         for variant in MODES:
             if (task and name != task) or (mode and mode != variant):
                 continue
             key = f'{name}-{variant}'
             selected[key] = f'tests/test_maturity_lab.py::test_maturity[{key}]'
     if not task and not mode:
-        selected.update(JOURNEYS)
+        selected.update(REGRESSIONS if projects else JOURNEYS)
     return selected
 
 
@@ -58,6 +77,8 @@ def assess(key, case):
             return row
     if key in JOURNEYS:
         return dict(row, result='passed', verdict='interface')
+    if key in REGRESSIONS:
+        return dict(row, result='passed', verdict='regression')
     data = {}
     for prop in case.findall('./properties/property'):
         name = prop.get('name')
@@ -106,7 +127,8 @@ def summarize(folder, selected, receipt):
                 and bool(rows) and all(row['result'] == 'passed' for row in rows))
     counts = Counter(row['verdict'] for row in rows if row['result'] == 'passed')
     return {'schema': SCHEMA, 'offline': True, 'complete': complete,
-            'scope': 'acceptance' if selected == PROBES else 'full' if selected == selection() else 'subset',
+            'scope': ('acceptance' if selected == PROBES else 'full' if selected == selection() else
+                      'projects' if selected == selection(projects=True) else 'subset'),
             'platform': platform.system(), 'python': platform.python_version(),
             'seconds': receipt['seconds'], 'exit_code': receipt['exit_code'],
             'scratch_removed': receipt['scratch_removed'], 'unexpected': sorted(by_name),
@@ -150,7 +172,8 @@ def markdown(report):
             'Model replies and reviewer decisions are scripted. Rejections and budget stops are '
             'negative controls. Count only accepted outputs as successful solutions.', '',
             f"**{counts.get('accepted', 0)}** accepted · **{counts.get('rejected', 0)}** expected rejections · "
-            f"**{counts.get('blocked', 0)}** expected stops · **{counts.get('interface', 0)}** interface checks", '',
+            f"**{counts.get('blocked', 0)}** expected stops · **{counts.get('interface', 0)}** interface checks · "
+            f"**{counts.get('regression', 0)}** regression checks", '',
             '| Case | Test | Task stage | Independent check | Scripted calls | Questions | Seconds |',
             '| --- | --- | --- | --- | ---: | ---: | ---: |'])
         fields = ('case', 'result', 'stage', 'verdict', 'scripted_calls', 'execution_questions', 'seconds')
@@ -174,16 +197,18 @@ def markdown(report):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--task', choices=TASKS)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--task', choices=ALL_TASKS)
+    group.add_argument('--projects', action='store_true', help='Run the extended project scenarios.')
     parser.add_argument('--mode', choices=MODES)
-    parser.add_argument('--acceptance', action='store_true', help='Measure generated examples and user prompts.')
+    group.add_argument('--acceptance', action='store_true', help='Measure generated examples and user prompts.')
     parser.add_argument('--list', action='store_true', help='Show selected case IDs and exit.')
     parser.add_argument('--output', type=Path, help='New evidence directory, ignored by Git.')
     parser.add_argument('--baseline', type=Path, help='Compare against report.json from the same selection.')
     args = parser.parse_args(argv)
-    if args.acceptance and (args.task or args.mode):
+    if args.acceptance and args.mode:
         parser.error('--acceptance is a separate matrix. Omit --task and --mode.')
-    selected = PROBES if args.acceptance else selection(args.task, args.mode)
+    selected = PROBES if args.acceptance else selection(args.task, args.mode, projects=args.projects)
     if args.list:
         print('\n'.join(selected))
         return 0

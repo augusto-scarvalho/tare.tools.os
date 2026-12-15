@@ -27,6 +27,30 @@ def test_matrix_and_filters_are_stable():
     assert all(key.startswith('ui-') for key in lab.JOURNEYS)
 
 
+def test_project_journeys_are_opt_in_and_allow_individual_replay():
+    cases = lab.selection(projects=True)
+    assert not set(cases) & set(lab.selection())
+    assert len(cases) == 33 and len(lab.REGRESSIONS) == 12
+    assert len({selector.split('::')[-1] for selector in cases.values()}) == len(cases)
+    assert all(len(lab.selection(mode=mode, projects=True)) == 7 for mode in lab.MODES)
+    assert set(lab.TASKS).isdisjoint(lab.PROJECTS)
+    assert len(set(lab.ALL_TASKS)) == len(lab.ALL_TASKS)
+    for task in lab.PROJECTS:
+        assert len(lab.selection(task)) == len(lab.MODES)
+        for mode in lab.MODES:
+            key = f'{task}-{mode}'
+            assert lab.selection(task, mode) == {key: cases[key]}
+            assert lab.selection(mode=mode, projects=True)[key] == cases[key]
+
+
+def test_project_regressions_are_distinct_from_solutions_and_cannot_skip():
+    for key in lab.REGRESSIONS:
+        case = ET.Element('testcase')
+        assert lab.assess(key, case)['verdict'] == 'regression'
+        ET.SubElement(case, 'skipped', message='not installed')
+        assert lab.assess(key, case)['result'] == 'skipped'
+
+
 def fixture(tmp_path, mode, *, damage=None):
     selected = lab.selection('python-sum', mode)
     name = next(iter(selected.values())).split('::')[-1]

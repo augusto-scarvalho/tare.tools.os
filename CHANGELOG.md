@@ -4,6 +4,18 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Pair the extended project run with twelve regression checks, including saved-plan retries
+  after a budget stop. Report these checks separately from the seven project outcomes.
+
+- Replay the ticket dashboard's false positive in Chromium. Verify that a planned team
+  filter catches the same defect before application and reuses permission for one repair.
+
+- Specify the unsigned refund convention in the monthly closing task so its input matches
+  the reserved test data.
+
+- Add opt-in maturity projects for shop inventory, branch reports, archive recovery, a legacy
+  checkout, offline sync and Godot checkpoints. Keep the default local inference batch unchanged.
+
 - Guide planners to attach named checks to the change they verify, keeping standalone
   verification scripts out of the requested write scope when they only need to run.
 

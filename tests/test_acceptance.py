@@ -185,6 +185,48 @@ def isolated_example_fixture(monkeypatch, case=CASE):
     monkeypatch.setattr(module, 'python_check', isolated)
 
 
+def test_ticket_filter_repaired_before_application(setup, monkeypatch, chromium):
+    """The same decoy escapes the ordinary project check in web-tickets-adverse."""
+    import maturity_projects as projects
+    from relay.project_permissions import save_show_plan_default
+    cfg, custody, root = setup
+    (root/'a.py').unlink()
+    project = projects.fixture('web-tickets', root, chromium)
+    target = project.target
+    projects.write(root, 'AGENTS.md', 'Change only ' + target + '.\n')
+    # The old urgent-only implementation is green on the existing check. This isolates
+    # the browser grant from the separate decision to proceed on an already red baseline.
+    urgent_only = project.before.replace('return [];', "return rows.filter(r => r.priority === 'urgent').map(r => r.id);")
+    projects.write(root, target, urgent_only)
+    projects.run(root, project.visible)
+    original = files(root)
+    console = custody.parent/'console'
+    save_show_plan_default(console, False)
+    monkeypatch.setattr(turn_engine, 'project_python', lambda _: sys.executable)
+    prompts = answer_fixture(monkeypatch, custody, root, 'once')
+    cfg.update(writable={'repo': [target]}, verifiers={'unit': {'repository': 'repo', 'argv': project.visible}})
+    examples = {'browser_steps': [{'action': 'select', 'text': 'Team', 'value': 'Web'},
+                                  {'action': 'expect', 'text': 'B'}]}
+    profile = deployment()
+    run, steps, order, _ = roles(profile, project.goal, target, original[target], project.repair.encode(),
+        monkeypatch, root, original, first_candidate=project.decoy.encode(), examples=examples,
+        references=('index.html',))
+    result, _ = execute(run, cfg, profile, custody, project.goal, steps, 'normal', lambda *a: None,
+                        monkeypatch, permission_directory=console)
+    task = conversation_tasks.current(conversation_tasks.load(custody))
+    assert task['stage'] == 'DELIVERED', result['output']
+    assert task['plan']['unit']['target_paths'] == [target]
+    assert order == ['planner', 'implementer', 'implementer', 'auditor']
+    assert prompts == [acceptance.BROWSER] and task['delivery']['execution_questions'] == 1
+    receipt = json.loads(Path(task['delivery']['receipt']).read_bytes())
+    assert 'step 2 expect' in receipt['rungs'][0]['after']
+    assert receipt['rungs'][1]['acceptance']['browser'] == 'green'
+    actual = files(root)
+    assert actual[target].replace(b'\r\n', b'\n') == project.repair.encode()
+    assert actual == {**original, target: actual[target]}
+    assert project.probe() == project.expected
+
+
 @pytest.mark.parametrize('kind', ['python', 'browser', 'default', 'denied', 'unavailable', 'simple', 'string'])
 def test_planned_acceptance(setup, monkeypatch, kind, request):
     cfg, custody, root = setup

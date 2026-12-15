@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
 
 import maturity_projects as projects
-from scripts.ops.run_maturity_lab import TASKS
+from scripts.ops.run_maturity_lab import ALL_TASKS, TASKS
 from relay import command_protection, execution_scope, native_catalog, turn_engine
 
 
@@ -141,7 +141,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--deployment', required=True)
     parser.add_argument('--mode', choices=('implementer', 'conversation'), required=True)
-    parser.add_argument('--task', choices=TASKS, action='append')
+    parser.add_argument('--task', choices=ALL_TASKS, action='append')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--calls', type=int, choices=range(1, 51), default=10, metavar='N')
     parser.add_argument('--seconds', type=int, choices=range(1, 901), default=180, metavar='S')

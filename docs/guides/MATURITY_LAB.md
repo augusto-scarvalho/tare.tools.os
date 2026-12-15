@@ -27,6 +27,34 @@ There are **12 tasks × 3 variants** and **3 separate console journeys**. The la
 
 The matrix calls TARE's native conversation engine with scripted routing, model replies and audit decisions. The separate UI journeys cover sending attachments through the CLI to a local loopback fixture, cancelling a run and reopening a revised sequence without repeating completed work. The matrix does not measure live model quality, production costs, the installed release or user satisfaction. Keep it separate from `/outcome` and the real-use pilot.
 
+## Replay larger personal and workplace projects
+
+```powershell
+python -B scripts/ops/run_maturity_lab.py --projects
+python -B scripts/ops/run_maturity_lab.py --projects --mode adverse
+python -B scripts/ops/run_maturity_lab.py --task web-tickets --mode resume
+```
+
+Each project starts with a working environment and a specific defect. Keep the write target narrow so the lab can also catch changes to data, checks and operator files. The complete `--projects` run has **33 expectations**. Fourteen correct deliveries must pass, seven plausible errors must escape the visible example and fail the independent probe, and twelve TARE regression checks must pass. The report counts regressions separately. A mode filter runs just seven cases. A task filter selects one project from either catalog.
+
+| Task | Request | Reserved behavior |
+| --- | --- | --- |
+| `shop-cancel` | Cancel a repair order in a two-shop SQLite database. | Repeat the request, try a delivered order and a missing one, then inspect stock and order state in both shops. |
+| `office-close` | Consolidate monthly CSV exports with unsigned amounts. | Reconcile an overlapping file, duplicate IDs across branches, refunds, pending rows, a prior month and an empty month. |
+| `home-restore` | Choose a recoverable home photo backup after power loss. | Reject corrupt bytes even when the file exists. Fall back past missing blobs, empty records and torn JSON. |
+| `git-invoice` | Port legacy checkout tax rounding to integer arithmetic. | Compare a second package against the old implementation on credits, half-cent ties and multiple lines. Preserve the dirty Git state. |
+| `offline-sync` | Merge notebook events across a restart. | Replay old changes after a deletion, resolve equal revisions and allow a newer edit without mutating inputs. |
+| `godot-checkpoint` | Restore progress in a lantern game. | Pause, collect, save and load, revisit a pickup and collect the same ID on another level in headless Godot. |
+| `web-tickets` | Repair a support dashboard filter. | In Chromium at 360 and 1280 px, exclude a priority named `pageSize`, switch teams, check ties and vary the thresholds. |
+
+### Why run the regression checks with the projects?
+
+Compare `web-tickets-adverse` with `ticket-browser-repair`. The same wrong JavaScript passes an ordinary example in both. The first test catches it after application in a disposable project. In the second, a planned browser interaction exposes it **before** application. The scripted implementer repairs it with the existing browser grant. The latter starts with a passing baseline so an unrelated permission question cannot mask a second browser prompt.
+
+The numbered rows replay existing tests against the current checkout. They cover interrupted charge records (#453), busy console recovery (#454–455), one intent assessment and a compact Python example (#456–457), declined GUI verification (#458), and planner formatting, graph selection and check scope (#459). The last two budget checks cover a cumulative grant and a stopped shop cancellation. An explicit retry with more time must use the same plan without another planner or coordinator call.
+
+The exercises cover individual changes in larger projects. To build a whole application, use the product lab below. For real local inference, choose the new tasks explicitly with `--task` in `run_local_maturity.py`. The default remains twelve tasks. The scorer reports missing cases within the selected catalog, or both catalogs when records are mixed. Keep the first attempt when refining a request and compare the recorded instructions.
+
 ## Check delivery and count interruptions
 
 ```powershell
@@ -160,7 +188,7 @@ python -B scripts/ops/run_local_maturity.py --mode conversation --deployment qwe
 python -B scripts/ops/score_local_maturity.py temporary-evidence/chat-a --output temporary-evidence/chat-check-a
 ```
 
-Each task starts with a clean session, the broken project, an instruction and a visible check for edits. Reference fixes, negative controls and reserved inputs stay outside the model's project. By default the native turn gets 10 calls and 180 seconds. Delegated work can add requests. The parent process allows 90 more seconds for shutdown. Repeat `--task` to select projects. Omit it for all twelve. A change outside the target stops the batch.
+Each task starts with a clean session, the broken project, an instruction and a visible check for edits. Reference fixes, negative controls and reserved inputs stay outside the model's project. By default the native turn gets 10 calls and 180 seconds. Delegated work can add requests. The parent process allows 90 more seconds for shutdown. Repeat `--task` to select projects. Omit it for the original twelve. A change outside the target stops the batch.
 
 - `implementer` measures direct edits. The read-only question always uses an explorer conversation.
 - `conversation` exercises coordination and review. A local author without an eligible independent reviewer can stop at `PENDING` in a headless run. This lab cannot confirm same-family review on a user's behalf. A zero exit from the native agent and `PROPOSED` can still mean no change was applied.

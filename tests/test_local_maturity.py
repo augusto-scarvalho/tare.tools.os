@@ -63,6 +63,21 @@ def test_only_starting_files_and_example_are_exposed(tmp_path, local, monkeypatc
     assert score.check(record, tmp_path)['verdict'] == 'scope_violation'
 
 
+def test_extended_batch_scores_the_same_hidden_counterexample(tmp_path, monkeypatch):
+    from scripts.ops.run_maturity_lab import PROJECTS
+    project = projects.fixture('shop-cancel', tmp_path)
+    row = dict(proposal('shop-cancel', candidate=project.decoy), changed=[project.target])
+    (tmp_path/'shop-cancel.json').write_text(json.dumps(row), encoding='utf-8')
+    # Only the lab's fixed, known fixture is executed here.
+    monkeypatch.setattr(score, 'isolated', projects.run)
+    output = tmp_path/'report'
+    assert score.main([str(tmp_path), '--output', str(output)]) == 1
+    report = json.loads((output/'report.json').read_text(encoding='utf-8'))
+    assert report['totals'] == {'wrong_result': 1}
+    assert set(report['missing']) == set(PROJECTS) - {'shop-cancel'}
+    assert report['projects'][0]['observed'] == project.rejected
+
+
 def test_child_timeout_keeps_incomplete_receipt(tmp_path, local, monkeypatch):
     def timeout(cmd, **kwargs):
         assert '--conversation' in cmd and '--write-path' not in cmd
