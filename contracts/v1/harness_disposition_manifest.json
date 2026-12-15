@@ -3741,8 +3741,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 87828,
-      "sha256": "e0183a1cc48f1fbd3391dd24f366b81c6fcd3297fb66aa7b9e94717510bb78b7"
+      "size_bytes": 88071,
+      "sha256": "63c8f548584544a50fde06575344f8ef0706ebbb64f301f09b8a86c7f149c4aa"
     },
     {
       "name": "project_admission.py",

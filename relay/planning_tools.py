@@ -783,12 +783,14 @@ class PlanningTools:
                        capabilities=['read', 'list', 'search'], typed_output=True, specgraph_edit_context=False,
                        context_policy=planner_context)
             if previous_input:cfg['input_artifacts']=[previous_input]
-            task_contract = ('Produce the smallest useful executable tasks, with literal target_paths, criteria, '
-                             'Include every file that must be edited, regenerated or staged in target_paths. '
+            task_contract = ('Produce the smallest useful executable tasks with concrete criteria. '
+                             'target_paths requests write access. List only literal files to edit, regenerate, stage or delete. '
                              'List any file intended for deletion in delete_paths (and target_paths); '
                              'undeclared file deletions are blocked for explicit operator confirmation. '
                              'A generated manifest is still a write: do not promise its regeneration outside the executable scope. '
-                             'test_paths for existing relevant tests, and named verifiers when provided. '
+                             'Attach checks to the tasks they verify. Do not create a task or request write access just '
+                             'to run a check. Use verifiers for named commands and test_paths for test runner inputs. '
+                             'A standalone script run by a named check needs only the verifier name. '
                              'Put tasks in dependency order; they will be executed together as one bounded change. '
                              'Read relevant project files and cite their observed hashes. '
                              'When an active skill already documents its CLI or workflow, rely on the skill instructions '
