@@ -2651,8 +2651,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 55007,
-      "sha256": "c6a3a383ce84842036acdc4d6b6011dbd0a1c349d7eaf8e0256e6f086ff9c1d1"
+      "size_bytes": 55433,
+      "sha256": "000e99fedd06609c8e5fcc48780997f67354418ee272ab120a29f28c317839dd"
     },
     {
       "name": "conversation_recheck.py",

@@ -4,6 +4,10 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Show repeated permission questions even when the check and reason are
+  identical before and after an edit. Bind answers to one prompt so a stale
+  answer cannot decide the next one.
+
 - Count repeated requests, model failures, plan requests and recorded execution
   questions in local maturity results. Withhold totals for incomplete journals.
 

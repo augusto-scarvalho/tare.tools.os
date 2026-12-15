@@ -326,7 +326,8 @@ def test_go_straight_on_keeps_todays_permission_question(host, tmp_path):
         running = pool.submit(permissions.authorize, tools.root, tools.state, task, 'effect', control, directory)
         request = wait_request(tools.root)
         assert set(request) == {'schema', 'session', 'effect', 'task', 'plan', 'project', 'paths', 'checks',
-                                'tests', 'objective', 'status', 'id'}  # exactly today's request
+                                'tests', 'objective', 'status', 'id', 'question_id'}  # no plan attachment
+        assert len(request['question_id']) == 32 and permissions.identity(request) == request['id']
         with pytest.raises(ValueError, match='no plan'):
             permissions.answer(tools.root, request['id'], 'change', project=root, directory=directory,
                                control_root=relay_mesh.RELAY_ROOT)
