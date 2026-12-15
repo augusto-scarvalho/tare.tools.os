@@ -22,6 +22,13 @@ from relay import (
 )
 
 
+def test_project_python_accepts_string_repository_roots(tmp_path):
+    interpreter = tmp_path / '.venv' / 'Scripts' / 'python.exe'
+    interpreter.parent.mkdir(parents=True)
+    interpreter.touch()
+    assert turn_engine.project_python(str(tmp_path)) == str(interpreter)
+
+
 def test_project_checks_parses_headless_manual_timeouts_and_rejects_unsafe_entries(tmp_path, monkeypatch):
     root = tmp_path / 'proj'
     root.mkdir()

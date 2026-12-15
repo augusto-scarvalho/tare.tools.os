@@ -4401,8 +4401,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns the product turn coordination shared by its frontends; the agent loop stays in the runtime.",
-      "size_bytes": 150778,
-      "sha256": "b386f4e707d6731c2413c22950d8655420f79ac84ba00be2a8b59603842831d2"
+      "size_bytes": 150800,
+      "sha256": "3e188a413dad61bd3e15b5e1a68814a1c1f1d8991c0fac19d4dec865981db80d"
     },
     {
       "name": "user_refutation.py",

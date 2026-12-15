@@ -1841,6 +1841,7 @@ def config_for(root, mode='accept-edits'):
 def project_python(root):
     """The project's Python for its tests: its own venv, else the user's python on PATH; tare's own interpreter
     (an installed release's venv holds no pytest) only as the last resort."""
+    root = Path(root)
     for folder in ('.venv', 'venv'):
         for candidate in (root/folder/'Scripts'/'python.exe', root/folder/'bin'/'python'):
             if candidate.is_file():

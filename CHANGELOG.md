@@ -4,6 +4,7 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Resolve the project Python interpreter for checks in conversations with string repository paths.
 - Report a local coordinator's availability error once, without mixing in an automatic route's rejection.
 
 - Keep recovery drafts out of the message queue when a conversation or a message save is in progress.
