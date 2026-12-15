@@ -60,6 +60,33 @@ def test_explicit_newlines_stay_in_draft_and_modal_enter_does_not_send(tmp_path)
     asyncio.run(scenario())
 
 
+def test_small_terminal_keeps_check_choices_visible_while_reading_the_proposal():
+    async def scenario():
+        app = App()
+        answers = []
+        async with app.run_test(size=(80, 24)) as pilot:
+            panel = ExecutionPermissionPanel({
+                'kind': 'checks', 'objective': 'Register the project verification script.',
+                'project': 'sample', 'checks_proposal': {
+                    'from_role': 'planner', 'reason': 'Exercise every store.',
+                    'diff': '\n'.join(f'Check store {n}' for n in range(50))}})
+            app.push_screen(panel, answers.append)
+            await pilot.pause()
+            detail = panel.query_one('.permission-detail')
+            for key in ('end', 'home'):
+                assert app.focused.id == 'permission-deny'
+                for choice in ('#permission-once', '#permission-deny'):
+                    button = panel.query_one(choice)
+                    assert panel.query_one('.support-body').content_region.contains_region(button.region)
+                    assert panel.get_widget_at(*map(int, button.region.center))[0] is button
+                await pilot.press(key)
+                await pilot.pause()
+                assert detail.scroll_y == (detail.max_scroll_y if key == 'end' else 0)
+            await pilot.press('enter')
+            assert answers == ['deny']
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize('files_allowed', [False, True])
 def test_plan_dialog_shows_the_whole_plan_and_sends_the_requested_changes(tmp_path, files_allowed):
     import json

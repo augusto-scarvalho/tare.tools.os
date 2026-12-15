@@ -18,8 +18,10 @@ class ExecutionPermissionPanel(SupportPanel):
     DEFAULT_CSS = '''
     ExecutionPermissionPanel .support-body { height: auto; max-height: 90%; max-width: 94; }
     ExecutionPermissionPanel .permission-detail { height: auto; max-height: 18; }
-    ExecutionPermissionPanel.plan .support-body { height: 90%; }
-    ExecutionPermissionPanel.plan .permission-detail { height: 1fr; max-height: 100%; }
+    ExecutionPermissionPanel.plan .support-body,
+    ExecutionPermissionPanel.narrow .support-body { height: 90%; }
+    ExecutionPermissionPanel.plan .permission-detail,
+    ExecutionPermissionPanel.narrow .permission-detail { height: 1fr; max-height: 100%; }
     ExecutionPermissionPanel .permission-buttons { height: auto; }
     ExecutionPermissionPanel .permission-buttons Button { width: 1fr; height: auto; min-height: 3; }
     '''
@@ -61,8 +63,8 @@ class ExecutionPermissionPanel(SupportPanel):
                          if stall is not None else
                          'Implement this plan?' if plan is not None else
                          'Allow this task to change project files?', classes='panel-title')
-            yield Static(value['objective'], markup=False)
             with VerticalScroll(classes='permission-detail'):
+                yield Static(value['objective'], markup=False)
                 if plan is not None:
                     yield Static(plan+'\n', markup=False)
                 if stall is not None:

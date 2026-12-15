@@ -2861,8 +2861,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 23441,
-      "sha256": "1d7a9c94f906167ab935d7e42a8ccc34d9d014be2ac56a1d8ca9a39486439f86"
+      "size_bytes": 23552,
+      "sha256": "ebbfaed2388df1e757f617b73b1bca689fddd0225a21fcdf626bbae9cf31d790"
     },
     {
       "name": "execution_preflight.py",
