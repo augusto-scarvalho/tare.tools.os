@@ -1722,11 +1722,14 @@ def apply(root, tree, base, changed, writable):
 
 
 def brief(unit, commands, note, *, references=(), executables=(), host_review=False):
+    verification = ('Check it with the verify tool (' + ', '.join(commands) + ') until it passes, then deliver a short '
+                    'summary of what you changed. ' if commands else
+                    'No checks are registered for this unit. Skip the verify tool. Review the changed files and '
+                    'summarize what you changed and what remains unverified. ')
     lines = [f"Implement one unit of a change in this repository: {unit['title']}",
              'Change only: ' + ', '.join(unit['target_paths']), 'Done when:', *('- ' + c for c in unit['criteria']),
-             'Check it with the verify tool (' + ', '.join(commands) + ') until it passes, then deliver a short '
-             'summary of what you changed. ' + ('The independent auditor will also review any test changes.'
-                 if unit.get('planner_advice') else 'Do not change the checks themselves.')]
+             verification + ('The independent auditor will also review any test changes.'
+                             if unit.get('planner_advice') else 'Do not change the checks themselves.')]
     if unit.get('planner_advice'):
         lines += ['', 'The user has now requested implementation of these saved tasks. Any earlier '
                   'plan-only timing is history, not a current prohibition. Implement the task criteria '

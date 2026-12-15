@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Ask implementers to report unverified behavior when no checks are registered.
+  Only direct them to the verify tool when the unit supplies a check name.
+
 - Show the Python call that failed, including its positional arguments.
   Preserve the original failure when automatic repair leaves the candidate
   unchanged. Keep the recorded inputs, retry limit and delivery criteria intact.
