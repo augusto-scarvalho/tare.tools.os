@@ -207,6 +207,8 @@ python -B scripts/ops/score_local_maturity.py temporary-evidence/chat-a --output
 
 Each task starts with a clean session, the broken project, an instruction and a visible check for edits. Reference fixes, negative controls and reserved inputs stay outside the model's project. By default the native turn gets 10 calls and 180 seconds. Delegated work can add requests. The parent process allows 90 more seconds for shutdown. Repeat `--task` to select projects. Omit it for the original twelve. A change outside the target stops the batch.
 
+A request is a recorded model attempt, including delegated work. `Repeats` reuses the same call ID within one journal. `Failures` counts model failures. `Plans` counts coordinator requests to delegate planning, including fresh attempts. Execution questions come from the last saved task delivery. A dash means unavailable. JSON also separates context summaries and invalid deliveries. These counts do not measure billed calls or every dialog in the console.
+
 - `implementer` measures direct edits. The read-only question always uses an explorer conversation.
 - `conversation` exercises coordination and review. A local author without an eligible independent reviewer can stop at `PENDING` in a headless run. This lab cannot confirm same-family review on a user's behalf. A zero exit from the native agent and `PROPOSED` can still mean no change was applied.
 - Scoring rebuilds projects from local records, reruns visible checks and tests reserved behavior. It runs commands through TARE's sandbox and web cases in offline Chromium. Use only your own lab records. Keep them private as they include generated source and replies. A new report directory lets you check the same proposals again without inference.

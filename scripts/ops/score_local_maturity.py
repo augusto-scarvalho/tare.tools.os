@@ -104,7 +104,8 @@ def evaluate(path):
         raise ValueError('Unknown project or mismatched filename.')
     row = {key: record.get(key) for key in ('case', 'deployment', 'mode', 'status', 'reason', 'stage',
            'delivery', 'calls', 'requests_including_children', 'seconds', 'calls_limit', 'seconds_limit',
-           'changed', 'scope_ok', 'exit', 'instruction', 'fixture_sha256')}
+           'summary_requests', 'repeat_requests', 'failed_requests', 'invalid_deliveries',
+           'plan_requests', 'execution_questions', 'changed', 'scope_ok', 'exit', 'instruction', 'fixture_sha256')}
     row['record_sha256'] = hashlib.sha256(data).hexdigest()
     with tempfile.TemporaryDirectory(prefix='tare-check-') as temp:
         root = Path(temp) / 'project'
@@ -127,11 +128,12 @@ def report(rows):
             'These checks assess project behavior. They do not certify reviewed delivery.', '',
             f"Projects attempted: {len(rows)}/{len(catalog)}. Missing: {', '.join(missing) or 'none'}.",
             ', '.join(f'{k} = {v}' for k, v in totals.items()), '',
-            '| Project | Mode | Model | Runtime | Stage | Review | Root calls | All requests | Seconds | Check |',
-            '|---|---|---|---|---|---|---:|---:|---:|---|']
+            '| Project | Mode | Model | Runtime | Stage | Review | Root calls | All requests | Repeats | Failures | Plans | Execution questions | Seconds | Check |',
+            '|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|']
     for r in rows:
-        values = (r[k] for k in ('case', 'mode', 'deployment', 'status', 'stage', 'delivery', 'calls',
-                                 'requests_including_children', 'seconds', 'verdict'))
+        values = (r.get(k) for k in ('case', 'mode', 'deployment', 'status', 'stage', 'delivery', 'calls',
+                                     'requests_including_children', 'repeat_requests', 'failed_requests',
+                                     'plan_requests', 'execution_questions', 'seconds', 'verdict'))
         body.append('| ' + ' | '.join(str(x if x is not None else '-').replace('|', '/').replace('\n', ' ')
                                       for x in values) + ' |')
     fixture_hash = hashlib.sha256(Path(projects.__file__).read_bytes()).hexdigest()

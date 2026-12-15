@@ -78,6 +78,36 @@ def test_extended_batch_scores_the_same_hidden_counterexample(tmp_path, monkeypa
     assert report['projects'][0]['observed'] == project.rejected
 
 
+def test_session_counts_include_failed_plans_without_counting_a_child_as_a_retry(tmp_path):
+    request = dict(kind='model_requested', call_id='first')
+    plan = dict(kind='effect_requested', tool_call={'name': 'delegate_plan'})
+    failure = dict(kind='model_failed', code='INVALID_DELIVERY')
+    for location, events in [(tmp_path, [request, plan, plan]),
+                             (tmp_path/'child', [request, failure, request, dict(kind='context_summary_requested')])]:
+        projects.write(location, 'journal.jsonl', ''.join(json.dumps({'event': row})+'\n' for row in events))
+    metrics, tools = live.journal_counts(tmp_path)
+    assert tools == ['delegate_plan', 'delegate_plan']
+    assert metrics == dict(requests_including_children=3, summary_requests=1, failed_requests=1,
+                           repeat_requests=1, invalid_deliveries=1, plan_requests=2)
+    row = proposal(**metrics, execution_questions=0)
+    (tmp_path/'python-sum.json').write_text(json.dumps(row))
+    scored = score.evaluate(tmp_path/'python-sum.json')
+    assert {k: scored[k] for k in metrics} == metrics
+    assert scored['execution_questions'] == 0
+
+
+def test_torn_child_journal_does_not_report_a_smaller_total(tmp_path, local, monkeypatch):
+    def invoke(cmd, *args):
+        session = Path(cmd[cmd.index('--session')+1])
+        projects.write(session/'child', 'journal.jsonl', '{"event":')
+        return {'status': 'PROPOSED'}, 0, 1
+
+    monkeypatch.setattr(live, 'invoke', invoke)
+    row = live.collect('python-sum', tmp_path, 'fixture', 'implementer', 4, 30)
+    assert row['status'] == 'ERROR' and row['reason'] == 'INCOMPLETE_JOURNAL'
+    assert row['requests_including_children'] is None
+
+
 def test_child_timeout_keeps_incomplete_receipt(tmp_path, local, monkeypatch):
     def timeout(cmd, **kwargs):
         assert '--conversation' in cmd and '--write-path' not in cmd

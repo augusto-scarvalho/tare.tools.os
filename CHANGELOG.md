@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Count repeated requests, model failures, plan requests and recorded execution
+  questions in local maturity results. Withhold totals for incomplete journals.
+
 - Keep automatic per-file pytest checks in unconfigured conversation projects
   from reading a parent project's settings and fixtures. Preserve local suites,
   planned configuration and explicit verification commands.
