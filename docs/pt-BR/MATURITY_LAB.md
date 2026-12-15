@@ -180,6 +180,23 @@ Na conversa interativa, o TARE solicita a permissão usual para executar o coman
 | Oficina Clara | Usar um banco SQLite temporário. Criar, buscar, entregar e cancelar ordens. Comparar receitas por oficina. Atrasar a resposta da loja A até selecionar B. Interromper a resposta de um envio salvo, repetir e reiniciar. Conferir que há um único pedido e nenhum cliente da loja anterior na tela. |
 | Pulso | Recalcular 96 transações de forma independente. Esperar 69 vendas pagas, R$ 2.277,81 líquidos e ticket médio de R$ 37,30. Conferir unidades dos gráficos, datas inclusivas, estornos, filtros combinados e um dia vazio. Exportar todos os IDs filtrados a partir da página dois. Conferir detalhes, largura no celular e persistência dos filtros. |
 
+## Experimentar uma tarefa como usuário
+
+Abra o projeto existente no console e envie o pedido original uma vez. Responda às perguntas normais
+com o que o usuário saberia. Respeite os limites originais de edição e de permissão. Por exemplo, um
+pedido para mudar apenas `orders.py` não autoriza salvar `.tare/checks.json`. Deixe o próprio TARE
+fazer as novas tentativas. Registre as perguntas extras, o tempo de espera e onde o trabalho parou.
+
+Preserve o primeiro resultado mesmo que uma tentativa posterior dê certo. Se o console pedir um contorno,
+guarde o pedido, os arquivos iniciais e o resultado antes de investigar. Evite indicar ao agente qual
+comando executar, editar o plano, mudar o projeto de lugar ou conceder permissões extras para obter
+aprovação. Reproduza a falha em um teste separado, corrija o produto e repita a mesma tarefa. Confira
+o resultado fora da conversa.
+
+O comando abaixo fornece uma verificação visível para edições. No console, o usuário pode não ter
+nenhuma verificação cadastrada. Registre essas rodadas separadamente. A regressão da oficina exercita
+as duas versões do plano.
+
 ## Executar um modelo local de verdade
 
 Esta etapa opcional usa o agente nativo da cópia em desenvolvimento, um gateway local configurado e um ambiente de execução isolado compatível com o TARE. Ela consome capacidade de inferência local. Escolha um modelo local explícito em `tare models --local_only --via local --role implementer`. O comando exclui rotas automáticas, assinaturas e APIs externas de inferência. O exemplo usa a configuração `qwen38-gsq`.

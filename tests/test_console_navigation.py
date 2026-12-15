@@ -9,6 +9,26 @@ from relay.native_console import WorkConsole
 from test_native_console import FakeBackend
 
 
+def test_compact_settings_fit_when_the_scrollbar_first_appears(tmp_path):
+    async def scenario():
+        app = WorkConsole(tmp_path, backend=FakeBackend(), initial_mode='assistant')
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
+            panel = app.query_one('#selection')
+            overflow = []
+
+            def measure(visible):
+                if visible and panel.container_size.width:
+                    overflow.append(panel.max_scroll_x)
+
+            app.watch(panel, 'show_vertical_scrollbar', measure, init=False)
+            await pilot.press('f2')
+            await pilot.pause()
+            assert overflow and max(overflow) == 0
+            assert panel.max_scroll_x == 0
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize('size', [(80, 24), (130, 44)])
 def test_search_reopen_and_new_preserve_drafts_without_inference(tmp_path, monkeypatch, size):
     monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path/'state'))

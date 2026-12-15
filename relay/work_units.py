@@ -424,6 +424,41 @@ def pytest_scope(argv, python):
     return tuple(targets) if targets else None
 
 
+def _runs_script(argv, python, path):
+    return (len(argv) >= 2 and Path(argv[0]) == Path(python) and not argv[-1].startswith('-')
+            and all(flag in ('-I', '-B') for flag in argv[1:-1])
+            and Path(argv[-1]) == Path(path))
+
+
+def _standalone_check(tree, path, targets):
+    """Recognize an existing assertion script. Keep ambiguous files and explicit nodes with pytest."""
+    if not literal(path):
+        return False
+    relative = Path(path)
+    if (relative.name.startswith('test_') or relative.name.endswith('_test.py')
+            or any(relative.is_relative_to(target) for target in targets)):
+        return False
+    try:
+        root = Path(tree).resolve()
+        script = root / relative
+        if (script.resolve() != script or not script.is_file() or script.stat().st_size > 65536
+                or any((root / parent / 'conftest.py').exists() for parent in relative.parents)):
+            return False
+        module = ast.parse(script.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError, SyntaxError, RuntimeError):
+        return False
+    if not any(isinstance(node, ast.Assert) for node in module.body):
+        return False
+    for node in ast.walk(module):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return False
+        if isinstance(node, ast.alias) and (node.asname or node.name).startswith(('test', 'Test', '*')):
+            return False
+        if isinstance(node, ast.Name) and node.id.startswith(('test', 'Test', '__name__')):
+            return False
+    return True
+
+
 def checks(config, unit, repository, tree, planned=None):
     """{name: argv} that tare runs in the child's tree: the unit's named verifiers, and each ecosystem's runner on
     the unit's test files (pytest, npm with jest/vitest/mocha, cargo, go, maven, gradle, dotnet). `planned`, a dict,
@@ -462,13 +497,33 @@ def checks(config, unit, repository, tree, planned=None):
             automatic[name] = selectors
 
     from .turn_engine import project_checks
-    manual = project_checks(Path(config['repositories'][repository]))['manual']
+    declared = project_checks(Path(config['repositories'][repository]))
+    manual = declared['manual']
     manual_paths = {p for row in manual.values() for p in row.get('paths') or ()}
     tests = [t for t in (unit.get('test_paths') or []) if test_file(t).replace('\\', '/').lstrip('./') not in manual_paths]
     if config.get('conversation_flow') and any(test_file(t).endswith('.py') for t in tests) \
             and not any(e['name'] == 'pytest' for e in ecosystems(Path(tree))):
         if 'pytest-tests' not in found:
-            add_pytest([t for t in tests if test_file(t).endswith('.py')])
+            # Without a project runner the plan may name only a script. Use the same
+            # check port and baseline bookkeeping as other planned test files.
+            configured = manual or declared['verifiers'] or any(
+                name != 'conversation-diff' and row['repository'] == repository
+                for name, row in config['verifiers'].items())
+            fallback = []
+            for target in tests:
+                if not test_file(target).endswith('.py'):
+                    continue
+                if _standalone_check(tree, target, unit.get('target_paths') or []):
+                    if any(_runs_script(argv, python, target) for argv in found.values()):
+                        continue
+                    if not configured:
+                        name = 'python-script:' + target
+                        found[name] = [python, '-B', './' + target]
+                        if planned is not None:
+                            planned[name] = [target]
+                        continue
+                fallback.append(target)
+            add_pytest(fallback)
         tests = [t for t in tests if not test_file(t).endswith('.py')]
     godot_runner = None
     for eco in ecosystems(Path(tree)) if tests else ():

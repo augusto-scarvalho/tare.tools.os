@@ -177,6 +177,21 @@ In an interactive conversation TARE requests the usual desktop permission for th
 | Oficina Clara | Use a fresh SQLite database. Create, search, deliver and cancel orders. Compare revenue by shop. Delay shop A's response until B is selected. Drop the response to a successful save, retry and restart. Confirm a single order and no stale customer data. |
 | Pulso | Recompute 96 transactions independently. Expect 69 paid orders, BRL 2,277.81 net and BRL 37.30 average ticket. Check chart units, inclusive dates, refunds, combined filters and an empty day. Export all matching IDs from page two. Check details, mobile width and persisted filters. |
 
+## Try a task as a user
+
+Open the existing project in the console and send the original request once. Answer normal questions
+from the information a user would have. Keep the original limits on file changes and permissions.
+For example, a request to change only `orders.py` does not authorize saving `.tare/checks.json`.
+Let TARE handle its own retries. Record extra questions, time spent waiting and any point where work stops.
+
+Keep the first outcome even if a later attempt succeeds. If the console asks for a workaround, preserve
+the request, initial files and result before investigating. Do not tell the agent which runner to use,
+edit the plan, move the project or relax permissions to get a pass. Reproduce the failure in a separate
+regression test, fix the product and repeat the unchanged task. Verify the result outside the conversation.
+
+The local runner below supplies a visible command for edits. A console user may have no registered
+check. Report those runs separately. The shop regression exercises both versions of the plan.
+
 ## Run a real local model
 
 This separate, opt-in exercise uses the checkout's native agent, a configured local gateway and a supported TARE sandbox. It consumes local inference capacity. Pick an explicit local deployment from `tare models --local_only --via local --role implementer`. Automatic, subscription and API routes are excluded. The following example uses a deployment called `qwen38-gsq`.

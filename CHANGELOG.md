@@ -4,6 +4,19 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Reserve space for the vertical scrollbar when opening settings in a compact
+  terminal so content fits on the first layout.
+
+- Keep permission choices visible when a long question fills a small terminal.
+  The objective and the details scroll together, with the same default choice.
+
+- Run a planned standalone Python assertion script through the normal check
+  permissions when the project has no test runner or registered check. Declining
+  to save a project check leaves the plan usable without writing configuration.
+
+- Avoid a second pytest run when a conversation plan lists a standalone Python
+  assertion script already run by its selected check. Keep explicit pytest targets.
+
 - Pair the extended project run with twelve regression checks, including saved-plan retries
   after a budget stop. Report these checks separately from the seven project outcomes.
 
