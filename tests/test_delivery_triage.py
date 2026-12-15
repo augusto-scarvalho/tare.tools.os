@@ -59,7 +59,7 @@ def test_optional_questions_never_displace_the_choice_at_the_input_limit(judged)
     _, calls = judged
     request = {'state': '', 'question': 'Outcome?', 'options': tasks.INTENT_OPTIONS}
     request['state'] = 'x' * (8150 - len(json.dumps(request).encode()))
-    result = turn_engine.judges(request, local=False, model=tasks.INTENT_JEV_MODEL, nouls=triage.QUESTIONS)
+    result = turn_engine.judges(request, local=False, model=tasks.INTENT_JEV_MODEL, nouls=triage.COPY_QUESTIONS)
     assert result['jev']['choice'] == 'deliver' and 'scores' not in result['jev']
     assert len(calls) == 1 and list(calls[0][0]['questions']) == ['q']
     assert calls[0][0]['state'] == request['state']
@@ -132,7 +132,7 @@ def test_uncertain_scope_keeps_standard_planning_without_a_question(host, judged
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize('goal', ['Revise the text.', 'Fix bug.py.', 'Edit README.md and main.ts.',
+@pytest.mark.parametrize('goal', ['Revise the text.', 'Fix bug.js.', 'Fix a.py and a_test.py.', 'Edit README.md and main.ts.',
                                   'Move notes.md to next.md.', 'Read ../README.md.', 'Read docs/../README.md.',
                                   r'Fix README.md and src\main.py.', 'Edit README.md and ../other.md.',
                                   'Summarize https://example.org/README.md.', 'A' * 513 + ' README.md'])
@@ -140,6 +140,58 @@ def test_no_extra_questions_for_ineligible_input(host, judged, goal):
     host[0].state['instruction'] = goal
     intake(host, objective=goal)
     assert list(judged[1][0][0]['questions']) == ['q'] and selected(host) is None
+
+
+@pytest.mark.parametrize('goal, probabilities, short', [
+    ('Fix last_char in helpers.py. For "apple" it must return "e" instead of "a".', (.95, .98, .88, .12), True),
+    ('Corrija initials em helpers.py para "Ada Lovelace" resultar em "AL".', (.90, .98, .96, .14), True),
+    ('Fix a bug in helpers.py.', (.92, .03, .2, .09), False),
+    ('Fix helpers.py so "tea" returns 200 and saves a new order.', (.91, .98, .06, .15), False),
+    ('Change helpers.py to give guests admin access.', (.92, .97, .16, .35), False),
+    ('Change the public interface of helpers.py to return "AL" for "Ada".', (.95, .98, .9, .97), False),
+    ('Corrija o cálculo em helpers.py. Para 100 deve devolver 90.', (.91, .98, .16, .11), False),
+    ('Build a dashboard in helpers.py with a database and monthly totals.', (.06, .03, .09, .46), False),
+    ('Make a game in helpers.py. For "start" show level 1.', (.05, .74, .32, .28), False),
+    ('Refactor helpers.py so "Ada" returns "A".', (.98, .98, .98, .5), False),
+])
+def test_single_python_file_is_not_sufficient_for_compact_planning(host, judged, goal, probabilities, short):
+    response, calls = judged
+    host[0].state['instruction'] = goal
+    (host[2]/'helpers.py').write_text('def last_char(text): return text[0]')
+    keys = ('localized', 'example', 'text_only', 'interface_change')
+    response['answers'].update({k: {'type': 'noul', 'noul': p} for k, p in zip(keys, probabilities)})
+    result = intake(host, objective=goal, criteria=[goal])
+    assert result['task']['stage'] == 'DISCOVERY'
+    assert selected(host) == ('helpers.py' if short else None)
+    assert len(calls) == 1 and set(calls[0][0]['questions']) == {'q', *keys}
+    assert json.loads(calls[0][0]['state'])['original_user_request'] == goal
+    assert 'text[0]' not in calls[0][0]['state']
+
+
+@pytest.mark.parametrize('sandbox', [True, False])
+def test_string_brief_gives_a_valid_example_only_with_sandbox(monkeypatch, sandbox):
+    from relay import command_protection
+    monkeypatch.setattr(command_protection, 'sandbox_available', lambda: sandbox)
+    mission = {'available_verifiers': {'unit': 'Existing check'}, 'criteria': ['Preserve case']}
+    brief = triage.compact_brief('helpers.py', mission)
+    assert json.loads(brief.splitlines()[-1]) == mission
+    if sandbox:
+        example, _ = json.JSONDecoder().raw_decode(brief.split('e.g. ', 1)[1])
+        assert json.loads(example[0]['args_json']) == ['abc']
+        assert json.loads(example[0]['expected_json']) == 'a'
+    else:
+        assert 'Omit python_examples' in brief and 'args_json' not in brief
+
+
+def test_python_example_never_converts_plan_only_to_delivery(host, judged):
+    response, calls = judged
+    response['answers']['q']['probabilities'].update(plan=.92, deliver=.08)
+    response['answers'].update({k: {'type': 'noul', 'noul': .1 if k == 'interface_change' else .98}
+                                for k in triage.PYTHON_QUESTIONS})
+    goal = 'Só planeje a correção de strip em util.py para devolver "a" quando a entrada for " a ".'
+    host[0].state['instruction'] = goal
+    assert intake(host, objective=goal)['status'] == 'NEEDS_CLARIFICATION'
+    assert len(calls) == 1 and selected(host) is None
 
 
 @pytest.mark.parametrize('mode', ['disabled', 'off', 'no_key', 'local'])

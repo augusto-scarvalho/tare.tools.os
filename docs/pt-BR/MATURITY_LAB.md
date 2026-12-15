@@ -33,28 +33,36 @@ A matriz usa o motor de conversas do TARE com rotas, respostas dos modelos e dec
 python -B scripts/ops/run_maturity_lab.py --acceptance
 ```
 
-Essa rodada separada mede seis situações. O laboratório simula modelos, decisões de permissão, isolamento de Python e pareceres. Ele usa a conversa nativa, a troca de pedidos e respostas de permissão por arquivo e o Chromium real. O campo `execution_questions` conta pedidos de permissão publicados na chamada de implementação. Autorizações reutilizadas não entram na conta. Perguntas em mensagens de conversa e outras etapas ficam de fora.
+Essa rodada separada mede sete situações. O laboratório simula modelos, decisões de permissão, isolamento de Python e pareceres. Ele usa a conversa nativa, a troca de pedidos e respostas de permissão por arquivo e o Chromium real. O campo `execution_questions` conta pedidos de permissão publicados na chamada de implementação. Autorizações reutilizadas não entram na conta. Perguntas em mensagens de conversa e outras etapas ficam de fora.
 
 | Caso | Perguntas esperadas | Correções automáticas | Resultado esperado |
 | --- | ---: | ---: | --- |
 | Palavra no README | 0 | 0 | Entrega |
+| Função de texto com exemplo que falha | 0 | 1 | Entrega |
 | Cálculo de receita | 0 | 1 | Entrega |
 | Página que perde o pedido ao recarregar | 1 | 1 | Entrega |
 | Mesma página com confirmação do plano | 2 | 1 | Entrega |
 | Navegador recusado | 1 | 0 | Pendente |
 | Isolamento indisponível para um exemplo já planejado | 0 | 0 | Pendente |
 
-Os casos já têm autorização para editar os arquivos e só o quarto usa a confirmação padrão do plano. Uma permissão para o mesmo comando de navegador vale para a correção dentro do turno. A rodada falha se a contagem, a etapa ou o total de correções divergirem. Em uma conversa real, o escopo, as políticas do projeto e a independência da revisão podem exigir outras decisões.
+Os casos já têm autorização para editar os arquivos e só o caso de navegador com confirmação do plano usa essa opção padrão. Uma permissão para o mesmo comando de navegador vale para a correção dentro do turno. A rodada falha se a contagem, a etapa ou o total de correções divergirem. Em uma conversa real, o escopo, as políticas do projeto e a independência da revisão podem exigir outras decisões.
 
-### Planejamento de um pequeno ajuste de texto
+### Planejamento de um pequeno ajuste
 
 O caso do README simula uma resposta do Jev hospedado. O teste verifica se a mesma requisição
 sobre a intenção também pergunta se a edição afeta um único trecho e se preserva o sentido.
 O TARE só encurta a instrução na primeira tentativa de planejar uma entrega nova. O pedido
-e o objetivo registrado precisam citar o mesmo arquivo Markdown, reStructuredText ou AsciiDoc
-já existente, de até 32 KiB, em um único projeto. Os limiares iniciais são 0,70 para entrega e
-0,85 para cada pergunta sobre escopo. O teste mede o número de chamadas e o comportamento com
-respostas fixas. A precisão do modelo precisa de uma avaliação separada.
+e o objetivo registrado precisam citar o mesmo arquivo já existente, de até 32 KiB, em um
+único projeto. Para Markdown, reStructuredText e AsciiDoc, os limiares são 0,70 para entrega
+e 0,85 para cada pergunta sobre escopo.
+
+Para um arquivo Python, o TARE inclui quatro perguntas de escopo na mesma requisição.
+A instrução curta exige pontuação de pelo menos 0,85 em três pontos. A correção deve ser
+localizada em uma função, o pedido deve dar um exemplo de entrada e saída e a função deve
+transformar texto em texto. A pontuação para mudança na interface pública deve ficar em até
+0,30. O limiar de entrega continua igual. O teste verifica se o exemplo detecta o erro da
+primeira versão e se a versão corrigida chega à revisão. O laboratório simula as pontuações.
+O TARE não envia dados adicionais do projeto para essas perguntas.
 
 Por exemplo, “Corrija a grafia de aplicatvio em README.md” pode receber a instrução curta.
 “Altere a política de reembolso em README.md” muda o sentido e deve receber a instrução completa.

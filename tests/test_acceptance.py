@@ -97,8 +97,8 @@ def answer_fixture(monkeypatch, custody, project, choice):
     return prompts
 
 
-def isolated_example_fixture(monkeypatch):
-    # conftest disables the OS sandbox. Only run this test's two known, synthetic modules.
+def isolated_example_fixture(monkeypatch, case=CASE):
+    # conftest disables the OS sandbox. Only run known synthetic modules from this fixture.
     real = command_protection.conversation_verifier
 
     def fixture(*args, **kwargs):
@@ -107,7 +107,7 @@ def isolated_example_fixture(monkeypatch):
         assert kwargs.get('read_only') and 'outside' not in kwargs
         cmd = args[6][acceptance.PYTHON]
         assert cmd[:5] == [sys.executable, '-I', '-B', '-c', acceptance._PROGRAM]
-        assert json.loads(cmd[5]) == [CASE]
+        assert json.loads(cmd[5]) == [case]
         return subprocess.run
 
     monkeypatch.setattr(command_protection, 'conversation_verifier', fixture)
@@ -122,13 +122,13 @@ def isolated_example_fixture(monkeypatch):
     monkeypatch.setattr(module, 'python_check', isolated)
 
 
-@pytest.mark.parametrize('kind', ['python', 'browser', 'default', 'denied', 'unavailable', 'simple'])
+@pytest.mark.parametrize('kind', ['python', 'browser', 'default', 'denied', 'unavailable', 'simple', 'string'])
 def test_planned_acceptance(setup, monkeypatch, kind, request):
     cfg, custody, root = setup
     (root/'a.py').unlink()
     prompts = []
     web = kind in ('browser', 'default', 'denied')
-    repair = kind in ('browser', 'default', 'python')
+    repair = kind in ('browser', 'default', 'python', 'string')
     if kind != 'default':
         from relay.project_permissions import save_show_plan_default
         save_show_plan_default(custody.parent/'console', False)
@@ -144,17 +144,29 @@ def test_planned_acceptance(setup, monkeypatch, kind, request):
             b'<script>out.textContent = localStorage.note || ""</script>')
         examples = {'browser_steps': STEPS}
         prompts = answer_fixture(monkeypatch, custody, root, 'once' if repair else 'deny')
-    elif kind == 'simple':
-        target, goal = 'README.md', 'Fix the typo Teh in README.md.'
+    elif kind in ('simple', 'string'):
+        if kind == 'string':
+            target, goal = 'letters.py', 'Fix initials in letters.py. "Ada Lovelace" should give "AL", not "A".'
+            before = b'def initials(name): return name[0]\n'
+            first = b'def initials(name): return name[0].upper()\n'
+            final = b'def initials(name): return "".join(word[0].upper() for word in name.split())\n'
+            case = {'path': target, 'function': 'initials', 'args_json': '["Ada Lovelace"]', 'expected_json': '"AL"'}
+            examples = {'python_examples': [case]}
+            scores = {'localized': .90, 'text_only': .96, 'example': .98, 'interface_change': .14}
+            isolated_example_fixture(monkeypatch, case)
+        else:
+            target, goal = 'README.md', 'Fix the typo Teh in README.md.'
+            before, first, final, examples = b'Teh cafe', None, b'The cafe', {}
+            scores = {'localized': .99, 'copy_only': .99}
         calls = []
+
         def judge(request, **kwargs):
             if request['options'] != conversation_tasks.INTENT_OPTIONS:
                 return {}
             calls.append(kwargs)
             return {'jev': {'choice': 'deliver', 'model': kwargs['model'], 'probabilities': {'deliver': .99},
-                            'scores': {'localized': .99, 'copy_only': .99}}}
+                            'scores': scores}}
         monkeypatch.setattr(turn_engine, 'judges', judge)
-        before, first, final, examples = b'Teh cafe', None, b'The cafe', {}
     else:
         target, goal = 'cost.py', 'Subtract refunds from gross sales.'
         before = b'def net(a,b): return 0\n'
@@ -175,10 +187,11 @@ def test_planned_acceptance(setup, monkeypatch, kind, request):
                         permission_directory=custody.parent/'console')
     task = conversation_tasks.current(conversation_tasks.load(custody))
     planner_input = json.dumps(children['planner'].calls)
-    if kind == 'simple':
+    if kind in ('simple', 'string'):
         from relay.planning_tools import records
-        assert len(calls) == 1 and set(calls[0]['nouls']) == {'localized', 'copy_only'}
-        assert 'localized copy edit' in planner_input and 'unit' in planner_input
+        assert len(calls) == 1 and set(calls[0]['nouls']) == set(scores)
+        focus = 'local string transformation fix' if kind == 'string' else 'localized copy edit'
+        assert focus in planner_input and 'unit' in planner_input
         assert conversation_tasks.BACKLOG_CHECK not in planner_input
         assert records(custody)[0]['planning_brief'] == 'compact'
     else:
@@ -198,13 +211,15 @@ def test_planned_acceptance(setup, monkeypatch, kind, request):
     assert prompts == ['plan'] * int(kind == 'default') + [acceptance.BROWSER] * int(web)
     receipt = json.loads(Path(delivery['receipt']).read_bytes())
     if repair:
-        kind = 'browser' if web else 'python'
-        assert receipt['rungs'][0]['acceptance'][kind] == 'red'
-        assert receipt['rungs'][1]['acceptance'][kind] == 'green'
-        assert delivery['acceptance'][kind] == 'green'
+        check = 'browser' if web else 'python'
+        assert receipt['rungs'][0]['acceptance'][check] == 'red'
+        assert receipt['rungs'][1]['acceptance'][check] == 'green'
+        assert delivery['acceptance'][check] == 'green'
         if web:
             assert 'step 5 expect' in receipt['rungs'][0]['after']
             assert len(receipt['result']['gui_checks'][acceptance.BROWSER]['artifacts']) == 2
+        elif kind == 'string':
+            assert 'mismatch' in receipt['rungs'][0]['after']
         else:
             assert 'Expected 645, observed 755' in receipt['rungs'][0]['after']
     elif kind == 'simple':

@@ -711,13 +711,13 @@ def assess_intent(root, state, intent):
     except ValueError as error:
         return {'status': 'UNDERSTOOD', 'assessment': {'source': 'coordinator', 'failure': str(error)}}
     from .turn_engine import deciding
-    from .delivery_triage import QUESTIONS, document
-    target = document(initial) if intent == 'deliver' and not task and not recent else None
+    from .delivery_triage import named_target, scope_questions
+    target = named_target(initial) if intent == 'deliver' and not task and not recent else None
     verdicts = judges(request, local=False, timeout=2, model=INTENT_JEV_MODEL,
-                      **({'nouls': QUESTIONS} if target else {}))
+                      **({'nouls': scope_questions(target)} if target else {}))
     answer = deciding(verdicts) or {'source': 'coordinator'}
     if target and answer.get('scores'):
-        answer = {**answer, 'document': target}
+        answer = {**answer, 'target': target}
     if 'choice' not in answer:
         failures = {name: value['failure'] for name, value in verdicts.items() if value.get('failure')}
         if failures: answer['unavailable'] = failures

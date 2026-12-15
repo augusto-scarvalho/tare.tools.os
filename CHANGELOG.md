@@ -4,6 +4,10 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Give a localized Python string fix a shorter first planning brief when the user provides
+  an input and expected output. Share the intent request and keep the standard brief for
+  unclear scope or interface changes. Test the example through failure, repair and review.
+
 - Shorten the first planning brief for a localized copy edit in one named document.
   Two optional scope questions share the hosted Jev intent request. Missing or uncertain
   scope keeps standard planning without asking the user to classify the task.

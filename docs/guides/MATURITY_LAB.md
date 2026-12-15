@@ -33,27 +33,34 @@ The matrix calls TARE's native conversation engine with scripted routing, model 
 python -B scripts/ops/run_maturity_lab.py --acceptance
 ```
 
-This separate run measures six scenarios. It scripts the models, consent decisions, Python sandbox and review outcomes. It exercises the native conversation, the file-based permission handshake and real Chromium. The `execution_questions` field counts permission requests actually published during the implementation call. Reused grants, conversational questions and other phases are excluded.
+This separate run measures seven scenarios. It scripts the models, consent decisions, Python sandbox and review outcomes. It exercises the native conversation, the file-based permission handshake and real Chromium. The `execution_questions` field counts permission requests actually published during the implementation call. Reused grants, conversational questions and other phases are excluded.
 
 | Case | Expected questions | Automatic repairs | Expected outcome |
 | --- | ---: | ---: | --- |
 | README typo | 0 | 0 | Delivered |
+| String function with a failing example | 0 | 1 | Delivered |
 | Revenue calculation | 0 | 1 | Delivered |
 | Page loses the order on reload | 1 | 1 | Delivered |
 | Same page with plan confirmation | 2 | 1 | Delivered |
 | Browser permission declined | 1 | 0 | Pending |
 | Sandbox unavailable for a planned example | 0 | 0 | Pending |
 
-All cases have edit authority and only the fourth uses the default plan confirmation. One grant covers the same browser command on a repair within the turn. A mismatch in dialog count, stage or repairs fails the run. In a real conversation, scope, project policy and review independence may require other decisions.
+All cases have edit authority and only the default browser case uses plan confirmation. One grant covers the same browser command on a repair within the turn. A mismatch in dialog count, stage or repairs fails the run. In a real conversation, scope, project policy and review independence may require other decisions.
 
-### Planning a small copy edit
+### Planning a small edit
 
 The README case simulates a hosted Jev reply. It checks that the same intent request also asks
 whether the edit affects a single passage and preserves meaning. TARE selects the shorter brief
 only for the first planning attempt on a fresh delivery. The operator and recorded objective must
-name the same existing Markdown, reStructuredText or AsciiDoc file of at most 32 KiB in one project.
-The initial cutoffs are 0.70 for delivery and 0.85 for each scope question. These are routing
-heuristics. The test measures request count and behavior with fixed answers, not model accuracy.
+name the same existing file of at most 32 KiB in one project. For Markdown, reStructuredText and
+AsciiDoc, the cutoffs are 0.70 for delivery and 0.85 for each scope question.
+
+For a Python file the same request asks four questions. A compact brief requires scores of
+at least 0.85 for a localized function fix, an explicit input/output example and a string
+transformation. The score for changing the public interface must be at most 0.30. The same
+delivery threshold applies. The string scenario verifies that an incorrect first candidate
+fails the example and the corrected result reaches review. Scores are simulated in this lab.
+The host sends no additional project data for these questions.
 
 For example, “Fix the typo Ths in README.md” can qualify. “Change the refund policy in README.md”
 changes meaning and should get the full brief. Missing or uncertain scope, a local-only judge and
