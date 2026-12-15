@@ -146,12 +146,12 @@ def check_read(config, custody, root, mode, record, monkeypatch):
 
 
 def roles(profile, goal, target, before, after, monkeypatch, root, original, *, first_candidate=None,
-          examples=None, references=()):
+          examples=None, references=(), test_paths=()):
     source = {'repository': 'repo', 'path': target, 'sha256': sha256(before).hexdigest()}
     plan = {'summary': goal, 'steps': [goal], 'criteria': [goal], 'sources': [source], 'remaining': [],
             'tasks': [{'key': 'fix', 'title': 'Repair the example', 'summary': goal, 'cluster': 'pilot',
                        'priority': 'P2', 'target_paths': [target], 'criteria': [goal], 'depends_on': [],
-                       'test_paths': [], 'verifiers': ['unit']}]}
+                       'test_paths': list(test_paths), 'verifiers': ['unit']}]}
     plan.update(examples or {})
     for path in references:
         plan['sources'].append({'repository': 'repo', 'path': path, 'sha256': sha256(original[path]).hexdigest()})
@@ -362,8 +362,10 @@ def test_maturity(setup, monkeypatch, case, mode, request):
     after = (project.decoy if mode == 'adverse' else project.repair).encode()
     config.update(writable={'repo': [target]}, verifiers={'unit': {'repository': 'repo', 'argv': project.visible}})
     profile = deployment()
+    # Replay the first shop plan, which named the same script as a verifier and a test file.
     run, steps, order, children = roles(profile, project.goal, target, original[target], after,
-                                         monkeypatch, root, original)
+                                         monkeypatch, root, original,
+                                         test_paths=['verify.py'] if case == 'shop-cancel' else [])
     result, parent = execute(run, config, profile, custody, project.goal, steps, mode, record, monkeypatch,
                              seconds=120 if short else 900)
 
@@ -383,6 +385,13 @@ def test_maturity(setup, monkeypatch, case, mode, request):
     if task['stage'] != 'DELIVERED':
         print('Last tool:', last_tool_result(parent)[:1200])
     assert task['stage'] == 'DELIVERED', result
+    if case == 'shop-cancel':
+        assert task['plan']['unit']['test_paths'] == ['verify.py']
+        receipt, = (custody/'units').glob('*/receipt.json')
+        checked = json.loads(receipt.read_text(encoding='utf-8'))['result']
+        for phase, code in (('checks_before', 1), ('checks_after', 0)):
+            assert f'$ unit (exit {code})' in checked[phase]
+            assert 'pytest-tests:verify.py' not in checked[phase]
     assert order == ['planner', 'implementer', 'auditor']
     assert files(root) == {**original, target: after}
     assert not git or git() == index

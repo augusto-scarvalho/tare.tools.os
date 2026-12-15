@@ -51,6 +51,51 @@ def test_another_python_environment_does_not_supply_the_automatic_check(tmp_path
     assert set(work_units.checks(config,unit,'repo',tmp_path))=={'check','pytest-tests:tests/test_a.py'}
 
 
+def test_selected_script_keeps_its_command_without_a_second_pytest_run(tmp_path):
+    python = project_python(tmp_path)
+    (tmp_path/'checks').mkdir()
+    (tmp_path/'checks'/'stock.py').write_text('from orders import stock\nassert stock() == 5\n')
+    argv = [python, '-I', '-B', 'checks/stock.py']
+    config = {'conversation_flow': True, 'repositories': {'repo': str(tmp_path)},
+              'verifiers': {'stock': {'repository': 'repo', 'argv': argv}}}
+    unit = {'verifiers': ['stock'], 'test_paths': ['checks/stock.py', 'other.py::test_order']}
+    planned = {}
+    commands = work_units.checks(config, unit, 'repo', tmp_path, planned)
+    assert set(commands) == {'stock', 'pytest-tests:other.py'}
+    assert commands['stock'] == argv
+    assert planned == {'pytest-tests:other.py': ['other.py']}
+    assert unit['test_paths'][0] == 'checks/stock.py'
+
+
+@pytest.mark.parametrize('case', [
+    'not-selected', 'another-python', 'argument', 'optimized', 'other-file', 'selector',
+    'has-tests', 'configured', 'conftest', 'changed', 'missing', 'test-name', 'invalid',
+    'imported-test', 'assigned-test', 'no-assertion',
+])
+def test_ambiguous_script_coverage_keeps_pytest(tmp_path, case):
+    python = project_python(tmp_path)
+    script = 'test_stock.py' if case == 'test-name' else 'stock.py'
+    body = {'has-tests': 'assert True\ndef test_stock(): assert False\n',
+            'imported-test': 'from other import test_stock\nassert True\n',
+            'assigned-test': 'test_stock = lambda: False\nassert True\n',
+            'no-assertion': 'print(5)\n'}.get(case, 'assert True\n')
+    if case != 'missing':
+        (tmp_path/script).write_text('assert (' if case == 'invalid' else body)
+    if case in ('configured', 'conftest'):
+        (tmp_path/('pytest.ini' if case == 'configured' else 'conftest.py')).touch()
+    argv = {
+        'another-python': [sys.executable, script], 'argument': [python, 'runner.py', script],
+        'optimized': [python, '-O', script], 'other-file': [python, 'other.py'],
+    }.get(case, [python, script])
+    config = {'conversation_flow': True, 'repositories': {'repo': str(tmp_path)},
+              'verifiers': {'stock': {'repository': 'repo', 'argv': argv}}}
+    unit = {'verifiers': [] if case == 'not-selected' else ['stock'],
+            'target_paths': [script] if case == 'changed' else ['orders.py'],
+            'test_paths': [script + ('::test_stock' if case == 'selector' else '')]}
+    commands = work_units.checks(config, unit, 'repo', tmp_path)
+    assert unit['test_paths'][0] in commands['pytest-tests:' + script]
+
+
 @pytest.mark.parametrize('extra',[[],['-k','one_case']])
 def test_an_explicit_automatic_style_name_is_neither_replaced_nor_dropped(tmp_path,extra):
     python=project_python(tmp_path)

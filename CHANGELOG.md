@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Avoid a second pytest run when a conversation plan lists a standalone Python
+  assertion script already run by its selected check. Keep explicit pytest targets.
+
 - Pair the extended project run with twelve regression checks, including saved-plan retries
   after a budget stop. Report these checks separately from the seven project outcomes.
 

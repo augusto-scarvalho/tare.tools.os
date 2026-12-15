@@ -424,6 +424,43 @@ def pytest_scope(argv, python):
     return tuple(targets) if targets else None
 
 
+def _standalone_check(tree, path, python, commands, targets):
+    """A selected Python script can also appear as a bare test path in a saved plan.
+
+    Only suppress the fallback runner for a simple, existing assertion script.
+    Keep ambiguous files, explicit pytest nodes and editable tests with pytest.
+    """
+    if not literal(path):
+        return False
+    relative = Path(path)
+    if (relative.name.startswith('test_') or relative.name.endswith('_test.py')
+            or any(relative.is_relative_to(target) for target in targets)):
+        return False
+    if not any(len(argv) >= 2 and Path(argv[0]) == Path(python) and not argv[-1].startswith('-')
+               and all(flag in ('-I', '-B') for flag in argv[1:-1])
+               and Path(argv[-1]) == relative for argv in commands):
+        return False
+    try:
+        root = Path(tree).resolve()
+        script = root / relative
+        if (script.resolve() != script or not script.is_file() or script.stat().st_size > 65536
+                or any((root / parent / 'conftest.py').exists() for parent in relative.parents)):
+            return False
+        module = ast.parse(script.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError, SyntaxError, RuntimeError):
+        return False
+    if not any(isinstance(node, ast.Assert) for node in module.body):
+        return False
+    for node in ast.walk(module):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return False
+        if isinstance(node, ast.alias) and (node.asname or node.name).startswith(('test', 'Test', '*')):
+            return False
+        if isinstance(node, ast.Name) and node.id.startswith(('test', 'Test')):
+            return False
+    return True
+
+
 def checks(config, unit, repository, tree, planned=None):
     """{name: argv} that tare runs in the child's tree: the unit's named verifiers, and each ecosystem's runner on
     the unit's test files (pytest, npm with jest/vitest/mocha, cargo, go, maven, gradle, dotnet). `planned`, a dict,
@@ -468,7 +505,8 @@ def checks(config, unit, repository, tree, planned=None):
     if config.get('conversation_flow') and any(test_file(t).endswith('.py') for t in tests) \
             and not any(e['name'] == 'pytest' for e in ecosystems(Path(tree))):
         if 'pytest-tests' not in found:
-            add_pytest([t for t in tests if test_file(t).endswith('.py')])
+            add_pytest([t for t in tests if test_file(t).endswith('.py')
+                        and not _standalone_check(tree, t, python, found.values(), unit.get('target_paths') or [])])
         tests = [t for t in tests if not test_file(t).endswith('.py')]
     godot_runner = None
     for eco in ecosystems(Path(tree)) if tests else ():
