@@ -85,6 +85,7 @@ A managed installation (prebuilt bundles with automatic updates and rollback) is
 | `tare-ops run <WorkId>` | Executing and settling an explicit Work from a backlog graph ([guide](docs/guides/WORK_RUN.md)). |
 | `tare skills` & `tare workflow run-procedure` | Capturing managed skills, automatically deriving local CLI procedures, and running fail-closed procedural workflows ([skills](docs/guides/SKILLS.md), [procedural skills](docs/guides/SKILL_PROCEDURES.md)). |
 | `tare memory` & `/memory` | Scoped `project_gotcha` advisory notes stored outside Git with hybrid SHA-256/TTL freshness, conservative `v2` withdrawal, frictionless agent capture, and finite on-demand consolidation ([advisory memory](docs/guides/ADVISORY_MEMORY.md)). |
+| `tare web --project PATH` | [Start and resume conversations over Tailscale](docs/guides/WEB.md) from a phone or computer. |
 | `tare serve`, CLI and MCP | Other frontends and editors ([CLI and MCP](docs/guides/CLI_MCP.md)). |
 
 ## Repository layout

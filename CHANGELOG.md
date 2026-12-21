@@ -4,6 +4,8 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Document private web access, session handoff and shutdown in English and Brazilian Portuguese.
+
 - Start and resume conversations over private HTTPS with `tare web --project PATH`.
   The responsive client shows live activity, one-time decisions and turn receipts.
 
