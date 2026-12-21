@@ -19,6 +19,19 @@ tailscale serve --bg --https=443 http://127.0.0.1:8791
 
 Open the printed HTTPS URL from a device on the same tailnet. Use the browser's Install or Add to Home Screen action if available. The web process runs in the foreground. Serve's background configuration survives a reboot, so arrange to restart the process at login if needed. To retire this route, run `tailscale serve --https=443 off` before stopping the process. Leave unrelated routes alone.
 
+## Choose a project
+
+Use the project button in the sidebar. Pick a recent project, star it to keep it in Favorites or browse a
+shared folder. Selecting a folder shows its children. **Open here** switches the workspace. **New folder**
+creates one empty directory. **New conversation** stays in the selected project.
+
+`--project` shares one existing project. Repeat `--workspace` to also allow browsing, creating and opening
+folders below a directory. For example, `tare web --project C:/projects/app --workspace C:/projects`.
+A drive such as `C:/` can be a browsing root. This grants much wider access to personal data, so share the
+smallest useful directory. Drive roots, the user's home and parents of the history store cannot be selected
+as projects. The picker skips linked paths and known credential directories. Recent and favorite entries
+never grant access on their own.
+
 ## Work across devices
 
 - Choose a project, then a recent conversation or **New conversation**. The model and reasoning controls apply to new conversations only. Attach up to eight supported files totaling 8 MiB with **+** and include a message.

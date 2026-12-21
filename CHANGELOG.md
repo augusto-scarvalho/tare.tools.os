@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Browse host folders, filter by name, create projects and pin favorites in the web console.
+  Only explicitly shared locations can appear in the picker or its shared terminal history.
+
 - Include the private console's static files in the Windows product export.
 
 - Document private web access, session handoff and shutdown in English and Brazilian Portuguese.

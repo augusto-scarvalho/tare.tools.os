@@ -16,6 +16,8 @@ from .web_turns import Conversations, review
 STATIC = {'/': ('index.html', 'text/html; charset=utf-8'),
           '/app.css': ('app.css', 'text/css'),
           '/app.js': ('app.js', 'text/javascript'),
+          '/projects.js': ('projects.js', 'text/javascript'),
+          '/explorer.css': ('explorer.css', 'text/css'),
           '/sw.js': ('sw.js', 'text/javascript'),
           '/manifest.webmanifest': ('manifest.webmanifest', 'application/manifest+json'),
           '/icon.svg': ('icon.svg', 'image/svg+xml')}
@@ -97,6 +99,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0 < size <= MAX_BODY:
                     return self.reply(413)
                 data = json.loads(self.rfile.read(size).decode('utf-8'))
+                if data['action'] in ('folders', 'open-project', 'mkdir', 'favorite'):
+                    return self.reply(200, encode(console.picker.action(data)))
                 root = console.root(data['project'])
                 if data['action'] in ('send', 'resume'):
                     value = console.start(root, data)
@@ -157,11 +161,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog='tare web', description=__doc__)
     parser.add_argument('--project', action='append', required=True, type=Path,
                         help='Local workspace to open. Repeat for each allowed workspace.')
+    parser.add_argument('--workspace', action='append', type=Path, default=[],
+                        help='Allow browsing, opening and creating project folders below this directory.')
     parser.add_argument('--port', default=8791, type=int, help='Loopback port for Tailscale Serve.')
     args = parser.parse_args(argv)
     os.environ['TARE_STORAGE_ROOT'] = str(default_storage().resolve())
     domain, login = tailnet()
-    console = Conversations(args.project)
+    console = Conversations(args.project, args.workspace)
     with Server(args.port, console, domain, login) as server:
         print(f'For https://{domain}/ use tailscale serve --bg --https=443 http://127.0.0.1:{server.server_port}',
               flush=True)

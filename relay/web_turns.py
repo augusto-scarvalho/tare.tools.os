@@ -222,25 +222,20 @@ class Turn:
 
 
 class Conversations:
-    def __init__(self, projects):
-        self.projects = {str(i): Path(p).resolve(strict=True) for i, p in enumerate(projects)}
-        if not self.projects or any(not p.is_dir() or storage_root().resolve().is_relative_to(p)
-                                    for p in self.projects.values()):
-            raise ValueError('Choose project directories outside the history folder and its parents.')
+    def __init__(self, projects, workspaces=()):
+        from .web_projects import Projects
+        self.picker = Projects(projects, workspaces)
         self.active = {}
         self.completed = {}
         self.lock = threading.RLock()
 
     def root(self, project):
-        root = self.projects[project]
-        if root.resolve(strict=True) != root:
-            raise ValueError('Project moved. Restart the server.')
-        return root
+        return self.picker.root(project)
 
     def catalog(self):
         routes = [{'id': r['id'], 'label': item['label']+' · '+r['label'], 'efforts': r['efforts']}
                   for item in model_choices.inventory(role='coordinator') for r in item['routes']]
-        return {'projects': {key: root.name for key, root in self.projects.items()}, 'models': routes}
+        return dict(self.picker.index(), models=routes)
 
     def listing(self, root):
         rows, errors = console_demand.inventory(root, relay_mesh.RELAY_ROOT, assistant_only=True)
