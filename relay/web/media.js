@@ -53,14 +53,28 @@ function mediaCard({path, type}, project) {
     };
     card.append(player);
   }
-  card.append(caption);
-  const links = [];
+  const control = card.firstElementChild;
+  const retry = element('button', 'Preview unavailable · Retry', 'media-retry');
+  retry.setAttribute('aria-label', 'Retry preview of ' + label);
+  retry.hidden = true;
+  card.append(retry, caption);
   player.onerror = () => {
-    for (const [link, original] of links) link.replaceWith(document.createTextNode(original));
-    card.remove();
+    const focused = document.activeElement === control;
+    control.hidden = true;
+    retry.hidden = false;
+    if (focused) retry.focus({preventScroll: true});
   };
+  // Replies survive chat refreshes. Reload only this file, and only on user request.
+  const reload = () => {
+    const focused = document.activeElement === retry;
+    retry.hidden = true;
+    control.hidden = false;
+    player.src = src;
+    if (focused) control.focus({preventScroll: true});
+  };
+  retry.onclick = reload;
   player.src = src;
-  return {card, open, links};
+  return {card, open: () => retry.hidden ? open() : reload()};
 }
 
 function renderReply(block, text, root, project) {
@@ -82,7 +96,6 @@ function renderReply(block, text, root, project) {
     const media = cards.get(file.path);
     const link = element('button', value, 'media-path');
     link.onclick = media.open;
-    media.links.push([link, match[5] ? value : match[0]]);
     block.append(document.createTextNode(text.slice(start, match.index)), link);
     start = match.index + (match[5] ? value.length : match[0].length);
   }

@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Retry a failed chat preview from its file path or the Retry button without interrupting
+  other audio or video in the same reply.
+
 - Keep the original tool catalog when reopening older conversations. Their attachment
   support can receive new extracts without invalidating saved session history.
 

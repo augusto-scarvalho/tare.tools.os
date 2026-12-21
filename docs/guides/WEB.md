@@ -61,6 +61,8 @@ spaces or use a Markdown link. Each reply can show up to eight distinct files. I
 GIF and WebP) are limited to 32 MiB each. Playback of MP4, M4V, MOV, WebM, MP3, M4A, WAV, FLAC,
 OGG, OGA and Opus depends on browser codec support. External URLs and files outside the project
 are not fetched. Previews do not send media to a model.
+If a file is still being created, tap **Retry** or its path once it is ready. Only that preview
+reloads, so other clips keep playing.
 
 **+** sends a snapshot. Use UTF-8 text (including CSV, Markdown and source code) or still PNG, JPEG,
 WebP and GIF images up to 16 million pixels each. SVG is read as text. For a model without image input,
