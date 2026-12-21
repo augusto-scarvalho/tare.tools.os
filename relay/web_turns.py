@@ -81,13 +81,13 @@ def new_selection(root, model, effort):
     return selection
 
 
-def upload(selection, files):
+def upload(root, files):
     from compute_plane.native_attachments import AttachmentError
     from .console_attachments import draft_store
     from .native_attachments import records
     if not isinstance(files, list) or len(files) > 8:
         raise ValueError('Select up to eight attachments.')
-    store = draft_store(selection.root)
+    store = draft_store(root)
     pending = []
     total = 0
     for item in files:
@@ -111,9 +111,7 @@ def upload(selection, files):
                 'ATTACHMENT_DOCUMENT_FORMAT_UNSUPPORTED': 'Export the document as text, CSV or a screenshot.',
             }.get(exc.code, 'Attach UTF-8 text or a still PNG, JPEG, WebP or GIF.')
             raise ValueError(f'{name} could not be attached. {reason}') from None
-    selection.attachments = records(tuple(refs))
-    selection.attachment_root = str(store.root)
-    selection.attachment_project = selection.root
+    return records(tuple(refs)), str(store.root)
 
 
 def resume_selection(snapshot, root):
@@ -295,6 +293,8 @@ class Conversations:
         files = data.get('files', [])
         if len(prompt) > 12000 or '\x00' in prompt or prompt.startswith('/'):
             raise ValueError('Use plain text up to 12,000 characters. Run slash commands in the terminal.')
+        # Local decoding may take seconds. Keep stop and other projects responsive.
+        pending = upload(root, files) if files and prompt else None
         with self.lock, ExitStack() as lease:
             value = conversation(root, identity) if console_demand.path(identity).exists() else None
             if value and any((e.get('detail') or {}).get('web_request') == request for e in value['events']):
@@ -316,8 +316,9 @@ class Conversations:
                 selection = new_selection(root, data.get('model'), data.get('effort', 'default'))
             if not prompt and (not resume or files or data.get('action') != 'resume'):
                 raise ValueError('Write a message first.')
-            if files:
-                upload(selection, files)
+            if pending:
+                selection.attachments, selection.attachment_root = pending
+                selection.attachment_project = selection.root
             from .web_files import references
             selection.context_paths = references(root, data.get('context', []))
             if not prompt and selection.context_paths:

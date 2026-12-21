@@ -736,8 +736,8 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
             from tare_tools_agent_runtime import NativeMessage
             attachment_options = model_options(root, deployment)
             if attachment_files:
-                from compute_plane.native_attachments import NativeAttachmentStore
-                store = NativeAttachmentStore(root/'attachments')
+                from .attachment_sources import InputStore
+                store = InputStore(root/'attachments')
                 attachments = tuple(store.import_file(path) for path in attachment_files)
                 attachment_root = None
             if attachments:
@@ -1113,6 +1113,10 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
             if config.get('image_inspection') and config['role'] in {'implementer', 'auditor'} and state.get('delegated_leaf'):
                 from .vision_tools import VisionTools
                 tools = VisionTools(tools, config, root)
+            shared = getattr(tools, 'attachments_root', None) if state.get('delegated_leaf') else None
+            if shared or state.get('attachments_enabled'):
+                from .attachment_tools import AttachmentTools
+                tools = AttachmentTools(tools, root, shared or root/'attachments')
             if state.get('continuation'):
                 from .native_continuity import HistoryTools
                 tools = HistoryTools(tools, root, state['continuation'])

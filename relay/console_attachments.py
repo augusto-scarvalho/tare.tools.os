@@ -15,13 +15,13 @@ from .console_panels import SupportPanel
 
 def draft_store(root):
     from .native_installation import storage_root
-    from compute_plane.native_attachments import NativeAttachmentStore
+    from .attachment_sources import InputStore
     storage = storage_root().resolve()
     root = Path(root).resolve()
     if storage.is_relative_to(root):
         raise ValueError('Attachment history must be outside the project.')
     identity = hashlib.sha256(os.path.normcase(str(root)).encode()).hexdigest()
-    return NativeAttachmentStore(storage/'console'/'attachments'/identity/'blobs')
+    return InputStore(storage/'console'/'attachments'/identity/'blobs')
 
 
 def selected_content(selection):

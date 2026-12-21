@@ -222,7 +222,8 @@ class VisionTools:
     def __getattr__(self, name):
         return getattr(self.tools, name)
 
-    def _run_vision(self, raw: bytes, media_type: str, question: str, *, cancelled=None):
+    @staticmethod
+    def _run_vision(raw: bytes, media_type: str, question: str, *, cancelled=None):
         import inspect
         from .turn_engine import describe_files
         ext = EXT_BY_MEDIA[media_type]

@@ -20,6 +20,8 @@ dependencies = [
     "textual>=8.2.8,<9",
     "pyte>=0.8.2,<0.9",
     "psutil>=7,<8",
+    "defusedxml>=0.7.1,<1",
+    "pypdfium2>=5.12,<6",
 ]
 
 [project.optional-dependencies]

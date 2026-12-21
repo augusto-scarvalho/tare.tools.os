@@ -14,6 +14,7 @@ OPERATIONS = {'read': 'Read', 'list': 'List', 'search': 'Search', 'context': 'Fi
               'request_folder_access': 'Ask to read a folder', 'folder_list': 'List granted folder',
               'folder_read': 'Read granted folder', 'folder_search': 'Search granted folder',
               'inspect_image': 'Inspect image',
+              'inspect_attachment': 'Read attachment',
               'edit': 'Edit', 'rename': 'Rename', 'verify': 'Check', 'command': 'Protected command', 'terminal_start': 'Unsandboxed command',
               'terminal_read': 'Read process output', 'terminal_input': 'Send process input',
               'terminal_stop': 'Stop process', 'terminal_list': 'List processes',
@@ -49,7 +50,8 @@ CONVERSATION_WORK = '#conversation'  # graph Work ids never start with '#'
 ALIASES = {'backlog_read': 'read', 'backlog_record': 'edit', 'explore': 'search', 'plan': 'edit', 'implement': 'edit',
            'list_memory_notes': 'read', 'record_memory_note': 'edit',
            'delegate_plan': 'edit', 'agent_run': 'read', 'request_folder_access': 'read',
-           'folder_list': 'list', 'folder_read': 'read', 'folder_search': 'search', 'inspect_image': 'read', 'rename': 'edit'}
+           'folder_list': 'list', 'folder_read': 'read', 'folder_search': 'search', 'inspect_image': 'read',
+           'inspect_attachment': 'read', 'rename': 'edit'}
 
 
 def restored(value):
@@ -370,6 +372,8 @@ class ActivityJournal:
             if call['name'] == 'inspect_image':
                 repo_alias, img_path = str(args.get('repository', '')), str(args.get('path', ''))
                 target = f'{repo_alias}: {img_path}' if repo_alias and img_path else (img_path or repo_alias)
+            if call['name'] == 'inspect_attachment':
+                target = str(args.get('source', ''))[:12]
             if call['name'] == 'rename':
                 src, dst = str(args.get('path', '')), str(args.get('target', ''))
                 target = f'{src} -> {dst}' if src and dst else (dst or src)

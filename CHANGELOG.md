@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Read PDF, DOCX, XLSX and PPTX attachments in conversations. Search retained extracts by
+  source and inspect a PDF page through the configured vision route, including after resume.
+
 - Show local image previews and native audio and video controls in web replies. Keep playback
   running across chat refreshes and show the model run status without repeating its internal prompt.
 
