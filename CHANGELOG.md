@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Keep the current folder when a web folder creation finishes after navigation. Show creation
+  errors only in the view that requested the folder (#469).
+
 - Explore project files and Git changes in a web chat. Add file references to its draft and verify
   them again on send, keeping each project's selections separate.
 
