@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import os
 from pathlib import Path
@@ -142,6 +143,28 @@ def test_no_arbitrary_paths_or_raw_commands(host, tmp_path):
     assert '--attachment-input' in calls[0]
     with pytest.raises(ValueError):
         server.view(tmp_path, identity)
+
+
+@pytest.mark.parametrize('name,content', [
+    ('invoice.pdf', b'%PDF-1.7'), ('sheet.xlsx', b'PK\x03\x04'), ('clip.wav', b'RIFF\x00\x00'),
+    ('clip.mp4', b'\0\0\0\x18ftyp'), ('broken.png', b'\x89PNG\r\n\x1a\n'),
+])
+def test_bad_upload_names_the_file_and_permits_retry_without_starting_a_turn(host, name, content):
+    server, root, calls, gate = host
+    with pytest.raises(ValueError, match=name):
+        server.start(root, dict(FIRST, files=[dict(name=name, data=base64.b64encode(content).decode())]))
+    assert not server.active and not calls
+    server.start(root, dict(FIRST, files=[dict(name='order.csv', data='SGVsbG8=')]))
+    until(lambda: calls)
+    gate.set()
+
+
+def test_web_host_checks_combined_upload_budget_before_writing(host):
+    server, root, calls, gate = host
+    part = base64.b64encode(b'x' * (4 * 1024 * 1024 + 1)).decode()
+    with pytest.raises(ValueError, match='8 MiB'):
+        server.start(root, dict(FIRST, files=[dict(name=f'{i}.txt', data=part) for i in range(2)]))
+    assert not server.active and not calls
 
 
 def test_project_references_reach_the_agent_once_and_keep_reopened_session_clean(host):

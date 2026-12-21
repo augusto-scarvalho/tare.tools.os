@@ -4,6 +4,12 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Show local image previews and native audio and video controls in web replies. Keep playback
+  running across chat refreshes and show the model run status without repeating its internal prompt.
+
+- Report unsupported uploads in the web draft, enforce its 8 MiB budget on the host and send
+  the full selection of attached images to the vision fallback instead of silently losing images after four.
+
 - Keep web drive listings usable when a folder or a project marker denies access. Ignore
   unreadable markers and links when identifying project types.
 

@@ -9,6 +9,7 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/explorer.css">
+<script src="/media.js" defer></script>
 <script src="/app.js" defer></script>
 <script src="/projects.js" defer></script>
 <script src="/files.js" defer></script>
@@ -113,6 +114,10 @@
   </section>
  </div>
  <div class="bar"><span id="selectedCount" role="status">No files selected</span><button id="filesDone" class="outline">Back to chat</button></div>
+</dialog>
+<dialog id="imageView" aria-labelledby="imageName">
+ <div class="row"><strong id="imageName"></strong><button id="closeImage" aria-label="Close image">×</button></div>
+ <img id="largeImage" alt="">
 </dialog>
 </body>
 </html>
