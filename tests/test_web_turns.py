@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 from pathlib import Path
 import threading
 import time
@@ -141,3 +142,39 @@ def test_no_arbitrary_paths_or_raw_commands(host, tmp_path):
     assert '--attachment-input' in calls[0]
     with pytest.raises(ValueError):
         server.view(tmp_path, identity)
+
+
+def test_real_agent_process_reuses_session_with_loopback_provider(tmp_path, monkeypatch):
+    import native_stream_fixture as wire
+    from test_native_agent import deployment
+    project = tmp_path/'workspace'
+    project.mkdir()
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path/'state'))
+    monkeypatch.setenv('TARE_LOCK_ROOT', str(tmp_path/'locks'))
+    monkeypatch.setattr(relay_mesh, 'RELAY_ROOT', tmp_path/'control')
+    monkeypatch.setenv('PYTHONPATH', str(Path(__file__).resolve().parents[1])
+                       + os.pathsep + os.environ.get('PYTHONPATH', ''))
+    host = web_turns.Conversations([project])
+    with wire.serving(tool=True) as (url, requests, *_):
+        profile = tmp_path/'profile.json'
+        fixture = deployment(endpoint=url)
+        fixture['native_profile']['context_window'] = 131072
+        fixture['native_counter_protocol'] = 'utf8-envelope-estimate-v1'
+        profile.write_text(json.dumps(fixture))
+        select = web_turns.new_selection
+
+        def local(*args):
+            selected = select(*args)
+            selected.profile = str(profile)
+            return selected
+
+        monkeypatch.setattr(web_turns, 'new_selection', local)
+        first = host.start(project, dict(FIRST, prompt='Give a greeting.'))
+        until(lambda: not host.active)
+        saved = host.view(project, first['id'])
+        assert saved['status'] == 'PROPOSED', saved
+        host.start(project, dict(**first, prompt='Repeat it.', request='e'*32, revision=saved['revision']))
+        until(lambda: not host.active)
+        final = host.view(project, first['id'])
+        assert final['status'] == 'PROPOSED' and final['revision'] == 4
+        assert len(requests) == 2

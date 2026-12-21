@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 488,
+  "total_modules": 489,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -3381,8 +3381,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 5894,
-      "sha256": "4acc7a9acbc5bea0db229538ece3a7c7ae980e556828aa5365e2b274012994dc"
+      "size_bytes": 5903,
+      "sha256": "3e0238ae4084c650719a7c0346c1fb36bd7224add138365e9190594a471dd658"
     },
     {
       "name": "native_limits.py",
@@ -4881,8 +4881,18 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 16822,
-      "sha256": "af476809c112393c51e97ce6f758867eba27749ff002748ae7669fb9e0290fde"
+      "size_bytes": 17045,
+      "sha256": "93fc3809a55aca977bb81ab3ec0c5d45aa4eab1035a1248749ccc140727bd145"
+    },
+    {
+      "name": "web_console.py",
+      "path": "tare.tools.os/relay/web_console.py",
+      "summary": "Owner-only loopback console for Tailscale Serve.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 7395,
+      "sha256": "35cfc3c88e569755d43b5c5560b79e004cb79a14ab1e43bdd250f2c2fdfb07ca"
     }
   ]
 }

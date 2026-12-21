@@ -144,11 +144,12 @@ class Turn:
             return None
         result = {key: request[key] for key in (
             'id', 'kind', 'objective', 'paths', 'tests', 'checks', 'argv', 'cwd', 'scope', 'sandbox',
-            'gui_check', 'deletions', 'audit', 'baseline', 'stall', 'workflow', 'split_summary') if key in request}
+            'gui_check', 'deletions', 'audit', 'baseline', 'stall', 'workflow_proposal', 'checks_proposal',
+            'split_summary') if key in request}
         if 'artifact' in request:
             result['plan'] = conversation_permissions.plan_text(self.session, request)
-        result['can_allow'] = (request.get('scope') != 'turn'
-                               and request.get('kind') not in ('sandbox', 'gui_check'))
+        result['can_allow'] = (request.get('scope') != 'turn' and request.get('kind') in
+                               (None, 'command', 'deletions', 'audit', 'baseline', 'stall', 'checks', 'workflow_run'))
         return result
 
     def answer(self, request_id, choice):
@@ -227,6 +228,7 @@ class Conversations:
                                     for p in self.projects.values()):
             raise ValueError('Choose project directories outside the history folder and its parents.')
         self.active = {}
+        self.completed = {}
         self.lock = threading.RLock()
 
     def root(self, project):
@@ -255,7 +257,7 @@ class Conversations:
         with self.lock:
             turn = self.active.get(root)
             if not turn:
-                return {}
+                return {'completed': self.completed.get(root)}
             return {'id': turn.value['id'], 'invocation': turn.invocation, 'question': turn.question(),
                     'messages': messages(turn.history), 'preview': turn.preview}
 
@@ -330,4 +332,5 @@ class Conversations:
                 turn.finish(args)
         finally:
             with self.lock:
+                self.completed[turn.root] = turn.invocation
                 del self.active[turn.root]

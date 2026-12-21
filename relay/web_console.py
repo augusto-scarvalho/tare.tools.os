@@ -1,0 +1,173 @@
+"""Private console behind Tailscale Serve. Only the host's own identity may drive it."""
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import threading
+import time
+from urllib.parse import parse_qs
+
+from .native_installation import default_storage
+from .web_turns import Conversations, review
+
+STATIC = {'/': ('index.html', 'text/html; charset=utf-8'),
+          '/app.css': ('app.css', 'text/css'),
+          '/app.js': ('app.js', 'text/javascript'),
+          '/sw.js': ('sw.js', 'text/javascript'),
+          '/manifest.webmanifest': ('manifest.webmanifest', 'application/manifest+json'),
+          '/icon.svg': ('icon.svg', 'image/svg+xml')}
+MAX_BODY = 12 * 1024 * 1024
+
+
+def tailnet():
+    info = json.loads(subprocess.check_output(['tailscale', 'status', '--json'], timeout=10))
+    node = info['Self']
+    domain = node['DNSName'].rstrip('.')
+    login = info.get('User', {}).get(str(node['UserID']), {}).get('LoginName')
+    if info['BackendState'] != 'Running' or not login or node.get('Tags') or not domain.endswith('.ts.net'):
+        raise ValueError('Sign in on an untagged Tailscale device with MagicDNS.')
+    return domain, login
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=True, separators=(',', ':')).encode()
+
+
+class Server(ThreadingHTTPServer):
+    def __init__(self, port, console, domain, login):
+        self.console, self.domain, self.login = console, domain, login
+        self.token = secrets.token_urlsafe(32)
+        self.streams = threading.BoundedSemaphore(32)
+        super().__init__(('127.0.0.1', port), Handler)
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 15
+    server_version = 'tare'
+    sys_version = ''
+
+    def log_message(self, *args):
+        pass  # Do not log conversation IDs or client data.
+
+    def reply(self, status, body=b'', mime='application/json'):
+        self.send_response(status)
+        self.send_header('Content-Type', mime)
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+        self.send_header('Content-Security-Policy', "default-src 'self'; object-src 'none'; "
+                         "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        if body is not None:
+            self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def authorized(self, write):
+        def only(name, value):
+            return self.headers.get_all(name) == [value]
+        return (only('Host', self.server.domain) and only('Tailscale-User-Login', self.server.login)
+                and only('X-Forwarded-Proto', 'https')
+                and (not write or (only('Origin', 'https://'+self.server.domain)
+                    and only('X-Tare-Token', self.server.token) and only('Content-Type', 'application/json'))))
+
+    def do_GET(self):
+        self.dispatch(False)
+
+    def do_POST(self):
+        self.dispatch(True)
+
+    def dispatch(self, write):
+        if not self.authorized(write):
+            return self.reply(403)
+        try:
+            console = self.server.console
+            path, _, query = self.path.partition('?')
+            if write:
+                if path != '/action':
+                    return self.reply(404)
+                lengths = self.headers.get_all('Content-Length') or []
+                if len(lengths) != 1 or 'Transfer-Encoding' in self.headers:
+                    return self.reply(400)
+                size = int(lengths[0])
+                if not 0 < size <= MAX_BODY:
+                    return self.reply(413)
+                data = json.loads(self.rfile.read(size).decode('utf-8'))
+                root = console.root(data['project'])
+                if data['action'] in ('send', 'resume'):
+                    value = console.start(root, data)
+                elif data['action'] in ('answer', 'stop'):
+                    value = console.control(root, data)
+                else:
+                    return self.reply(400)
+            elif path in STATIC:
+                file, mime = STATIC[path]
+                return self.reply(200, (Path(__file__).parent/'web'/file).read_bytes(), mime)
+            elif path == '/bootstrap':
+                value = dict(console.catalog(), host=self.server.domain.split('.')[0], token=self.server.token)
+            elif path in ('/list', '/chat', '/events', '/review'):
+                params = parse_qs(query, max_num_fields=2, strict_parsing=True)
+                root = console.root(params['project'][0])
+                if path == '/events':
+                    return self.events(root)
+                if path == '/list':
+                    value = console.listing(root)
+                elif path == '/chat':
+                    value = console.view(root, params['id'][0])
+                else:
+                    value = review(root, params['id'][0])
+            else:
+                return self.reply(404)
+            self.reply(200, encode(value))
+        except (ConnectionError, TimeoutError):
+            return
+        except ValueError as error:
+            self.reply(409, encode({'error': str(error)[:300]}))
+        except (KeyError, TypeError, AttributeError, RecursionError, IndexError):
+            self.reply(400)
+        except (OSError, RuntimeError):
+            self.reply(409, encode({'error': 'Unavailable. Check the saved conversation in the terminal.'}))
+
+    def events(self, root):
+        if not self.server.streams.acquire(blocking=False):
+            return self.reply(503)
+        try:
+            self.reply(200, None, 'text/event-stream')
+            previous = None
+            for tick in range(600):
+                value = encode(self.server.console.live(root))
+                if value != previous:
+                    self.wfile.write(b'data: '+value+b'\n\n')
+                    previous = value
+                elif tick % 20 == 0:
+                    self.wfile.write(b': heartbeat\n\n')
+                self.wfile.flush()
+                time.sleep(.5)
+        except Exception:
+            return  # The browser reconnects to a fresh snapshot, never to another invocation.
+        finally:
+            self.server.streams.release()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='tare web', description=__doc__)
+    parser.add_argument('--project', action='append', required=True, type=Path,
+                        help='Local workspace to open. Repeat for each allowed workspace.')
+    parser.add_argument('--port', default=8791, type=int, help='Loopback port for Tailscale Serve.')
+    args = parser.parse_args(argv)
+    os.environ['TARE_STORAGE_ROOT'] = str(default_storage().resolve())
+    domain, login = tailnet()
+    console = Conversations(args.project)
+    with Server(args.port, console, domain, login) as server:
+        print(f'For https://{domain}/ use tailscale serve --bg --https=443 http://127.0.0.1:{server.server_port}',
+              flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            for turn in list(console.active.values()):
+                turn.cancel.set()
+    return 0

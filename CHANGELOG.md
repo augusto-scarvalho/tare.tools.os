@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Start and resume conversations over private HTTPS with `tare web --project PATH`.
+  The responsive client shows live activity, one-time decisions and turn receipts.
+
 - Share console checkpoints, approval receipts and the native turn runner with
   detached web conversations. A retry cannot launch the same request twice.
 
