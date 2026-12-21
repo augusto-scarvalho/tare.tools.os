@@ -709,6 +709,11 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                 state['messages_enabled'] = True
             if accept_attachments or attachments or attachment_files:
                 state['attachments_enabled'] = True
+            # The journal pins the tool catalog. Only new sessions may add this reader.
+            inspection = config.get('image_inspection')
+            if state.get('attachments_enabled') or (
+                    delegated_leaf and isinstance(inspection, dict) and inspection.get('attachments_root')):
+                state['attachment_reader'] = True
         if any(row.get('id') == invocation_id for row in state['invocations']):
             raise ValueError('native_agent_invocation_already_recorded')
         config = configuration(config)
@@ -736,13 +741,21 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
             from tare_tools_agent_runtime import NativeMessage
             attachment_options = model_options(root, deployment)
             if attachment_files:
-                from compute_plane.native_attachments import NativeAttachmentStore
-                store = NativeAttachmentStore(root/'attachments')
+                from .attachment_sources import InputStore
+                store = InputStore(root/'attachments')
                 attachments = tuple(store.import_file(path) for path in attachment_files)
                 attachment_root = None
             if attachments:
                 NativeMessage(message_id or 'initial', follow_up if resume else instruction, attachments)
                 prepare(root, attachments, source_root=attachment_root)
+                # A derived preview must never force a text counter to count images.
+                can_count = (deployment['native_profile']['protocol'] == 'bedrock-converse' or
+                             deployment.get('native_counter_protocol') == 'utf8-envelope-estimate-v1')
+                if can_count and 'image/jpeg' in attachment_options['image_media_types']:
+                    from .attachment_sources import with_previews
+                    estimated = deployment.get('native_counter_protocol') == 'utf8-envelope-estimate-v1'
+                    window = deployment['native_profile']['context_window'] if estimated else None
+                    attachments = with_previews(attachments, root/'attachments', estimated_window=window)
             if not resume and attachments:
                 state['attachments'] = records(attachments)
             initial_attachments = references(state.get('attachments', []))
@@ -1113,6 +1126,10 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
             if config.get('image_inspection') and config['role'] in {'implementer', 'auditor'} and state.get('delegated_leaf'):
                 from .vision_tools import VisionTools
                 tools = VisionTools(tools, config, root)
+            shared = getattr(tools, 'attachments_root', None) if state.get('delegated_leaf') else None
+            if state.get('attachment_reader') and (shared or state.get('attachments_enabled')):
+                from .attachment_tools import AttachmentTools
+                tools = AttachmentTools(tools, root, shared or root/'attachments')
             if state.get('continuation'):
                 from .native_continuity import HistoryTools
                 tools = HistoryTools(tools, root, state['continuation'])

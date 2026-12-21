@@ -15,13 +15,13 @@ from .console_panels import SupportPanel
 
 def draft_store(root):
     from .native_installation import storage_root
-    from compute_plane.native_attachments import NativeAttachmentStore
+    from .attachment_sources import InputStore
     storage = storage_root().resolve()
     root = Path(root).resolve()
     if storage.is_relative_to(root):
         raise ValueError('Attachment history must be outside the project.')
     identity = hashlib.sha256(os.path.normcase(str(root)).encode()).hexdigest()
-    return NativeAttachmentStore(storage/'console'/'attachments'/identity/'blobs')
+    return InputStore(storage/'console'/'attachments'/identity/'blobs')
 
 
 def selected_content(selection):
@@ -86,7 +86,7 @@ def preview_error(error):
         'SOURCE_CHANGED': 'The file changed while it was being read. Try attaching it again.',
         'FILE_SIZE_EXCEEDED': 'This file is too large. Choose a file no larger than 16 MiB.',
         'IMAGE_DIMENSIONS_EXCEEDED': 'This image is too large. Resize it to at most 16 million pixels.',
-        'ANIMATED_IMAGE_UNSUPPORTED': 'Animated images are not supported yet. Attach a still image.',
+        'ANIMATED_IMAGE_UNSUPPORTED': 'Attach an animated GIF or a still frame from this image.',
         'INVALID_IMAGE': 'This image could not be decoded. Export it as PNG or JPEG and try again.',
         'IMAGE_TYPE_MISMATCH': 'The image format does not match its type. Export a new PNG or JPEG.',
         'IMAGE_DECODER_UNAVAILABLE': 'Image support is missing from this installation. Attach text or install the attachment dependencies.',

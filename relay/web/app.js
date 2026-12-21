@@ -43,6 +43,7 @@ function controls() {
   $('link').textContent = online ? 'Connected' : 'Reconnecting';
   $('link').className = online ? 'online' : 'offline';
   $('hint').textContent = !online ? 'Waiting for the host. Your draft stays here.' :
+    sending && $('upload').files.length ? 'Preparing attachments on the host…' :
     current() ? 'You can close this page. Work continues on the host.' :
     live.id ? 'Another conversation is running in this project.' :
     chat?.pending ? 'Open this conversation in the terminal to check its last turn.' :

@@ -65,7 +65,18 @@ O TARE não busca URLs externas nem arquivos fora do projeto. A prévia não env
 O botão **+** envia uma cópia. Use texto UTF-8 (incluindo CSV, Markdown e código) ou imagens estáticas
 PNG, JPEG, WebP e GIF de até 16 milhões de pixels cada. SVG é lido como texto. Quando o modelo não aceita
 imagens, o TARE tenta descrevê-las com um modelo de visão. Se isso falhar, o modelo recebe um aviso.
-Exporte PDF e arquivos do Office como texto, CSV ou capturas de tela. Áudio e vídeo não entram como anexos do modelo.
+
+Você também pode anexar PDF, DOCX, XLSX, PPTX, áudio, vídeo e GIF animado. Escolha até oito
+arquivos que somem no máximo 8 MiB. O computador escolhido lê textos, fórmulas e resultados salvos
+na planilha e notas dos slides. Experimente perguntar “Qual célula explica esse total?” ou
+“O que mudou aos 00:12 da gravação?”.
+
+Para transcrever a fala, o computador escolhido precisa do
+[modelo de voz local](../guides/NATIVE_ATTACHMENTS.md#local-speech-model). Os originais ficam
+nesse computador. O modelo escolhido recebe os trechos extraídos e pode receber a prévia de uma
+página digitalizada ou uma amostra dos quadros. Perguntas sobre uma página ou um instante específico
+usam a rota de visão configurada. Essas rotas podem ser remotas. A amostragem pode perder eventos
+rápidos e a transcrição automática pode errar nomes ou números.
 
 Abra **Files** para explorar o projeto atual. Expanda as pastas no computador ou entre em cada nível
 no celular. **Changes** mostra alterações visíveis no Git desde o último commit. **Diff** compara o

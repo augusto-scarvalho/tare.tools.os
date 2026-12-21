@@ -4,6 +4,21 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Keep the original tool catalog when reopening older conversations. Their attachment
+  support can receive new extracts without invalidating saved session history.
+
+- Document which attachment data reaches the model and how to enable offline speech
+  recognition on each conversation host.
+
+- Send labelled frame samples and scan previews to JPEG-capable models. Inspect a specific
+  video or animated GIF frame by time, using the existing vision route when needed.
+
+- Measure attached audio locally and transcribe speech with a verified, optional offline
+  Whisper model. Preserve time references and identify missing or failed transcripts.
+
+- Read PDF, DOCX, XLSX and PPTX attachments in conversations. Search retained extracts by
+  source and inspect a PDF page through the configured vision route, including after resume.
+
 - Show local image previews and native audio and video controls in web replies. Keep playback
   running across chat refreshes and show the model run status without repeating its internal prompt.
 

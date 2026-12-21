@@ -71,6 +71,8 @@ def prepare(directory, refs, *, source_root=None):
     for ref in refs:
         data = source.load(ref)
         if source_root is not None:
+            from .attachment_sources import transfer
+            transfer(source.root, destination.root, ref, data)
             destination.put_bytes(ref.name, data, ref.media_type)
     return refs
 

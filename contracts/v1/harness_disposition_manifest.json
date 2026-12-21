@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 493,
+  "total_modules": 498,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -2261,8 +2261,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns operator selection, UI previews and draft custody; Kernel validates content and Runtime owns message identity.",
-      "size_bytes": 17082,
-      "sha256": "fffd66d06a541536933cc7d4b6349ec610bd5d905c3213588565a0e5188695ce"
+      "size_bytes": 17043,
+      "sha256": "e7dc6e00f514b79c3fe78fff3021e3b6332a8c0718c1922529821a8e322316ec"
     },
     {
       "name": "console_backend.py",
@@ -3231,8 +3231,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS projects recorded activity; Runtime and Kernel retain execution ownership.",
-      "size_bytes": 27514,
-      "sha256": "434e7b89ebbc1b88bd035553ec79ffa8bf4eae7f9567a6b1d97faa01dc04a457"
+      "size_bytes": 27721,
+      "sha256": "9ba95f54203c728a82b6ccbfa67d121c6eafbf49e9b2900524a76c9ec63e26d6"
     },
     {
       "name": "native_agent.py",
@@ -3241,8 +3241,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 167925,
-      "sha256": "7b945a3d7d43d9ed6c40231b3e7dab4c70f63f6379d346c8125bc1997baf78ec"
+      "size_bytes": 169339,
+      "sha256": "7fcf635d959a220fea6018b27f03deb0e642c25232cb50b2fa55419fdac786d8"
     },
     {
       "name": "native_artifacts.py",
@@ -3261,8 +3261,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns session and draft persistence; Runtime owns message identity and Kernel validates bytes and provider input.",
-      "size_bytes": 8392,
-      "sha256": "c2cefcd5862ba58269f09cadcad866ad46ea90cee859aee349d93beeafd4b4c3"
+      "size_bytes": 8508,
+      "sha256": "a894a958f87639bfea46986b7186e734c35af3aa04d81d2ef4dbfe88e8206523"
     },
     {
       "name": "native_attempt.py",
@@ -4441,8 +4441,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 14729,
-      "sha256": "61514ca732987e039cb240cea4efe04de262e7307ab0672260492e412680898e"
+      "size_bytes": 14741,
+      "sha256": "64293da5a01d3c6d40c95dba4849e522b497b140799b64e17d87cd4207f3f6e6"
     },
     {
       "name": "watcher.py",
@@ -4881,8 +4881,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 18203,
-      "sha256": "46a19f8676a4458f3c69b456f70de9a11cb5d3b43177ade5daa7ca73badef98b"
+      "size_bytes": 18340,
+      "sha256": "a186b1dbbccd98e9a185c1cdbde9eb88f717f4722a71994b9523e04a5328c488"
     },
     {
       "name": "web_console.py",
@@ -4933,6 +4933,56 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 3822,
       "sha256": "75288a88a778c5e1df064ec3ddbaf9fa8e8ee436a8e7fa08796b6137dd738bce"
+    },
+    {
+      "name": "attachment_documents.py",
+      "path": "tare.tools.os/relay/attachment_documents.py",
+      "summary": "Read bounded PDF pages and Office data with original source locations.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 5310,
+      "sha256": "c79ef3041a4913b2ab680772cea2c9dbc12528cb7625d788a1e4399164a1823f"
+    },
+    {
+      "name": "attachment_sources.py",
+      "path": "tare.tools.os/relay/attachment_sources.py",
+      "summary": "Verify and preserve source files and their local extracts.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 9225,
+      "sha256": "07a346f49cc5a60792011a0d8f68dad630a0e4b7365a63e746612875a97f35cf"
+    },
+    {
+      "name": "attachment_tools.py",
+      "path": "tare.tools.os/relay/attachment_tools.py",
+      "summary": "Search admitted session attachments and inspect selected pages.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 5576,
+      "sha256": "5ef4a17361672acf862646024b70e32749f153dff4752946356469279a40c869"
+    },
+    {
+      "name": "attachment_worker.py",
+      "path": "tare.tools.os/relay/attachment_worker.py",
+      "summary": "Run bounded file readers outside the conversation process.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 1900,
+      "sha256": "e07e0245e699920e20c89162d40491f0aea66d42890c45f0461e56580794d8e4"
+    },
+    {
+      "name": "attachment_media.py",
+      "path": "tare.tools.os/relay/attachment_media.py",
+      "summary": "Measure and transcribe bounded local audio and decode media frames.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 8365,
+      "sha256": "3fcd481a8041f4d33822fbfa6d9e08d469699413c3fc5502ce64d8e8626d05ed"
     }
   ]
 }
