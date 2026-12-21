@@ -1,5 +1,6 @@
 """Project-scoped extraction cache and session-scoped, immutable original files."""
 import hashlib
+import io
 import importlib.util
 import json
 import os
@@ -10,13 +11,14 @@ import sys
 import tempfile
 from threading import BoundedSemaphore
 
-from compute_plane.native_attachments import NativeAttachmentStore
+from compute_plane.native_attachments import AttachmentError, NativeAttachmentStore
 from compute_plane.native_journal import io_path, regular
 from tare_tools_agent_runtime.native_content import MAX_ATTACHMENT_BYTES
 
 EXTRACT = 'text/x-tare-extract'
 DOCUMENTS = {'.pdf', '.docx', '.xlsx', '.pptx'}
-FORMATS = DOCUMENTS | {'.wav', '.mp3', '.ogg', '.oga', '.opus', '.flac', '.aac', '.m4a'}
+VIDEO = {'.mp4', '.m4v', '.mov', '.webm', '.mkv', '.gif'}
+FORMATS = DOCUMENTS | VIDEO | {'.wav', '.mp3', '.ogg', '.oga', '.opus', '.flac', '.aac', '.m4a'}
 MODEL_FILE = 'ggml-base-q5_1.bin'
 READERS = BoundedSemaphore(2)
 MAX_INDEX = 12 * 1024 * 1024
@@ -115,7 +117,49 @@ def transfer(source, destination, ref, raw):
     if excerpt(key, index) != raw or index['suffix'] not in FORMATS:
         raise ValueError('Invalid attachment excerpt.')
     save(destination, checked(source, index['original'], MAX_ATTACHMENT_BYTES))
+    if 'poster' in index:
+        save(destination, checked(source, index['poster'], MAX_ATTACHMENT_BYTES))
     save(destination, encoded, 'extracts')
+
+
+def compact_preview(data, budget):
+    """Estimated profiles charge each serialized byte, including base64, as a token."""
+    from PIL import Image
+    if len(data) <= budget:
+        return data
+    with Image.open(io.BytesIO(data)) as image:
+        for side in (840, 560, 384, 320, 256):
+            image.thumbnail((side, side))
+            result = io.BytesIO()
+            image.save(result, format='JPEG', quality=73, optimize=True)
+            if result.tell() <= budget:
+                return result.getvalue()
+    return None
+
+
+def with_previews(refs, root, *, estimated_window=None):
+    """Add a first scan or time-labelled contact sheet to image-capable turns."""
+    store = NativeAttachmentStore(root)
+    posters = []
+    for ref in refs:
+        if ref.media_type != EXTRACT or len(refs) >= 16:
+            continue
+        key = store.load(ref).split(b'\n', 1)[0].removeprefix(b'Attachment ID: ').decode('ascii')
+        index = load_index(root, key)
+        if 'poster' in index:
+            name = ref.name.encode()[:210].decode('utf-8', 'ignore') + ' preview ' + key[:8] + '.jpg'
+            posters.append((name, index['poster']))
+    for name, poster in posters[:16-len(refs)]:
+        preview = checked(root, poster, MAX_ATTACHMENT_BYTES)
+        if estimated_window is not None:
+            # Keep all optional thumbnails under 1/12 of the window after base64.
+            preview = compact_preview(preview, min(16384, estimated_window//16)//len(posters))
+            if not preview:
+                continue
+        image = store.put_bytes(name, preview, 'image/jpeg')
+        if image not in refs:
+            refs += (image,)
+    return refs
 
 
 class InputStore(NativeAttachmentStore):
@@ -125,10 +169,16 @@ class InputStore(NativeAttachmentStore):
         suffix = Path(name).suffix.lower()
         if media_type is not None or suffix not in FORMATS:
             return super().put_bytes(name, data, media_type)
+        if suffix == '.gif':
+            try:
+                return super().put_bytes(name, data)
+            except AttachmentError as exc:
+                if exc.code != 'ATTACHMENT_ANIMATED_IMAGE_UNSUPPORTED':
+                    raise
         if not isinstance(data, bytes) or not 0 < len(data) <= MAX_ATTACHMENT_BYTES:
             raise ValueError('Attach a non-empty file up to 16 MiB.')
         original = digest(data)
-        model = None if suffix in DOCUMENTS else speech_model()
+        model = None if suffix in DOCUMENTS or suffix == '.gif' else speech_model()
         version = model.stat().st_mtime_ns if model else 0
         identity = digest(f'v1:{suffix}:{original}:{version}'.encode())
         cache = regular(io_path(self.root/'indexes'/identity))
@@ -140,10 +190,12 @@ class InputStore(NativeAttachmentStore):
             checked(self.root, original, MAX_ATTACHMENT_BYTES)
         except FileNotFoundError:
             try:
-                text, _ = read_local(data, suffix)
+                text, preview = read_local(data, suffix)
             except ValueError as exc:
                 raise ValueError(f'{name}: {exc}') from None
             index = {'original': original, 'suffix': suffix, 'text': text}
+            if preview:
+                index['poster'] = save(self.root, preview)
             encoded = json.dumps(index, ensure_ascii=False).encode()
             if len(encoded) > MAX_INDEX:
                 raise ValueError('Split this file into smaller sections.')

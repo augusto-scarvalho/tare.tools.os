@@ -743,6 +743,14 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
             if attachments:
                 NativeMessage(message_id or 'initial', follow_up if resume else instruction, attachments)
                 prepare(root, attachments, source_root=attachment_root)
+                # A derived preview must never force a text counter to count images.
+                can_count = (deployment['native_profile']['protocol'] == 'bedrock-converse' or
+                             deployment.get('native_counter_protocol') == 'utf8-envelope-estimate-v1')
+                if can_count and 'image/jpeg' in attachment_options['image_media_types']:
+                    from .attachment_sources import with_previews
+                    estimated = deployment.get('native_counter_protocol') == 'utf8-envelope-estimate-v1'
+                    window = deployment['native_profile']['context_window'] if estimated else None
+                    attachments = with_previews(attachments, root/'attachments', estimated_window=window)
             if not resume and attachments:
                 state['attachments'] = records(attachments)
             initial_attachments = references(state.get('attachments', []))

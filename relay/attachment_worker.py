@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 import sys
+import re
+
 
 def main():
     from attachment_documents import DOCUMENTS, document, pdf_image
@@ -15,9 +17,13 @@ def main():
             text = f"Page {options['page']}"
         else:
             text = document(raw, suffix)
+            if suffix == '.pdf' and (match := re.search(r'^Page (\d+): \[No embedded text\.', text, re.M)):
+                page = int(match.group(1))
+                image = pdf_image(raw, page)
+                text = f'Scan preview: page {page}.\n' + text
     else:
         from attachment_media import media
-        text, image = media(raw, suffix, options.get('model'))
+        text, image = media(raw, suffix, options.get('model'), options.get('seconds'))
     if image is not None:
         image.thumbnail((1440, 1440))
         image.convert('RGB').save('preview.jpg', quality=87)
@@ -34,6 +40,7 @@ if __name__ == '__main__':
             'Office package exceeds safe limits or contains macros.', 'Use at most 500 PDF pages.',
             'Invalid PDF page.',
             'No audio samples.', 'No audio track.', 'Attach a clip up to 10 minutes.',
+            'Use a smaller video.', 'Use a shorter or smaller animation.', 'No video frames.',
         }:
             Path('error').write_text(str(error), encoding='utf-8')
         sys.exit(1)

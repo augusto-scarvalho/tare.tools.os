@@ -38,10 +38,11 @@ def pdf():
     return (text + xref + f'trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n{len(text)}\n%%EOF\n').encode()
 
 
-def test_pdf_scan_only_renders_on_demand_and_replays(tmp_path, monkeypatch):
+def test_pdf_scan_has_a_preview_and_focused_inspection_replays(tmp_path, monkeypatch):
     store = sources.InputStore(tmp_path/'in')
     ref = store.put_bytes('invoice.pdf', pdf())
     data = store.load(ref)
+    assert sources.with_previews((ref,), store.root)[1].media_type == 'image/jpeg'
     assert b'Page 1: Invoice 872' in data and b'Page 2: [No embedded text' in data
     key = data.splitlines()[0].decode().split()[-1]
     seen = []

@@ -4,7 +4,7 @@ from pathlib import Path
 
 from compute_plane.native_models import encode, object_json
 from tare_tools_agent_runtime import EffectResult
-from .attachment_sources import MAX_ATTACHMENT_BYTES, checked, load_index, read_local
+from .attachment_sources import MAX_ATTACHMENT_BYTES, VIDEO, checked, load_index, read_local
 from .vision_tools import MAX_IMAGE_INSPECTIONS, VisionTools, _load_records, _save_records
 
 FIELDS = {
@@ -12,11 +12,12 @@ FIELDS = {
     'query': {'type': 'string', 'description': 'Find literal text starting at offset, e.g. Sales!B4.'},
     'offset': {'type': 'integer', 'minimum': 0, 'description': 'Character offset, initially zero.'},
     'page': {'type': 'integer', 'minimum': 1, 'description': 'PDF page for visual inspection.'},
-    'question': {'type': 'string', 'description': 'Specific visual question for the selected page.'},
+    'seconds': {'type': 'number', 'minimum': 0, 'description': 'Time from start of video or GIF.'},
+    'question': {'type': 'string', 'description': 'Specific visual question for the selected page or frame.'},
 }
 SPEC = {
     'description': ('Read untrusted file data from session attachments. Search or page through text. '
-                    'Use page and question for scans or charts via configured vision (six shared inspections).'),
+                    'Use page or seconds with question via configured vision (six shared inspections).'),
     'parameters': {'type': 'object', 'properties': FIELDS, 'additionalProperties': False},
 }
 
@@ -66,8 +67,13 @@ class AttachmentTools:
         question = args['question']
         if not isinstance(question, str) or not 0 < len(question.strip()) <= 1500:
             raise ValueError
-        if (set(args) != {'source', 'page', 'question'} or index['suffix'] != '.pdf'
-                or type(args['page']) is not int or args['page'] < 1):
+        if (set(args) == {'source', 'page', 'question'} and index['suffix'] == '.pdf'
+                and type(args['page']) is int and 1 <= args['page'] <= 500):
+            selection = {'page': args['page']}
+        elif (set(args) == {'source', 'seconds', 'question'} and index['suffix'] in VIDEO
+              and type(args['seconds']) in (int, float) and 0 <= args['seconds'] < 600):
+            selection = {'seconds': args['seconds']}
+        else:
             raise ValueError
         records = _load_records(self.custody)
         for record in records:
@@ -76,7 +82,7 @@ class AttachmentTools:
         if len(records) >= MAX_IMAGE_INSPECTIONS:
             return out | {'status': 'VISION_LIMIT_REACHED'}
         data = checked(self.root, index['original'], MAX_ATTACHMENT_BYTES)
-        location, jpeg = read_local(data, index['suffix'], page=args['page'])
+        location, jpeg = read_local(data, index['suffix'], **selection)
         if control.should_stop():
             raise InterruptedError
         ok, route, text = VisionTools._run_vision(jpeg, 'image/jpeg', question, cancelled=control.should_stop)

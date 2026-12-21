@@ -86,7 +86,7 @@ def preview_error(error):
         'SOURCE_CHANGED': 'The file changed while it was being read. Try attaching it again.',
         'FILE_SIZE_EXCEEDED': 'This file is too large. Choose a file no larger than 16 MiB.',
         'IMAGE_DIMENSIONS_EXCEEDED': 'This image is too large. Resize it to at most 16 million pixels.',
-        'ANIMATED_IMAGE_UNSUPPORTED': 'Animated images are not supported yet. Attach a still image.',
+        'ANIMATED_IMAGE_UNSUPPORTED': 'Attach an animated GIF or a still frame from this image.',
         'INVALID_IMAGE': 'This image could not be decoded. Export it as PNG or JPEG and try again.',
         'IMAGE_TYPE_MISMATCH': 'The image format does not match its type. Export a new PNG or JPEG.',
         'IMAGE_DECODER_UNAVAILABLE': 'Image support is missing from this installation. Attach text or install the attachment dependencies.',
