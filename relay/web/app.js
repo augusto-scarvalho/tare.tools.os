@@ -116,21 +116,35 @@ function render(force = false) {
   }
   for (const row of history || []) {
     if (row.kind === 'tool-activity') {
-      items.push(element('div', [row.operation, row.target, row.state].filter(Boolean).join(' · '), 'event'));
+      const action = row.operation === 'agent_run' ? ['Model'] : [row.operation, row.target];
+      items.push(element('div', [...action, row.state].filter(Boolean).join(' · '), 'event'));
     } else if (row.kind === 'user') {
       items.push(element('div', row.text, 'message mine'));
     } else {
-      const block = element('div', '', 'message');
-      block.append(element('b', 'tare'), document.createTextNode(row.text || ''));
-      if (row.notice) block.append(element('p', row.notice, 'dim'));
-      items.push(block);
+      const previous = stream.children[items.length];
+      if (previous?.replyKey === key() && previous.replyText === row.text && previous.replyNotice === row.notice) {
+        items.push(previous);
+      } else {
+        const block = element('div', '', 'message');
+        Object.assign(block, {replyKey: key(), replyText: row.text, replyNotice: row.notice});
+        block.append(element('b', 'tare'));
+        renderReply(block, row.text || '', config.locations[project], project);
+        if (row.notice) block.append(element('p', row.notice, 'dim'));
+        items.push(block);
+      }
     }
   }
   if (current()) {
     if (live.preview) items.push(element('div', live.preview, 'message'));
     items.push(live.question ? decision(live.question) : element('div', 'Working…', 'event green'));
   }
-  stream.replaceChildren(...items);
+  // Reattaching a playing element resets native controls and playback on every event.
+  items.forEach((item, index) => {
+    const prior = stream.children[index];
+    if (!prior) stream.append(item);
+    else if (prior !== item) prior.replaceWith(item);
+  });
+  while (stream.children.length > items.length) stream.lastElementChild.remove();
   if (follow) panel.scrollTop = panel.scrollHeight;
   controls();
 }
@@ -152,6 +166,7 @@ async function refresh(force = false) {
 }
 function openChat(next, nextProject = project) {
   if (sending) return;
+  $('imageView').close();
   drawer(false);
   drafts.set(key(), [$('prompt').value, $('upload').files, retry, contextFiles]);
   const changed = project !== nextProject;
@@ -304,6 +319,8 @@ $('prompt').oninput = () => { retry = null; controls(); };
 $('model').onchange = reasoning;
 $('effort').onchange = () => { retry = null; };
 $('attach').onclick = () => $('upload').click();
+$('closeImage').onclick = () => $('imageView').close();
+$('imageView').onclose = () => $('largeImage').removeAttribute('src');
 $('upload').onchange = () => { retry = null; showFiles(); };
 $('compose').onsubmit = event => { event.preventDefault(); send('send'); };
 $('resume').onclick = () => send('resume');

@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 492,
+  "total_modules": 493,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -4891,8 +4891,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 8843,
-      "sha256": "b97473ad791d151cb98d8c6fcc3c1159280afd4dea2db29a37ad89b2a6fe1010"
+      "size_bytes": 9261,
+      "sha256": "f818c549ebd69d174e4dbcf20f012ff9e5b7502de22abe2e96fad45dadab2d46"
     },
     {
       "name": "web_projects.py",
@@ -4923,6 +4923,16 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 2509,
       "sha256": "a893b8663c92b54b32f8e3f74a47b5af1168acbc04863fdca5e1ffd4ed6f7675"
+    },
+    {
+      "name": "web_media.py",
+      "path": "tare.tools.os/relay/web_media.py",
+      "summary": "Authenticated project media streaming and byte ranges for the web chat",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 3822,
+      "sha256": "75288a88a778c5e1df064ec3ddbaf9fa8e8ee436a8e7fa08796b6137dd738bce"
     }
   ]
 }

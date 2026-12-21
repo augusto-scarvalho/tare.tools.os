@@ -17,6 +17,7 @@ from .web_turns import Conversations, review
 STATIC = {'/': ('index.html', 'text/html; charset=utf-8'),
           '/app.css': ('app.css', 'text/css'),
           '/app.js': ('app.js', 'text/javascript'),
+           '/media.js': ('media.js', 'text/javascript'),
           '/projects.js': ('projects.js', 'text/javascript'),
           '/files.js': ('files.js', 'text/javascript'),
           '/explorer.css': ('explorer.css', 'text/css'),
@@ -57,7 +58,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass  # Do not log conversation IDs or client data.
 
-    def reply(self, status, body=b'', mime='application/json'):
+    def reply(self, status, body=b'', mime='application/json', *, headers=None):
         self.send_response(status)
         self.send_header('Content-Type', mime)
         self.send_header('Cache-Control', 'no-store')
@@ -66,6 +67,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
         self.send_header('Content-Security-Policy', "default-src 'self'; object-src 'none'; "
                          "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         if body is not None:
             self.send_header('Content-Length', str(len(body)))
         self.end_headers()
@@ -123,6 +126,10 @@ class Handler(BaseHTTPRequestHandler):
                 value = web_nodes.IDENTITY
             elif path == '/nodes':
                 value = web_nodes.directory(self.server.nodes, self.server.domain)
+            elif path == '/media':
+                from .web_media import serve
+                params = parse_qs(query, max_num_fields=2, strict_parsing=True)
+                return serve(self, console.root(params['project'][0]), params['path'][0])
             elif path in ('/list', '/chat', '/events', '/review'):
                 params = parse_qs(query, max_num_fields=2, strict_parsing=True)
                 root = console.root(params['project'][0])

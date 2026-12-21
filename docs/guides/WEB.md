@@ -54,6 +54,14 @@ HTTPS identity check. The first host never proxies requests for the second.
 
 ## Review files in a chat
 
+When a reply names a media file in the open project, tap its path or thumbnail to enlarge an image
+or use the browser player in the message. Previews read the current file from the project host.
+Use a relative path like `assets/scene.mp4` or an absolute path inside the project. Quote paths with
+spaces or use a Markdown link. Each reply can show up to eight distinct files. Images (PNG, JPEG,
+GIF and WebP) are limited to 32 MiB each. Playback of MP4, M4V, MOV, WebM, MP3, M4A, WAV, FLAC,
+OGG, OGA and Opus depends on browser codec support. External URLs and files outside the project
+are not fetched. Previews do not send media to a model.
+
 **+** sends a snapshot. Use UTF-8 text (including CSV, Markdown and source code) or still PNG, JPEG,
 WebP and GIF images up to 16 million pixels each. SVG is read as text. For a model without image input,
 TARE tries a vision route to describe the images. If no route succeeds, the model receives a notice.
