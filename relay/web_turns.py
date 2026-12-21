@@ -300,6 +300,11 @@ class Conversations:
                 raise ValueError('Write a message first.')
             if files:
                 upload(selection, files)
+            from .web_files import references
+            selection.context_paths = references(root, data.get('context', []))
+            if not prompt and selection.context_paths:
+                raise ValueError('Write a message for these files.')
+            selection.context_root = str(root) if selection.context_paths else ''
             selection.prompt = prompt
             args = command(selection, resume, assistant=True)
             invocation = uuid4().hex
@@ -308,14 +313,19 @@ class Conversations:
                 args.append('--resume-interrupted-model')
             else:
                 names = ', '.join(item['name'] for item in selection.attachments)
-                user = 'You: '+prompt+('\nAttachments: '+names if names else '')
+                user = 'You: '+prompt
+                if selection.context_paths:
+                    user += '\nContext: '+', '.join(selection.context_paths)
+                if names:
+                    user += '\nAttachments: '+names
                 snapshot['assistant_history'] = native_activity.retained_history([*snapshot['assistant_history'], user])
             snapshot.update(assistant_session=selection.session, last_result=None,
-                            selection=dict(asdict(selection), prompt='', attachments=[], attachment_root='',
+                            selection=dict(asdict(selection), prompt='', context_paths=[], context_root='',
+                                           attachments=[], attachment_root='',
                                            attachment_project='', reattest=False))
             value = checkpoint(revision, 'execution_requested', snapshot, dict(
                 web_request=request, operator=prompt, invocation_id=invocation, resume=resume,
-                attachments=selection.attachments))
+                attachments=selection.attachments, context_paths=selection.context_paths))
             turn = self.active[root] = Turn(root, value, request, invocation, checkpoint)
             thread = threading.Thread(target=self.run, args=(turn, args, lease.pop_all()), daemon=False)
             thread.start()

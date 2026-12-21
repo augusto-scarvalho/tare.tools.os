@@ -52,6 +52,18 @@ HTTPS identity check. The first host never proxies requests for the second.
 - Use the terminal for slash commands, unfinished terminal drafts, sessions with an unrestricted terminal, multi-project sessions, non-chat workflows and recovery after a host crash. A desktop GUI check, a request to leave the sandbox or blanket command access cannot be granted here. Decline or stop and review locally.
 - One web turn runs per project. Switch devices by reopening the conversation. Refresh F1 after a web turn before writing from the terminal.
 
+## Review files in a chat
+
+Use **Files** to browse the current project. Expand folders on desktop or navigate one level at a time
+on a phone. **Changes** shows visible Git changes since HEAD. **Diff** compares the selected file.
+**Review** in the chat has a different scope, the edits and checks recorded for the last turn.
+Previews are read-only and bounded to 256 KiB. Known credential paths, links and internal storage are
+excluded. Other files can still contain secrets. Only open projects you trust.
+
+**Add to chat** adds a project-relative reference to the draft. The agent can read the current file
+with its tools. Choose up to 16 files. Remove a reference with its × button. For a snapshot from the
+device running the browser, use the attachment button instead.
+
 ## Access and custody
 
 Use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) on a dedicated HTTPS origin. The loopback listener trusts Serve's identity header. Local programs can forge proxy headers, so use a trusted host. A device allowed to act as the same user can read conversation content and launch work with the host's project permissions. Keep the tailnet access policy narrow. Tagged devices without a user identity and other accounts are denied. Never expose the backend through Funnel, a LAN listener or another proxy.
