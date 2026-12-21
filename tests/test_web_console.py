@@ -69,10 +69,65 @@ def test_reply_media_paths_are_local_and_relative_on_both_hosts():
         const shown = [];
         global.document = {createTextNode: s => s};
         global.element = (tag, value) => ({tag, value});
-        mediaCard = file => ({card:shown.push(file.path), links:[]});
+        mediaCard = file => ({card:shown.push(file.path)});
         renderReply({append() {}}, 'Image `a b.png`, ![same](a%20b.png) "clip.mp4" and sub/one.mp3. ' +
             'https://example.org/a.png [outside](../x.jpg)', '/demo', 'project');
         assert.deepEqual(shown, ['a b.png', 'clip.mp4', 'sub/one.mp3']);
+    """
+    subprocess.run([node, '-'], input=(module.read_text('utf-8') + checks).encode(), check=True, timeout=25)
+
+
+def test_reply_media_retries_only_the_failed_file_and_keeps_its_links():
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node.js is needed for the web media controls')
+    module = Path(web_console.__file__).parent/'web'/'media.js'
+    checks = r"""
+        const assert = require('node:assert/strict');
+        const created = [], requests = [];
+        global.document = {createTextNode: text => text};
+        global.element = (tag, text, style) => {
+            const item = {
+                tag, text, style, hidden:false, children:[],
+                append(...children) { this.children.push(...children); },
+                get firstElementChild() { return this.children[0]; },
+                remove() { this.removed = true; },
+                replaceWith() { this.remove(); },
+                setAttribute() {}, focus() { document.activeElement = this; },
+                set src(value) { requests.push(value); }
+            };
+            created.push(item);
+            return item;
+        };
+        for (const [file, tag] of [['a.png','img'], ['track.wav','audio'], ['late.mp4','video']]) {
+            created.length = requests.length = 0;
+            const block = element('div');
+            renderReply(block, file+' and [again]('+file+') clip.webm', '/demo', 'project');
+            const [failed, sibling] = created.filter(e => ['img','audio','video'].includes(e.tag));
+            const links = created.filter(e => e.style === 'media-path');
+            const [card, clip] = created.filter(e => e.tag === 'figure');
+            assert.equal(failed.tag, tag);
+            assert.equal(requests.length, 2);
+            card.firstElementChild.focus();
+            failed.onerror();
+            assert.ok(!card.removed && links.length === 3 && links.every(link => !link.removed));
+            const retry = card.children.find(e => e.style === 'media-retry');
+            assert.equal(document.activeElement, retry);
+            assert.equal(retry.hidden, false);
+            assert.equal(requests.length, 2);
+            retry.onclick();
+            assert.equal(document.activeElement, card.firstElementChild);
+            assert.equal(retry.hidden, true);
+            for (const link of links.slice(0, 2)) {
+                failed.onerror();
+                link.onclick();
+                assert.equal(retry.hidden, true);
+            }
+            assert.deepEqual(requests.slice(2), [requests[0],requests[0],requests[0]]);
+            assert.equal(card.firstElementChild.hidden, false);
+            assert.equal(clip.firstElementChild, sibling);
+            assert.equal(sibling.hidden, false);
+        }
     """
     subprocess.run([node, '-'], input=(module.read_text('utf-8') + checks).encode(), check=True, timeout=25)
 

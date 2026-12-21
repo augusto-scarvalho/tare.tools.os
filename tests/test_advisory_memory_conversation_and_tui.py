@@ -248,12 +248,14 @@ def test_memory_panel_tui_lifecycle_focus_and_consolidation(tmp_path: Path, monk
             # 6. Switch to New note tab and create operator note, then Consolidate tab to plan & apply MEM-06 batch.
             panel.query_one('#mem-tabs', TabbedContent).active = 'mem-tab-create'
             await pilot.pause()
-            panel.query_one('#mem-new-title', Input).value = 'New TUI Gotcha'
+            title = panel.query_one('#mem-new-title', Input)
+            title.value = 'New TUI Gotcha'
             panel.query_one('#mem-new-cited', Input).value = ''
             panel.query_one('#mem-new-meta', Input).value = 'Operational environment constraint'
             panel.query_one('#mem-new-body', TextArea).load_text('Always check UTF-8 encoding.')
             panel.query_one('#mem-create-btn', Button).press()
-            await pilot.pause()
+            # The save handler clears the form after writing. Pressed may still be queued after a pause.
+            await until(pilot, lambda: not title.value)
             assert any(r['note']['title'] == 'New TUI Gotcha' for r in mem.list_notes(project, status_filter='active', storage_dir=storage))
 
             panel.query_one('#mem-tabs', TabbedContent).active = 'mem-tab-consolidate'

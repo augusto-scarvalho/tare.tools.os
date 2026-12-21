@@ -61,6 +61,8 @@ projeto. Coloque caminhos com espaços entre aspas ou use um link Markdown. Cada
 oito arquivos diferentes. O limite por imagem (PNG, JPEG, GIF e WebP) é de 32 MiB. A reprodução de
 MP4, M4V, MOV, WebM, MP3, M4A, WAV, FLAC, OGG, OGA e Opus depende dos codecs do navegador.
 O TARE não busca URLs externas nem arquivos fora do projeto. A prévia não envia a mídia ao modelo.
+Se um arquivo ainda estiver sendo criado, toque em **Retry** ou no caminho quando ele ficar pronto.
+Só essa prévia recarrega e os outros clipes continuam tocando.
 
 O botão **+** envia uma cópia. Use texto UTF-8 (incluindo CSV, Markdown e código) ou imagens estáticas
 PNG, JPEG, WebP e GIF de até 16 milhões de pixels cada. SVG é lido como texto. Quando o modelo não aceita

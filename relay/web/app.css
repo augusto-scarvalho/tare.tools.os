@@ -41,6 +41,7 @@ header{min-height:72px;padding:14px 4%;border-bottom:1px solid var(--line)}
 .media-path{display:inline;padding:0;font:inherit;color:var(--bright);text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere;text-align:left;max-width:100%}
 .media-card{width:min(100%,560px);margin:14px 0 0;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--panel);white-space:normal}
 .media-card.image{width:fit-content;max-width:min(100%,560px)}
+.media-card .media-retry{display:block;width:100%;min-height:44px;color:var(--bright);text-align:left}
 .media-card figcaption{color:var(--muted);font:12px/1.5 var(--code);padding:9px 13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .media-card .zoom{display:block;cursor:zoom-in;padding:0;max-width:100%;background:#090c0c}
 .media-card .zoom:focus-visible{outline-offset:-3px}
