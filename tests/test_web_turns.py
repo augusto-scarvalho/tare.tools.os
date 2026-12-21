@@ -144,6 +144,24 @@ def test_no_arbitrary_paths_or_raw_commands(host, tmp_path):
         server.view(tmp_path, identity)
 
 
+def test_project_references_reach_the_agent_once_and_keep_reopened_session_clean(host):
+    server, root, calls, gate = host
+    (root/'notes.txt').write_text('context')
+    with pytest.raises(ValueError):
+        server.start(root, dict(FIRST, context=[['..', 'notes.txt']]))
+    assert not calls
+    gate.set()
+    result = server.start(root, dict(FIRST, context=[['notes.txt']]))
+    until(lambda: not server.active)
+    assert 'notes.txt' in calls[0][calls[0].index('--instruction')+1]
+    snap = web_turns.conversation(root, result['id'])['snapshot']
+    assert not snap['selection']['context_paths']
+    assert 'Context: notes.txt' in snap['assistant_history'][0]
+    server.start(root, dict(result, prompt='Summarize.', revision=2, request='e'*32))
+    until(lambda: not server.active)
+    assert calls[1][calls[1].index('--follow-up')+1] == 'Summarize.'
+
+
 def test_real_agent_process_reuses_session_with_loopback_provider(tmp_path, monkeypatch):
     import native_stream_fixture as wire
     from test_native_agent import deployment

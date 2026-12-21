@@ -75,6 +75,7 @@ function places() {
 function browse(next, path = []) {
   base = next;
   parts = path;
+  $('folderUp').hidden = !base;
   picker.classList.toggle('inside', !!base);
   $('findFolder').value = '';
   $('makeFolder').hidden = true;
@@ -118,6 +119,7 @@ $('project').onclick = () => {
   browse('');
 };
 $('pickClose').onclick = () => picker.close();
+$('folderUp').onclick = () => browse(parts.length ? base : '', parts.slice(0, -1));
 $('findFolder').oninput = folders;
 $('useFolder').onclick = () => choose('open-project', {base, parts});
 $('newFolder').onclick = () => {

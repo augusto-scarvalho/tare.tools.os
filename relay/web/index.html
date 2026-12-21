@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="/explorer.css">
 <script src="/app.js" defer></script>
 <script src="/projects.js" defer></script>
+<script src="/files.js" defer></script>
 </head>
 <body>
 <button id="shade" aria-label="Back to conversation" tabindex="-1"></button>
@@ -31,6 +32,7 @@
   <button id="menu" aria-label="Projects and conversations" aria-controls="drawer" aria-expanded="false">☰</button>
   <div id="heading"><b id="title">tare web</b><small id="status" role="status"></small></div>
   <span id="link" class="offline">Connecting</span>
+  <button id="openFiles" aria-haspopup="dialog" class="outline" disabled>Files</button>
   <button id="review" class="outline" hidden>Review</button>
  </header>
  <div id="scroll"><div id="stream"></div></div>
@@ -61,7 +63,8 @@
  <div class="picker-body">
   <div class="places" id="places"></div>
   <section class="directory">
-   <div id="crumbs" class="crumbs"></div>
+   <div class="crumb-row"><button id="folderUp" aria-label="Parent folder">←</button>
+    <div id="crumbs" class="crumbs"></div></div>
    <input type="search" id="findFolder" placeholder="Filter folders" aria-label="Filter folders" maxlength="255" autocomplete="off">
    <div id="folders" class="entries"></div>
    <div class="small-note" id="folderHint" role="status"></div>
@@ -80,6 +83,36 @@
   <button id="nodesClose" aria-label="Close computers">×</button></div>
  <div id="hosts" class="entries"></div>
  <p class="small-note" id="nodeHint" role="status"></p>
+</dialog>
+<dialog id="browser" class="explorer" aria-labelledby="fileTitle">
+ <div class="bar">
+  <button id="backFiles" hidden aria-label="Back to files">←</button>
+  <strong id="fileTitle">Files</strong>
+  <button id="refreshFiles" title="Reload file list">Refresh</button>
+  <button id="fileClose" aria-label="Close files">×</button>
+ </div>
+ <div class="file-body">
+  <section id="fileList" class="directory">
+   <div class="switch">
+    <button id="byFolder">Files</button><button id="byChange">Changes</button>
+   </div>
+   <div class="crumb-row" id="filePath"><button id="filesUp" aria-label="Parent folder">←</button>
+    <div id="fileCrumbs" class="crumbs"></div></div>
+   <input type="search" id="filterFiles" placeholder="Filter files" aria-label="Filter files" maxlength="255" autocomplete="off">
+   <div id="branches" class="entries"></div>
+   <div id="treeHint" role="status" class="small-note"></div>
+  </section>
+  <section id="viewer">
+   <div id="fileEmpty" class="dim">Choose a file to see its contents or changes.</div>
+   <div id="fileTools" hidden>
+    <div id="filename"></div>
+    <div class="switch"><button id="asText">Preview</button><button id="asDiff">Diff</button>
+     <button id="useFile" class="primary">Add to chat</button></div>
+   </div>
+   <pre id="fileText" tabindex="0" hidden></pre>
+  </section>
+ </div>
+ <div class="bar"><span id="selectedCount" role="status">No files selected</span><button id="filesDone" class="outline">Back to chat</button></div>
 </dialog>
 </body>
 </html>

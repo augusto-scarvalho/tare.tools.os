@@ -18,6 +18,7 @@ STATIC = {'/': ('index.html', 'text/html; charset=utf-8'),
           '/app.css': ('app.css', 'text/css'),
           '/app.js': ('app.js', 'text/javascript'),
           '/projects.js': ('projects.js', 'text/javascript'),
+          '/files.js': ('files.js', 'text/javascript'),
           '/explorer.css': ('explorer.css', 'text/css'),
           '/sw.js': ('sw.js', 'text/javascript'),
           '/manifest.webmanifest': ('manifest.webmanifest', 'application/manifest+json'),
@@ -104,7 +105,10 @@ class Handler(BaseHTTPRequestHandler):
                 if data['action'] in ('folders', 'open-project', 'mkdir', 'favorite'):
                     return self.reply(200, encode(console.picker.action(data)))
                 root = console.root(data['project'])
-                if data['action'] in ('send', 'resume'):
+                if data['action'] in ('tree', 'changes', 'diff', 'preview'):
+                    from .web_files import view
+                    value = view(root, data)
+                elif data['action'] in ('send', 'resume'):
                     value = console.start(root, data)
                 elif data['action'] in ('answer', 'stop'):
                     value = console.control(root, data)

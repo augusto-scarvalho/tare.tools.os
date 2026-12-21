@@ -55,3 +55,40 @@
  .bar{padding-inline:12px}
  .star{min-width:44px;min-height:44px}
 }
+.crumb-row,.switch{display:flex;align-items:center}
+.crumb-row{padding-inline:6px;min-width:0}
+.crumb-row .crumbs{padding-inline:2px}
+.switch{gap:4px;padding:12px}
+.switch button{padding:9px 12px}
+.switch button[aria-pressed=true]{background:#263a34;color:var(--bright)}
+.file-body{display:grid;grid-template-columns:minmax(260px,34%) minmax(0,1fr);flex:1;min-height:0}
+#fileList{border-right:1px solid var(--line);min-width:0}
+#viewer{display:flex;flex-direction:column;min-height:0;min-width:0;background:var(--paper)}
+#fileTitle{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#fileEmpty{margin:auto;padding:24px}
+#filename{font:13px var(--code);padding:16px 18px 0;overflow-wrap:anywhere;max-height:12vh;overflow:auto}
+#useFile{margin-left:auto}
+#fileText{flex:1;min-height:0;margin:0;padding:12px 16px;overflow:auto;border-top:1px solid var(--line);tab-size:4}
+.file-icon{width:13px;height:16px;border-radius:2px;color:#a3b8b9;border:1px solid currentColor;margin-right:5px}
+.file-icon:before{content:"";position:absolute;inset:4px 2px;border-block:1px solid currentColor}
+#branches .entry{padding:6px;min-height:34px}
+#branches .entry[aria-current=false]{background:transparent}
+#branches .entry:hover{background-color:#252d2c}
+#branches .entry[aria-expanded=true]>.dim{transform:rotate(90deg)}
+.branch:not(:empty){border-left:1px solid #354843;margin-left:13px;padding-left:8px}
+.focus-folder{font-size:12px;padding:6px;color:var(--muted)}
+#files{max-height:14dvh;overflow:auto}
+.chip{margin:3px 4px;padding:5px 9px;font-size:12px;background:#263a34;color:var(--bright)}
+#browser{width:min(1180px,96vw)}
+#browser>.bar:last-child{border-block:1px solid var(--line)}
+@media(min-width:761px){#backFiles{display:none}}
+@media(max-width:760px){
+ #browser{width:100vw}
+ .file-body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+ #browser.viewing #fileList,#browser:not(.viewing) #viewer{display:none}
+ #branches .entry{min-height:46px}
+ #selectedCount{max-width:52%}
+ #browser>.bar:last-child{padding-bottom:max(14px,env(safe-area-inset-bottom))}
+ .switch button{padding-inline:10px;font-size:13px}
+ #openFiles,#review{padding:9px 10px}
+}

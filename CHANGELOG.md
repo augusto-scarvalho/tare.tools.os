@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Explore project files and Git changes in a web chat. Add file references to its draft and verify
+  them again on send, keeping each project's selections separate.
+
 - Switch between named same-account Tailscale computers from the project picker and check each
   web service independently of network presence. Support a dedicated HTTPS port on shared hosts.
 

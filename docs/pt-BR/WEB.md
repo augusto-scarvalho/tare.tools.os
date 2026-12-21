@@ -52,6 +52,18 @@ identidade pelo próprio HTTPS, sem passar as mensagens pelo primeiro computador
 - Use o terminal para comandos com barra, rascunhos pendentes da TUI, sessões com terminal irrestrito, sessões de vários projetos, outros fluxos e recuperação após queda do computador. Testes na área de trabalho, saída do sandbox e autorização geral de comandos exigem revisão local. Recuse ou interrompa o turno para revisar.
 - A interface web executa um turno por projeto de cada vez. Para trocar de dispositivo, reabra a conversa. Atualize o F1 após um turno web antes de escrever pelo terminal.
 
+## Consultar arquivos durante a conversa
+
+Abra **Files** para explorar o projeto atual. Expanda as pastas no computador ou entre em cada nível
+no celular. **Changes** mostra alterações visíveis no Git desde o último commit. **Diff** compara o
+arquivo escolhido. **Review** na conversa mostra as edições e verificações registradas no último turno.
+As prévias são somente para leitura e limitadas a 256 KiB. O explorador oculta caminhos conhecidos de
+credenciais, links e armazenamento interno. Outros arquivos ainda podem conter segredos.
+
+**Add to chat** coloca uma referência ao arquivo no rascunho. O agente pode ler a versão atual com suas
+ferramentas. Selecione até 16 arquivos e use o × para remover referências. Para enviar uma cópia de um
+arquivo do dispositivo onde o navegador está aberto, use o botão de anexos.
+
 ## Acesso e armazenamento
 
 Use o [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) em uma origem HTTPS dedicada. O serviço local confia no cabeçalho de identidade do Serve. Programas locais podem forjar cabeçalhos de proxy, portanto use uma máquina de confiança. Um dispositivo autorizado na mesma conta pode ler conversas e iniciar trabalhos com as permissões do projeto. Restrinja as regras de acesso da tailnet. Outras contas e dispositivos com tags sem identidade de usuário têm acesso negado. Nunca exponha o serviço via Funnel, na rede local ou por outro proxy.
