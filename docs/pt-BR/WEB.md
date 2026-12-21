@@ -19,6 +19,19 @@ tailscale serve --bg --https=443 http://127.0.0.1:8791
 
 Abra o endereço HTTPS indicado em um dispositivo da mesma tailnet. Se o navegador oferecer a opção, instale o aplicativo ou adicione-o à tela inicial. O comando web roda em primeiro plano. A configuração do Serve continua ativa após reiniciar a máquina. Para acesso contínuo, configure o início do processo no login. Para remover essa rota, execute `tailscale serve --https=443 off` antes de parar o processo. Preserve as demais rotas.
 
+## Escolher um projeto
+
+Use o botão do projeto na lateral. Abra um recente, toque na estrela para fixá-lo nos favoritos ou explore
+as pastas compartilhadas. Tocar em uma pasta mostra seu conteúdo. **Open here** troca de projeto.
+**New folder** cria uma pasta vazia. **New conversation** mantém o projeto atual.
+
+`--project` libera um projeto existente. Repita `--workspace` para também permitir explorar, criar e abrir
+subpastas de uma área. Por exemplo, `tare web --project C:/projects/app --workspace C:/projects`.
+É possível navegar a partir de um disco como `C:/`. Isso amplia o acesso a dados pessoais, então prefira
+a menor área útil. A raiz do disco, a pasta pessoal e as pastas acima do histórico ficam bloqueadas para
+seleção como projeto. O seletor ignora links e pastas conhecidas de credenciais. A lista de recentes e os
+favoritos respeitam as permissões atuais da máquina.
+
 ## Trabalhar em vários dispositivos
 
 - Escolha um projeto e uma conversa recente ou **New conversation**. Modelo e raciocínio só mudam em conversas novas. Use **+** para anexar até oito arquivos compatíveis, somando até 8 MiB, e inclua uma mensagem.

@@ -56,7 +56,7 @@ function controls() {
   $('send').hidden = !!current();
   $('send').disabled = !connected || !!busy || !$('prompt').value.trim();
   $('prompt').readOnly = sending;
-  $('project').disabled = $('attach').disabled = sending;
+  $('project').disabled = $('attach').disabled = sending || !config;
   $('pending').hidden = !live.id || !!current();
   $('pending').textContent = live.question ? 'Decision needed · Open conversation' : 'Work in progress · View';
 }
@@ -154,6 +154,8 @@ function openChat(next, nextProject = project) {
   drafts.set(key(), [$('prompt').value, $('upload').files, retry]);
   const changed = project !== nextProject;
   project = nextProject;
+  $('projectName').textContent = config.projects[project];
+  $('project').title = config.locations[project];
   id = next;
   sessionStorage.setItem('selection', key());
   const [text, files, pending] = drafts.get(key()) || [''];
@@ -282,7 +284,6 @@ $('notify').onclick = async () => {
   drawer(false);
   message(notify ? 'Notifications enabled while this page is connected.' : 'Notifications off.');
 };
-$('project').onchange = () => openChat('', $('project').value);
 $('prompt').oninput = () => { retry = null; controls(); };
 $('model').onchange = reasoning;
 $('effort').onchange = () => { retry = null; };
@@ -301,13 +302,12 @@ document.onvisibilitychange = () => { if (config && !document.hidden) refresh();
 async function init() {
   config = await api('bootstrap');
   $('host').textContent = config.host;
-  for (const [value, name] of Object.entries(config.projects)) $('project').add(new Option(name, value));
   $('model').add(new Option('Host default', ''));
   for (const model of config.models) $('model').add(new Option(model.label, model.id));
   reasoning();
   const [saved, selected] = (sessionStorage.getItem('selection') || '').split('/');
-  if (Object.hasOwn(config.projects, saved)) $('project').value = saved;
-  openChat(/^[a-f0-9]{32}$/.test(selected) ? selected : '', $('project').value);
+  const known = Object.hasOwn(config.projects, saved);
+  openChat(known && /^[a-f0-9]{32}$/.test(selected) ? selected : '', known ? saved : config.exact[0]);
   if ('serviceWorker' in navigator) await navigator.serviceWorker.register('/sw.js');
 }
 init().catch(error => message(error.message));

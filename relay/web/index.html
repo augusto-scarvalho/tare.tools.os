@@ -8,14 +8,18 @@
 <link rel="icon" href="/icon.svg">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/explorer.css">
 <script src="/app.js" defer></script>
+<script src="/projects.js" defer></script>
 </head>
 <body>
 <button id="shade" aria-label="Back to conversation" tabindex="-1"></button>
 <aside id="drawer" aria-label="Conversations">
  <div class="brand"><svg viewBox="0 0 28 28" width="27" height="27" fill="currentColor" aria-hidden="true"><path d="M1 3h26v6H17v16h-6V9H1z"/><path d="M1 13h6v6H1z" opacity=".52"/></svg>tare <small>web</small><button id="close" aria-label="Close menu">×</button></div>
- <label class="label" for="project">Project</label>
- <select id="project"></select>
+ <span class="label">Project</span>
+ <button id="project" aria-label="Open project" aria-haspopup="dialog" disabled>
+  <span class="folder-icon" aria-hidden="true"></span><b id="projectName">Open project</b><span>⌄</span>
+ </button>
  <button id="fresh" class="outline">＋ New conversation</button>
  <span class="label">Recent conversations</span>
  <nav id="list" aria-label="History"></nav>
@@ -50,5 +54,24 @@
  </div>
 </main>
 <dialog id="evidence"><div class="row"><b>Last turn · recorded edits and checks</b><button id="closeReview" aria-label="Close review">×</button></div><pre id="checks"></pre><pre id="diff"></pre></dialog>
+<dialog class="explorer" id="picker" aria-labelledby="pickTitle">
+ <div class="bar"><strong id="pickTitle">Open project</strong><span id="machine"></span>
+  <button id="pickClose" aria-label="Close projects">×</button></div>
+ <div class="picker-body">
+  <div class="places" id="places"></div>
+  <section class="directory">
+   <div id="crumbs" class="crumbs"></div>
+   <input type="search" id="findFolder" placeholder="Filter folders" aria-label="Filter folders" maxlength="255" autocomplete="off">
+   <div id="folders" class="entries"></div>
+   <div class="small-note" id="folderHint" role="status"></div>
+   <form id="makeFolder" hidden>
+    <input id="folderName" required maxlength="255" placeholder="Folder name" aria-label="Folder name" autocomplete="off">
+    <button type="button" id="cancelFolder">Cancel</button><button class="primary">Create</button>
+   </form>
+   <div class="bar actions"><button id="newFolder">＋ New folder</button>
+    <button id="useFolder" class="primary" disabled>Open here</button></div>
+  </section>
+ </div>
+</dialog>
 </body>
 </html>
