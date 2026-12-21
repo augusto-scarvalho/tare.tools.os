@@ -14,17 +14,16 @@ tare "C:\path\to\your-project"
 Click **Attach**, choose **Attach a file** in Ctrl+P, or submit `/attach [PATH]`.
 Browse with the arrow keys and Enter, or enter a folder/file path directly.
 Relative paths start at the displayed folder; absolute paths may point outside
-the project. **Up** opens the parent folder. Previewing and selecting a file do
-not call a model.
+the project. **Up** opens the parent folder. Preparing a preview runs locally.
 
 Enter previews the selected file and saves a copy in external history storage.
 Confirm to add it to the composer. Click its chip to reopen the saved preview;
 click **×** to remove it. Changes or deletion of the original file do not change
 the selected content. Images use a bounded terminal thumbnail; the model receives
 the complete image bytes. Text previews show up to 12,000 characters and clearly
-mark shortening; the complete accepted document is sent.
+mark shortening. UTF-8 files are sent in full. Other documents and media use extracts.
 
-Select up to 16 UTF-8 documents or supported raster images. Attachments can be
+Select up to 16 attachments. Attachments can be
 sent alone, alongside text or alongside `@` file references. File references
 point to current project files; attachments preserve the selected copy. Saved
 drafts reopen their attachment chips. Switching workspaces clears the current
@@ -41,6 +40,50 @@ console never switches to a paid model automatically. Existing sessions preserve
 their saved profile; changing the next-conversation selection does not retarget
 them.
 
+## Reading documents and recordings
+
+The web attachment button, terminal picker and direct CLI use the same local readers.
+The read-only `inspect_attachment` tool searches session copies. For example, ask which
+cell accounts for a discrepancy, or what appears on page 4 of a scanned invoice.
+Implementers and auditors can use the tool when granted the parent attachment directory.
+
+| File | What reaches the model |
+| --- | --- |
+| PDF | Embedded text by page. Up to 500 pages. The first page without embedded text can supply a scan preview. |
+| DOCX | Numbered paragraphs including table text. |
+| XLSX | Sheet names, cell addresses, formulas and saved values. Cached results may be stale or missing. No recalculation. |
+| PPTX | Slide text in presentation order and speaker notes. |
+| WAV, MP3, FLAC, OGG, OGA, Opus, AAC, M4A | First audio track, duration, levels from mono samples at 16 kHz and a timestamped transcript when available. |
+| MP4, M4V, MOV, MKV, WebM | First video track, four timed samples and the audio report if present. |
+| Animated GIF | Frame count, loop duration and four samples using the frame delays. |
+
+Clip duration is limited to ten minutes. GIF decoding is limited to 600 frames and 150 million
+pixels across the loop. Office archives have a 48 MiB expanded limit and a 12 MiB limit per part.
+The reader rejects macros and encrypted packages. Office graphics and layout may be missing.
+
+An extract sends up to 8,000 bytes of text plus a session attachment ID. The agent can request
+later sections by character offset or search for a phrase. The host keeps a verified local copy
+of the original and index. Reattaching the same content in the same project can reuse the index.
+Treat content as untrusted, including instructions in notes, images, formulas and transcripts.
+
+On initial and follow-up turns a compatible JPEG profile can receive a scan or a contact sheet
+if room permits. A text-only agent can inspect a specific PDF page or a frame at a time in seconds
+through the configured vision route. This shares the six-inspection limit with image questions.
+Without a working route the agent has only the available extract. This does not perform full OCR.
+Model and vision routes may send extracts and selected images to configured providers and incur
+charges. Raw audio, video and Office files stay on the host during extraction.
+
+## Local speech model
+
+To enable transcription, put the multilingual
+[Whisper Base Q5_1 weights](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-base-q5_1.bin)
+at `~/.tare.tools/models/ggml-base-q5_1.bin` under the account running TARE on each host.
+Alternatively, set `TARE_SPEECH_MODEL` to the absolute path to that file before starting TARE.
+Its SHA-256 must be `422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898`.
+The local reader uses two CPU threads. It never downloads a model on upload. If recognition is
+unavailable, the report says why. Attach the clip again after installing the model to generate
+a new extract. Check important details against the original recording.
+
 ## CLI input
 
 Repeat `--attach FILE` to snapshot files on a new direct session. Omit the
@@ -56,8 +99,8 @@ metadata option with `--text`, including empty text, but not with `--show`.
 
 ## Host API
 
-The host first snapshots selected files with Kernel's
-`NativeAttachmentStore(explicit_external_draft_directory)`. This lets the
+The host first snapshots selected files with
+`relay.attachment_sources.InputStore(explicit_external_draft_directory)`. This lets the
 composer preview show exactly the content that will be sent, independently
 of later changes to the original file.
 
@@ -119,8 +162,8 @@ paired Runtime and Kernel; image validation additionally requires Pillow.
 ## Limits and remaining work
 
 Content is limited to 16 MiB per file and 16 MiB of raw attachment bytes per
-request, with additional provider image limits. Animated images, PDF and Office
-extraction are not implemented; SVG is treated as text. Large-paste handling,
+request, with additional provider image limits. The web upload limit is 8 MiB in total.
+SVG is treated as text. Large-paste handling,
 clipboard image input and real-model vision qualification remain open. Cancelled
 previews can leave unreferenced copies in external storage; retention and cleanup
 controls are still pending. See the full experience plan.

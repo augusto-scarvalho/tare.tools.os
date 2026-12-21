@@ -65,7 +65,16 @@ are not fetched. Previews do not send media to a model.
 **+** sends a snapshot. Use UTF-8 text (including CSV, Markdown and source code) or still PNG, JPEG,
 WebP and GIF images up to 16 million pixels each. SVG is read as text. For a model without image input,
 TARE tries a vision route to describe the images. If no route succeeds, the model receives a notice.
-Export PDF and Office documents to text, CSV or screenshots. Audio and video are not model attachments.
+
+You can also attach a PDF, DOCX, XLSX, PPTX, recording, video or animated GIF. Choose up to eight
+files totalling 8 MiB. The host reads text, spreadsheet formulas and saved results, and slide notes.
+Try “Which cell supports that total?” or “What changed at 00:12 in the recording?”
+
+Speech transcription needs the [local speech model](NATIVE_ATTACHMENTS.md#local-speech-model)
+on the selected computer. The host keeps the originals. Your selected model receives extracts
+and may receive a scan preview or sampled frames. Focused page or frame questions use the
+configured vision route. These routes can be remote. Samples may miss quick events and an
+automatic transcript can mishear names or numbers.
 
 Use **Files** to browse the current project. Expand folders on desktop or navigate one level at a time
 on a phone. **Changes** shows visible Git changes since HEAD. **Diff** compares the selected file.

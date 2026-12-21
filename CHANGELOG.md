@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Document which attachment data reaches the model and how to enable offline speech
+  recognition on each conversation host.
+
 - Send labelled frame samples and scan previews to JPEG-capable models. Inspect a specific
   video or animated GIF frame by time, using the existing vision route when needed.
 
