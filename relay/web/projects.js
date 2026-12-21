@@ -130,3 +130,33 @@ $('makeFolder').onsubmit = event => {
   event.preventDefault();
   choose('mkdir', {base, parts, name: $('folderName').value});
 };
+
+let nodeTicket = 0;
+async function machines() {
+  const ticket = ++nodeTicket;
+  const currentHost = folderRow(config.host, 'This computer', () => $('computers').close());
+  currentHost.setAttribute('aria-current', 'true');
+  $('hosts').replaceChildren(currentHost);
+  $('nodeHint').textContent = 'Checking Tailscale and web availability…';
+  try {
+    const rows = await api('nodes');
+    if (ticket !== nodeTicket) return;
+    const labels = {unknown: 'Outside this account or unavailable', unavailable: 'Online · TARE unavailable',
+                    offline: 'Offline', ready: 'TARE ready · Open in new tab'};
+    for (const row of rows) {
+      const item = folderRow(row.name, [row.os, labels[row.status]].filter(Boolean).join(' · '),
+        () => window.open(row.url, '_blank', 'noopener,noreferrer'));
+      item.disabled = !row.url;
+      item.classList.add(row.status);
+      $('hosts').append(item);
+    }
+    $('nodeHint').textContent = rows.length ?
+      'Each computer uses its own projects and history. Your draft stays in this tab.' :
+      'To add another computer, start this host with --node and its Tailscale name.';
+  } catch (error) {
+    if (ticket === nodeTicket) $('nodeHint').textContent = error.message;
+  }
+}
+$('machine').onclick = () => { $('computers').showModal(); machines(); };
+$('refreshNodes').onclick = machines;
+$('nodesClose').onclick = () => $('computers').close();

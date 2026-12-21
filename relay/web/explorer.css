@@ -21,6 +21,17 @@
 .entry b{font-weight:540}
 .entry small{font-size:12px;margin-top:1px}
 .star{font-size:20px;padding:6px 9px}
+#machine{min-width:0;max-width:48%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--bright);background:#20322d}
+#machine:after{content:" ⌄"}
+#computers{width:min(480px,96vw);height:auto;max-height:85dvh;border-radius:16px}
+#hosts{padding:12px}
+#hosts .entry{margin:4px 0;padding-block:14px}
+#hosts .entry:disabled{opacity:.72}
+#hosts .folder-icon{border-color:var(--muted);background:transparent}
+#hosts .folder-icon:before{top:14px;width:10px;left:3px;height:0;border:0;border-top:1px solid var(--muted)}
+#hosts .ready small{color:var(--bright)}
+#hosts .unavailable small{color:var(--amber)}
+#nodeHint{margin-bottom:16px}
 .directory{display:flex;flex-direction:column;min-height:0}
 .crumbs{flex:none;white-space:nowrap;overflow:auto;padding:10px;gap:1px;color:var(--muted)}
 .crumbs button{color:inherit;padding:8px}

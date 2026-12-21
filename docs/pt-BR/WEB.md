@@ -32,6 +32,18 @@ a menor área útil. A raiz do disco, a pasta pessoal e as pastas acima do hist�
 seleção como projeto. O seletor ignora links e pastas conhecidas de credenciais. A lista de recentes e os
 favoritos respeitam as permissões atuais da máquina.
 
+## Trocar de computador
+
+Execute o console e o Serve em cada computador participante. Na máquina de entrada, use o nome curto
+do MagicDNS com `--node`. Por exemplo, `tare web --project . --node workstation --node studio:8443`.
+Se já houver outro serviço na porta 443, use `--https-port 8443` no destino e o comando Serve indicado.
+Confira antes se a porta está livre. Para remover só essa rota, use `tailscale serve --https=8443 off`.
+
+Abra o seletor de projeto e toque no nome do computador. **Refresh** verifica as máquinas indicadas
+da sua conta. Uma nova aba só é oferecida quando o destino responde como TARE. Cada computador mantém
+seus próprios projetos, credenciais e histórico. O rascunho fica na aba original. O destino verifica sua
+identidade pelo próprio HTTPS, sem passar as mensagens pelo primeiro computador.
+
 ## Trabalhar em vários dispositivos
 
 - Escolha um projeto e uma conversa recente ou **New conversation**. Modelo e raciocínio só mudam em conversas novas. Use **+** para anexar até oito arquivos compatíveis, somando até 8 MiB, e inclua uma mensagem.

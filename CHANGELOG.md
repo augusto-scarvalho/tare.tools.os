@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Switch between named same-account Tailscale computers from the project picker and check each
+  web service independently of network presence. Support a dedicated HTTPS port on shared hosts.
+
 - Browse host folders, filter by name, create projects and pin favorites in the web console.
   Only explicitly shared locations can appear in the picker or its shared terminal history.
 

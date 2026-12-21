@@ -55,7 +55,8 @@
 </main>
 <dialog id="evidence"><div class="row"><b>Last turn · recorded edits and checks</b><button id="closeReview" aria-label="Close review">×</button></div><pre id="checks"></pre><pre id="diff"></pre></dialog>
 <dialog class="explorer" id="picker" aria-labelledby="pickTitle">
- <div class="bar"><strong id="pickTitle">Open project</strong><span id="machine"></span>
+ <div class="bar"><strong id="pickTitle">Open project</strong>
+  <button id="machine" aria-label="Choose computer" aria-haspopup="dialog"></button>
   <button id="pickClose" aria-label="Close projects">×</button></div>
  <div class="picker-body">
   <div class="places" id="places"></div>
@@ -72,6 +73,13 @@
     <button id="useFolder" class="primary" disabled>Open here</button></div>
   </section>
  </div>
+</dialog>
+<dialog class="explorer" id="computers" aria-labelledby="computersTitle">
+ <div class="bar"><strong id="computersTitle">Computers</strong>
+  <button id="refreshNodes">Refresh</button>
+  <button id="nodesClose" aria-label="Close computers">×</button></div>
+ <div id="hosts" class="entries"></div>
+ <p class="small-note" id="nodeHint" role="status"></p>
 </dialog>
 </body>
 </html>

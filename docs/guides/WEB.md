@@ -32,6 +32,18 @@ smallest useful directory. Drive roots, the user's home and parents of the histo
 as projects. The picker skips linked paths and known credential directories. Recent and favorite entries
 never grant access on their own.
 
+## Switch computers
+
+Run the console and Serve on each participating computer. Add a short MagicDNS name with `--node`
+on the host you open first. For example, `tare web --project . --node workstation --node studio:8443`.
+If port 443 already serves another app, use `--https-port 8443` on the destination and its printed
+Serve command. Check the port is unused first. Remove only that route with `tailscale serve --https=8443 off`.
+
+Open the project picker and select the computer name. **Refresh** checks the named computers on your
+account. Only a verified TARE endpoint can open a new tab. Projects, credentials and history stay on
+their respective machines. Your original tab keeps its draft. Each link uses the destination's own
+HTTPS identity check. The first host never proxies requests for the second.
+
 ## Work across devices
 
 - Choose a project, then a recent conversation or **New conversation**. The model and reasoning controls apply to new conversations only. Attach up to eight supported files totaling 8 MiB with **+** and include a message.

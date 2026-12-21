@@ -11,6 +11,7 @@ import time
 from urllib.parse import parse_qs
 
 from .native_installation import default_storage
+from . import web_nodes
 from .web_turns import Conversations, review
 
 STATIC = {'/': ('index.html', 'text/html; charset=utf-8'),
@@ -25,7 +26,7 @@ MAX_BODY = 12 * 1024 * 1024
 
 
 def tailnet():
-    info = json.loads(subprocess.check_output(['tailscale', 'status', '--json'], timeout=10))
+    info = web_nodes.status()
     node = info['Self']
     domain = node['DNSName'].rstrip('.')
     login = info.get('User', {}).get(str(node['UserID']), {}).get('LoginName')
@@ -39,8 +40,9 @@ def encode(value):
 
 
 class Server(ThreadingHTTPServer):
-    def __init__(self, port, console, domain, login):
+    def __init__(self, port, console, domain, login, nodes=()):
         self.console, self.domain, self.login = console, domain, login
+        self.nodes = nodes
         self.token = secrets.token_urlsafe(32)
         self.streams = threading.BoundedSemaphore(32)
         super().__init__(('127.0.0.1', port), Handler)
@@ -113,6 +115,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, (Path(__file__).parent/'web'/file).read_bytes(), mime)
             elif path == '/bootstrap':
                 value = dict(console.catalog(), host=self.server.domain.split('.')[0], token=self.server.token)
+            elif path == '/web-info':
+                value = web_nodes.IDENTITY
+            elif path == '/nodes':
+                value = web_nodes.directory(self.server.nodes, self.server.domain)
             elif path in ('/list', '/chat', '/events', '/review'):
                 params = parse_qs(query, max_num_fields=2, strict_parsing=True)
                 root = console.root(params['project'][0])
@@ -133,7 +139,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(409, encode({'error': str(error)[:300]}))
         except (KeyError, TypeError, AttributeError, RecursionError, IndexError):
             self.reply(400)
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, subprocess.SubprocessError):
             self.reply(409, encode({'error': 'Unavailable. Check the saved conversation in the terminal.'}))
 
     def events(self, root):
@@ -164,12 +170,19 @@ def main(argv=None):
     parser.add_argument('--workspace', action='append', type=Path, default=[],
                         help='Allow browsing, opening and creating project folders below this directory.')
     parser.add_argument('--port', default=8791, type=int, help='Loopback port for Tailscale Serve.')
+    parser.add_argument('--https-port', default=443, type=int, choices=(443, 8443),
+                        help='Destination port on the Tailscale HTTPS origin.')
+    parser.add_argument('--node', action='append', default=[], metavar='MACHINE[:8443]',
+                        help='Offer a same-user web host by its short MagicDNS name. Repeat for each machine.')
     args = parser.parse_args(argv)
     os.environ['TARE_STORAGE_ROOT'] = str(default_storage().resolve())
     domain, login = tailnet()
+    domain = web_nodes.authority(domain, args.https_port)
+    for name in args.node:
+        web_nodes.endpoint(name)
     console = Conversations(args.project, args.workspace)
-    with Server(args.port, console, domain, login) as server:
-        print(f'For https://{domain}/ use tailscale serve --bg --https=443 http://127.0.0.1:{server.server_port}',
+    with Server(args.port, console, domain, login, args.node) as server:
+        print(f'For https://{domain}/ use tailscale serve --bg --https={args.https_port} http://127.0.0.1:{server.server_port}',
               flush=True)
         try:
             server.serve_forever()

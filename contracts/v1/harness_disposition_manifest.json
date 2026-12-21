@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 490,
+  "total_modules": 491,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -4891,8 +4891,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 7883,
-      "sha256": "12d3cc6c1ab8496fa9dcdec6580a0a1a184bbb7cdb96f7ce1ecdea752b14bc92"
+      "size_bytes": 8615,
+      "sha256": "eb9908f70a04ffdaebc7134fd9a5ec5205846c97cf64113ab4b68e3ac3bc78fd"
     },
     {
       "name": "web_projects.py",
@@ -4903,6 +4903,16 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 9879,
       "sha256": "2dfd0990a2e31dd9ceb315045217e87c6a3268371bbad751519cc16f6fdfda64"
+    },
+    {
+      "name": "web_nodes.py",
+      "path": "tare.tools.os/relay/web_nodes.py",
+      "summary": "Selection and availability of explicitly connected Tailscale consoles.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 2595,
+      "sha256": "237ad11aaf6f747791bad92c72d0da089f8c0bec516695f216aa63e880370199"
     }
   ]
 }
