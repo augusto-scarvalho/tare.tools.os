@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Keep web drive listings usable when a folder or a project marker denies access. Ignore
+  unreadable markers and links when identifying project types.
+
 - Keep the current folder when a web folder creation finishes after navigation. Show creation
   errors only in the view that requested the folder (#469).
 

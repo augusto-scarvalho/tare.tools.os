@@ -90,7 +90,16 @@ def children(directory, query, *, files=False):
 
 
 def markers(path):
-    return list(dict.fromkeys(label for name, label in MARKERS.items() if (path/name).exists()))
+    labels = []
+    for name, label in MARKERS.items():
+        try:
+            info = (path/name).lstat()
+        except OSError:
+            # A drive can be readable even when a child denies access to its contents.
+            continue
+        if not linked(info) and label not in labels:
+            labels.append(label)
+    return labels
 
 
 def key(path):

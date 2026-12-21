@@ -54,6 +54,20 @@ def test_filter_create_open_share_recent_and_favorite(host, tmp_path):
         restricted.root(selected)
 
 
+def test_inaccessible_project_markers_do_not_break_a_disk_listing(host, monkeypatch):
+    server, base = host
+    original = Path.stat
+
+    def restricted(path, *args, **kwargs):
+        if path.parent == base/'Beta' or path == base/'Alpha'/'.git':
+            raise PermissionError('Restricted folder or marker')
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'stat', restricted)
+    listing = server.picker.action(dict(action='folders', base=key(base), parts=[]))
+    assert {row['name']: row['tags'] for row in listing['entries']} == {'Alpha': ['Python'], 'Beta': []}
+
+
 def test_broad_navigation_does_not_make_a_drive_home_or_history_selectable(host, tmp_path):
     server, base = host
     picker = Projects([tmp_path/'fixed'], [tmp_path])
