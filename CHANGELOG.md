@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Share console checkpoints, approval receipts and the native turn runner with
+  detached web conversations. A retry cannot launch the same request twice.
+
 - Keep generated per-file pytest checks isolated from parent projects when
   setup.cfg, tox.ini or pyproject.toml contains only unrelated settings.
   Respect local test configuration and changes planned for the same suite.

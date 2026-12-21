@@ -1,0 +1,143 @@
+import asyncio
+import json
+from pathlib import Path
+import threading
+import time
+
+import pytest
+from textual.widgets import Select
+
+from relay import console_demand, conversation_permissions, relay_mesh, web_turns
+from relay.native_console import WorkConsole
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    root = tmp_path/'project'
+    root.mkdir()
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path/'state'))
+    monkeypatch.setattr(relay_mesh, 'RELAY_ROOT', tmp_path/'control')
+    calls, gate = [], threading.Event()
+
+    class Child:
+        returncode = 0
+
+        async def communicate(self):
+            assert await asyncio.to_thread(gate.wait, 8)
+            return b'{"status":"PROPOSED","output":"Done!"}', b''
+
+    async def launch(self, args, project):
+        session = Path(args[args.index('--session')+1])
+        session.mkdir(parents=True, exist_ok=True)
+        (session/'native-agent.json').write_text(json.dumps({
+            'config': {'repositories': {'app': str(project)}}, 'attachments_enabled': True}))
+        calls.append(args)
+        return Child()
+
+    monkeypatch.setattr(web_turns.Backend, 'launch', launch)
+    host = web_turns.Conversations([root])
+    try:
+        yield host, root, calls, gate
+    finally:
+        gate.set()
+        until(lambda: not host.active)
+
+
+def until(predicate):
+    deadline = time.monotonic()+10
+    while not predicate():
+        assert time.monotonic() < deadline
+        time.sleep(.02)
+
+
+FIRST = dict(request='a'*32, revision=0, prompt='Make a calendar')
+
+
+def test_detached_turn_one_writer_retry_and_terminal_reopen(host):
+    server, root, calls, gate = host
+    receipt = server.start(root, FIRST)
+    identity = receipt['id']
+    until(lambda: calls)
+    assert server.start(root, FIRST) == receipt
+    turn = server.active[root]
+    turn.event(dict(channel='text', purpose='summary', text='private'))
+    assert server.live(root)['preview'] == ''
+    turn.event(dict(channel='text', text='Working'))
+    assert server.live(root)['preview'] == 'Working'
+    assert server.listing(root)['rows'][0]['id'] == identity
+    assert server.view(root, identity)['pending']
+    with pytest.raises(ValueError, match='active_writer'):
+        console_demand.save(identity, 1, root, relay_mesh.RELAY_ROOT, 'draft_saved', turn.value['snapshot'])
+    with pytest.raises(ValueError):
+        server.start(root, dict(FIRST, request='b'*32))
+    gate.set()
+    until(lambda: not server.active)
+    assert server.view(root, identity)['messages'][-1]['text'] == 'Done!'
+    assert server.start(root, FIRST) == receipt and len(calls) == 1
+    assert '--invocation-id' in calls[0] and '--conversation' in calls[0] and '--terminal' not in calls[0]
+
+    class Offline:
+        def catalog(self, root):
+            return {'models': [{'deployment': 'tare-auto', 'model': 'Auto'}],
+                    'sessions': [], 'works': [], 'errors': []}
+
+    async def reopen():
+        app = WorkConsole(root, backend=Offline(), initial_mode='assistant')
+        async with app.run_test(size=(140, 52)):
+            await app.list_demands().wait()
+            app.query_one('#saved-demand', Select).value = identity
+            app.open_demand()
+            assert app.assistant_session == str(turn.session)
+            assert app.assistant_history[-1]['body'] == 'Done!'
+
+    asyncio.run(reopen())
+    restarted = web_turns.Conversations([root])
+    send = dict(id=identity, request='c'*32, revision=2, prompt='Add a week view')
+    restarted.start(root, send)
+    until(lambda: not restarted.active)
+    assert '--resume' in calls[1] and '--follow-up' in calls[1] and str(turn.session) in calls[1]
+    assert restarted.start(root, send) == receipt
+    with pytest.raises(ValueError):
+        restarted.start(root, dict(send, request='d'*32))
+    restarted.start(root, dict(send, revision=4, request='e'*32, prompt='', action='resume'))
+    until(lambda: not restarted.active)
+    assert '--resume-interrupted-model' in calls[2] and '--follow-up' not in calls[2]
+
+
+def test_scoped_approval_and_stale_question(host):
+    server, root, calls, gate = host
+    identity = server.start(root, FIRST)['id']
+    until(lambda: calls)
+    turn = server.active[root]
+    directory = turn.session/'execution-permission'
+    directory.mkdir()
+    question = dict(schema=conversation_permissions.SCHEMA, status='WAITING', project=str(root),
+                    session=turn.session.name, effect='a', task='1', plan='b', paths=['main.py'],
+                    checks={}, tests=[], objective='Update')
+    question['id'] = conversation_permissions.identity(question)
+    (directory/'request.json').write_text(json.dumps(question))
+    assert server.live(root)['question']['paths'] == ['main.py']
+    answer = dict(id=identity, invocation=turn.invocation, action='answer', question=question['id'], choice='once')
+    for invalid in (dict(choice='project'), dict(question='old'), dict(invocation='other')):
+        with pytest.raises(ValueError):
+            server.control(root, {**answer, **invalid})
+    server.control(root, answer)
+    assert json.loads((directory/'answer.json').read_text())['choice'] == 'once'
+    with pytest.raises(ValueError):
+        server.control(root, answer)
+
+
+def test_no_arbitrary_paths_or_raw_commands(host, tmp_path):
+    server, root, calls, gate = host
+    for data in [dict(prompt='/recheck'), dict(model='../../evil'), dict(id='../bad'),
+                 dict(files=[dict(name='../out', data='QQ==')])]:
+        with pytest.raises(ValueError):
+            server.start(root, dict(FIRST, **data))
+    assert not calls
+    with pytest.raises(KeyError):
+        server.root(str(tmp_path))
+    identity = server.start(root, dict(FIRST, files=[dict(name='note.txt', data='SGVsbG8=')]))['id']
+    until(lambda: calls)
+    assert '--attachment-input' in calls[0]
+    with pytest.raises(ValueError):
+        server.view(tmp_path, identity)

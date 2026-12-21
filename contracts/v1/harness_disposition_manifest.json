@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 487,
+  "total_modules": 488,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -2341,8 +2341,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns conversation and cross-flow navigation; execution and evidence owners stay unchanged.",
-      "size_bytes": 8590,
-      "sha256": "3bb27952e8af8b46e8c3f61d9857d26c36e472814174c647c62bc936d6d3ed0e"
+      "size_bytes": 9111,
+      "sha256": "4767579127af61cb23006545eeefe94d3f2ad3004ce3cd66444e8649925b9878"
     },
     {
       "name": "console_entry.py",
@@ -4873,6 +4873,16 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 5019,
       "sha256": "e9abea3a6d6f6c47be442973cf3cf54937c61a6cef71f299b4800bb985551347"
+    },
+    {
+      "name": "web_turns.py",
+      "path": "tare.tools.os/relay/web_turns.py",
+      "summary": "Detached console conversations for the web interface.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 16822,
+      "sha256": "af476809c112393c51e97ce6f758867eba27749ff002748ae7669fb9e0290fde"
     }
   ]
 }
