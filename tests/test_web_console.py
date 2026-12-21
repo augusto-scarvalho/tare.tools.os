@@ -27,13 +27,14 @@ def request(path, headers, body=None):
 
 
 def test_static_and_bootstrap_are_private():
-    for path in [*web_console.STATIC, '/bootstrap', '/events?project=0', '/list?project=0']:
+    for path in [*web_console.STATIC, '/bootstrap', '/events?project=0', '/list?project=0', '/web-info', '/nodes']:
         for headers in ([], READ[:-1], READ + [READ[1]], [*READ[:1], 'Tailscale-User-Login: other', READ[2]]):
             assert request(path, headers)[0] == 403
     for path in web_console.STATIC:
         status, head, body = request(path, READ)
         assert status == 200 and b'no-store' in head and b'frame-ancestors' in head and body
     assert json.loads(request('/bootstrap', READ)[2])['token'] == 'token'
+    assert json.loads(request('/web-info', READ)[2]) == {'service': 'tare-web', 'version': 1}
     assert request('/../web_console.py', READ)[0] == 404
 
 

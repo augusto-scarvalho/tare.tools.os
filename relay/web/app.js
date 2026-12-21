@@ -9,6 +9,7 @@ function element(tag, text = '', style = '') {
 let config, project, id = '', chat, events, live = {}, rows = [], online = false;
 let sending = false, generation = 0, notified = '', retry, notify = false;
 const drafts = new Map();
+let contextFiles = [];
 const key = () => project + '/' + id;
 const current = () => id && id === live.id;
 const uuid = () => crypto.randomUUID().replaceAll('-', '');
@@ -50,7 +51,8 @@ function controls() {
   $('model').disabled = $('effort').disabled = sending;
   $('review').hidden = !chat?.session || !!busy;
   $('resume').hidden = !chat?.session || !!busy;
-  $('resume').disabled = !connected || !!$('prompt').value || !!$('upload').files.length;
+  $('resume').disabled = !connected || !!$('prompt').value || !!$('upload').files.length || !!contextFiles.length;
+  $('openFiles').disabled = !project || sending;
   $('stop').hidden = !current();
   $('stop').disabled = !connected;
   $('send').hidden = !!current();
@@ -151,14 +153,15 @@ async function refresh(force = false) {
 function openChat(next, nextProject = project) {
   if (sending) return;
   drawer(false);
-  drafts.set(key(), [$('prompt').value, $('upload').files, retry]);
+  drafts.set(key(), [$('prompt').value, $('upload').files, retry, contextFiles]);
   const changed = project !== nextProject;
   project = nextProject;
   $('projectName').textContent = config.projects[project];
   $('project').title = config.locations[project];
   id = next;
   sessionStorage.setItem('selection', key());
-  const [text, files, pending] = drafts.get(key()) || [''];
+  const [text, files, pending, selected] = drafts.get(key()) || [''];
+  contextFiles = selected || [];
   $('prompt').value = text;
   $('upload').value = '';
   if (files?.length) $('upload').files = files;
@@ -215,6 +218,18 @@ async function control(data) {
 function showFiles() {
   const input = $('upload');
   $('files').replaceChildren();
+  for (const path of contextFiles) {
+    const chip = element('button', path.at(-1) + ' ×', 'chip');
+    chip.type = 'button';
+    chip.title = 'Remove ' + path.join('/');
+    chip.onclick = () => {
+      if (sending) return;
+      contextFiles = contextFiles.filter(item => item !== path);
+      retry = null;
+      showFiles();
+    };
+    $('files').append(chip);
+  }
   if (input.files.length) {
     const clear = element('button', 'Remove');
     clear.type = 'button';
@@ -240,11 +255,12 @@ async function send(action) {
     const files = [...$('upload').files];
     if (files.length > 8 || files.reduce((n, f) => n + f.size, 0) > 8 * 1024 * 1024)
       throw Error('Select up to eight files totaling 8 MiB.');
-    retry ||= {action, request: uuid(), id, revision: chat.revision, prompt: $('prompt').value,
+    retry ||= {action, request: uuid(), id, revision: chat.revision, prompt: $('prompt').value, context: contextFiles,
       files: await Promise.all(files.map(attachment)), model: $('model').value, effort: $('effort').value};
     const result = await api('action', retry);
     retry = null;
     $('prompt').value = $('upload').value = '';
+    contextFiles = [];
     drafts.delete(key());
     sending = false;
     openChat(result.id);

@@ -32,6 +32,18 @@ a menor área útil. A raiz do disco, a pasta pessoal e as pastas acima do hist�
 seleção como projeto. O seletor ignora links e pastas conhecidas de credenciais. A lista de recentes e os
 favoritos respeitam as permissões atuais da máquina.
 
+## Trocar de computador
+
+Execute o console e o Serve em cada computador participante. Na máquina de entrada, use o nome curto
+do MagicDNS com `--node`. Por exemplo, `tare web --project . --node workstation --node studio:8443`.
+Se já houver outro serviço na porta 443, use `--https-port 8443` no destino e o comando Serve indicado.
+Confira antes se a porta está livre. Para remover só essa rota, use `tailscale serve --https=8443 off`.
+
+Abra o seletor de projeto e toque no nome do computador. **Refresh** verifica as máquinas indicadas
+da sua conta. Uma nova aba só é oferecida quando o destino responde como TARE. Cada computador mantém
+seus próprios projetos, credenciais e histórico. O rascunho fica na aba original. O destino verifica sua
+identidade pelo próprio HTTPS, sem passar as mensagens pelo primeiro computador.
+
 ## Trabalhar em vários dispositivos
 
 - Escolha um projeto e uma conversa recente ou **New conversation**. Modelo e raciocínio só mudam em conversas novas. Use **+** para anexar até oito arquivos compatíveis, somando até 8 MiB, e inclua uma mensagem.
@@ -39,6 +51,18 @@ favoritos respeitam as permissões atuais da máquina.
 - Leia plano, caminhos e verificações antes de autorizar uma ação. Use **Review** ao final para ver edições e testes registrados. Ausência de evidência não significa sucesso. As notificações são opcionais e dependem de uma página conectada. Os rascunhos ficam apenas na aba.
 - Use o terminal para comandos com barra, rascunhos pendentes da TUI, sessões com terminal irrestrito, sessões de vários projetos, outros fluxos e recuperação após queda do computador. Testes na área de trabalho, saída do sandbox e autorização geral de comandos exigem revisão local. Recuse ou interrompa o turno para revisar.
 - A interface web executa um turno por projeto de cada vez. Para trocar de dispositivo, reabra a conversa. Atualize o F1 após um turno web antes de escrever pelo terminal.
+
+## Consultar arquivos durante a conversa
+
+Abra **Files** para explorar o projeto atual. Expanda as pastas no computador ou entre em cada nível
+no celular. **Changes** mostra alterações visíveis no Git desde o último commit. **Diff** compara o
+arquivo escolhido. **Review** na conversa mostra as edições e verificações registradas no último turno.
+As prévias são somente para leitura e limitadas a 256 KiB. O explorador oculta caminhos conhecidos de
+credenciais, links e armazenamento interno. Outros arquivos ainda podem conter segredos.
+
+**Add to chat** coloca uma referência ao arquivo no rascunho. O agente pode ler a versão atual com suas
+ferramentas. Selecione até 16 arquivos e use o × para remover referências. Para enviar uma cópia de um
+arquivo do dispositivo onde o navegador está aberto, use o botão de anexos.
 
 ## Acesso e armazenamento
 

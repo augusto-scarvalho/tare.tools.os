@@ -32,6 +32,18 @@ smallest useful directory. Drive roots, the user's home and parents of the histo
 as projects. The picker skips linked paths and known credential directories. Recent and favorite entries
 never grant access on their own.
 
+## Switch computers
+
+Run the console and Serve on each participating computer. Add a short MagicDNS name with `--node`
+on the host you open first. For example, `tare web --project . --node workstation --node studio:8443`.
+If port 443 already serves another app, use `--https-port 8443` on the destination and its printed
+Serve command. Check the port is unused first. Remove only that route with `tailscale serve --https=8443 off`.
+
+Open the project picker and select the computer name. **Refresh** checks the named computers on your
+account. Only a verified TARE endpoint can open a new tab. Projects, credentials and history stay on
+their respective machines. Your original tab keeps its draft. Each link uses the destination's own
+HTTPS identity check. The first host never proxies requests for the second.
+
 ## Work across devices
 
 - Choose a project, then a recent conversation or **New conversation**. The model and reasoning controls apply to new conversations only. Attach up to eight supported files totaling 8 MiB with **+** and include a message.
@@ -39,6 +51,18 @@ never grant access on their own.
 - Read the plan, paths and checks before granting one-time approval. Use **Review** after a turn for recorded file edits and checks. Missing evidence does not imply success. Notifications are opt-in while the page stays connected. Browser drafts live only in the tab.
 - Use the terminal for slash commands, unfinished terminal drafts, sessions with an unrestricted terminal, multi-project sessions, non-chat workflows and recovery after a host crash. A desktop GUI check, a request to leave the sandbox or blanket command access cannot be granted here. Decline or stop and review locally.
 - One web turn runs per project. Switch devices by reopening the conversation. Refresh F1 after a web turn before writing from the terminal.
+
+## Review files in a chat
+
+Use **Files** to browse the current project. Expand folders on desktop or navigate one level at a time
+on a phone. **Changes** shows visible Git changes since HEAD. **Diff** compares the selected file.
+**Review** in the chat has a different scope, the edits and checks recorded for the last turn.
+Previews are read-only and bounded to 256 KiB. Known credential paths, links and internal storage are
+excluded. Other files can still contain secrets. Only open projects you trust.
+
+**Add to chat** adds a project-relative reference to the draft. The agent can read the current file
+with its tools. Choose up to 16 files. Remove a reference with its × button. For a snapshot from the
+device running the browser, use the attachment button instead.
 
 ## Access and custody
 
