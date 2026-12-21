@@ -709,6 +709,11 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                 state['messages_enabled'] = True
             if accept_attachments or attachments or attachment_files:
                 state['attachments_enabled'] = True
+            # The journal pins the tool catalog. Only new sessions may add this reader.
+            inspection = config.get('image_inspection')
+            if state.get('attachments_enabled') or (
+                    delegated_leaf and isinstance(inspection, dict) and inspection.get('attachments_root')):
+                state['attachment_reader'] = True
         if any(row.get('id') == invocation_id for row in state['invocations']):
             raise ValueError('native_agent_invocation_already_recorded')
         config = configuration(config)
@@ -1122,7 +1127,7 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                 from .vision_tools import VisionTools
                 tools = VisionTools(tools, config, root)
             shared = getattr(tools, 'attachments_root', None) if state.get('delegated_leaf') else None
-            if shared or state.get('attachments_enabled'):
+            if state.get('attachment_reader') and (shared or state.get('attachments_enabled')):
                 from .attachment_tools import AttachmentTools
                 tools = AttachmentTools(tools, root, shared or root/'attachments')
             if state.get('continuation'):

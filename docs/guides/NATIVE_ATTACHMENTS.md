@@ -46,6 +46,8 @@ The web attachment button, terminal picker and direct CLI use the same local rea
 The read-only `inspect_attachment` tool searches session copies. For example, ask which
 cell accounts for a discrepancy, or what appears on page 4 of a scanned invoice.
 Implementers and auditors can use the tool when granted the parent attachment directory.
+Earlier sessions keep their original tools on resume. An older attachment-enabled chat
+can receive an extract. Start a new chat to search beyond it or inspect individual frames.
 
 | File | What reaches the model |
 | --- | --- |

@@ -112,6 +112,29 @@ def test_excel_reports_formula_without_recalculation(tmp_path):
         native_attachments.prepare(tmp_path/'session', (ref,), source_root=store.root)
 
 
+def test_previous_attachment_session_keeps_its_catalog_on_resume(setup, tmp_path, monkeypatch):
+    config, directory, _ = setup
+    client = Client('openai-chat', [('tare_deliver', {'summary': 'Ready.'}),
+                                   ('tare_deliver', {'summary': 'Read the invoice.'})])
+    # Reproduce a pre-reader session with the original tool catalog and no feature flag.
+    with monkeypatch.context() as old:
+        old.setattr('relay.attachment_tools.AttachmentTools', lambda tools, *_: tools)
+        native_agent.run_session(config, deployment('openai-chat'), directory, 'Review the files.',
+                                 accept_attachments=True, client=client, local_counter=client)
+    state = directory/'native-agent.json'
+    saved = json.loads(state.read_text('utf-8'))
+    del saved['attachment_reader']
+    state.write_text(json.dumps(saved), encoding='utf-8')
+    file = tmp_path/'invoice.pdf'
+    file.write_bytes(pdf())
+    result = native_agent.run_session(None, None, directory, resume=True, message_id='invoice',
+                                      follow_up='What number?', attachment_files=(file,),
+                                      client=client, local_counter=client)
+    assert result['status'] == 'PROPOSED'
+    assert 'Invoice 872' in json.dumps(client.calls[-1][1])
+    assert 'inspect_attachment' not in json.dumps(client.calls[-1][1]['tools'])
+
+
 def test_slide_order_and_speaker_notes():
     pptx = package({
         'ppt/presentation.xml': '<slides xmlns:r="r"><sldId r:id="s"/></slides>',

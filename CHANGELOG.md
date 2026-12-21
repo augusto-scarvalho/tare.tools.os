@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Keep the original tool catalog when reopening older conversations. Their attachment
+  support can receive new extracts without invalidating saved session history.
+
 - Document which attachment data reaches the model and how to enable offline speech
   recognition on each conversation host.
 
