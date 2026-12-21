@@ -16,7 +16,8 @@ def main():
         else:
             text = document(raw, suffix)
     else:
-        raise ValueError('Unsupported file type.')
+        from attachment_media import media
+        text, image = media(raw, suffix, options.get('model'))
     if image is not None:
         image.thumbnail((1440, 1440))
         image.convert('RGB').save('preview.jpg', quality=87)
@@ -32,6 +33,7 @@ if __name__ == '__main__':
             'Split this document into smaller sections.', 'No readable document text.',
             'Office package exceeds safe limits or contains macros.', 'Use at most 500 PDF pages.',
             'Invalid PDF page.',
+            'No audio samples.', 'No audio track.', 'Attach a clip up to 10 minutes.',
         }:
             Path('error').write_text(str(error), encoding='utf-8')
         sys.exit(1)

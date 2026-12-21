@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Measure attached audio locally and transcribe speech with a verified, optional offline
+  Whisper model. Preserve time references and identify missing or failed transcripts.
+
 - Read PDF, DOCX, XLSX and PPTX attachments in conversations. Search retained extracts by
   source and inspect a PDF page through the configured vision route, including after resume.
 

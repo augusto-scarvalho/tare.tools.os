@@ -15,7 +15,9 @@ from compute_plane.native_journal import io_path, regular
 from tare_tools_agent_runtime.native_content import MAX_ATTACHMENT_BYTES
 
 EXTRACT = 'text/x-tare-extract'
-FORMATS = {'.pdf', '.docx', '.xlsx', '.pptx'}
+DOCUMENTS = {'.pdf', '.docx', '.xlsx', '.pptx'}
+FORMATS = DOCUMENTS | {'.wav', '.mp3', '.ogg', '.oga', '.opus', '.flac', '.aac', '.m4a'}
+MODEL_FILE = 'ggml-base-q5_1.bin'
 READERS = BoundedSemaphore(2)
 MAX_INDEX = 12 * 1024 * 1024
 PREVIEW = 8000
@@ -54,12 +56,20 @@ def save(root, data, folder='sources'):
     return key
 
 
+def speech_model():
+    default = Path.home()/'.tare.tools'/'models'/MODEL_FILE
+    path = Path(os.environ.get('TARE_SPEECH_MODEL') or default).expanduser()
+    return path if path.is_absolute() and path.is_file() else None
+
+
 def read_local(data, suffix, **options):
     if suffix not in FORMATS:
         raise ValueError('Unsupported file type.')
     env = {key: os.environ[key] for key in ('SYSTEMROOT', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'PATH')
            if key in os.environ}
-    packages = ('defusedxml', 'pypdfium2', 'PIL')
+    packages = ('defusedxml', 'pypdfium2', 'PIL', 'numpy', 'av', 'pywhispercpp')
+    if suffix not in DOCUMENTS and (model := speech_model()):
+        options['model'] = str(model)
     env['PYTHONPATH'] = os.pathsep.join(dict.fromkeys(str(Path(spec.origin).parent.parent)
                                         for name in packages if (spec := importlib.util.find_spec(name)) and spec.origin))
     env.update(PYTHONNOUSERSITE='1', OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1')
@@ -71,7 +81,8 @@ def read_local(data, suffix, **options):
         try:
             result = subprocess.run([sys.executable, '-B', str(worker)], cwd=folder, env=env,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    timeout=40, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                                    timeout=40 if suffix in DOCUMENTS else 180,
+                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except subprocess.TimeoutExpired:
             raise ValueError('Reading took too long. Attach a smaller section.') from None
         if result.returncode:
@@ -117,7 +128,9 @@ class InputStore(NativeAttachmentStore):
         if not isinstance(data, bytes) or not 0 < len(data) <= MAX_ATTACHMENT_BYTES:
             raise ValueError('Attach a non-empty file up to 16 MiB.')
         original = digest(data)
-        identity = digest(f'v1:{suffix}:{original}'.encode())
+        model = None if suffix in DOCUMENTS else speech_model()
+        version = model.stat().st_mtime_ns if model else 0
+        identity = digest(f'v1:{suffix}:{original}:{version}'.encode())
         cache = regular(io_path(self.root/'indexes'/identity))
         try:
             key = cache.read_text('ascii')

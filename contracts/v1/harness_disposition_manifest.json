@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 497,
+  "total_modules": 498,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -4951,8 +4951,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 6282,
-      "sha256": "4b9dda99a307a7b911a5c296d998aa6acc287223302f0492ddad6e79c6fe7217"
+      "size_bytes": 6965,
+      "sha256": "d1f0f2e59ec3a7c5085a4c6f29f5767f9f3e4fcdbb72226d22f96281cbab8bba"
     },
     {
       "name": "attachment_tools.py",
@@ -4971,8 +4971,18 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 1370,
-      "sha256": "766b88f8781192bfe77fb625128d5272152babd499c8f3debe3eecdd188d00de"
+      "size_bytes": 1512,
+      "sha256": "5cc2606c2dd101a9a43deb7af99cbfc7bef814584a8fd9ec7091b9746004b4a7"
+    },
+    {
+      "name": "attachment_media.py",
+      "path": "tare.tools.os/relay/attachment_media.py",
+      "summary": "Measure and transcribe bounded local audio and decode media frames.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 3882,
+      "sha256": "05a1f7da080dfec8637968d272e555814dd5bb683bacacd48579f40c7bc55706"
     }
   ]
 }
