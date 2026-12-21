@@ -30,12 +30,14 @@ function pickNotice(text = '') {
 }
 async function choose(action, fields) {
   if (saving) return;
+  const ticket = folderTicket;
+  const relevant = () => picker.open && (action !== 'mkdir' || ticket === folderTicket);
   saving = true;
   try {
     const result = await api('action', {action, ...fields});
-    if (!picker.open) return;
+    if (!relevant()) return;
     if (action === 'mkdir') {
-      browse(base, [...parts, fields.name]);
+      browse(fields.base, [...fields.parts, fields.name]);
     } else {
       Object.assign(config, result);
       if (action === 'favorite') places();
@@ -45,7 +47,7 @@ async function choose(action, fields) {
       }
     }
   } catch (error) {
-    pickNotice(error.message);
+    if (relevant()) pickNotice(error.message);
   } finally { saving = false; }
 }
 function places() {

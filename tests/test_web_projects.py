@@ -1,5 +1,7 @@
 import os
 from pathlib import Path
+import shutil
+import subprocess
 
 import pytest
 
@@ -87,3 +89,37 @@ def test_link_swap_cannot_turn_a_recent_project_into_an_escape(host, tmp_path):
     with pytest.raises(ValueError):
         server.picker.action(dict(action='mkdir', base=key(base), parts=['Beta'], name='outside'))
     assert not (tmp_path/'outside').exists()
+
+
+def test_mkdir_reply_belongs_to_the_original_picker_view():
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node.js is needed to run the browser callbacks')
+    script = Path(__file__).resolve().parents[1]/'relay'/'web'/'projects.js'
+    subprocess.run([node, '-e', """
+        const assert = require('node:assert/strict');
+        const vm = require('node:vm');
+        const ui = {picker: {open: true}, folderHint: {}};
+        const context = vm.createContext({$: id => ui[id] ??= {}});
+        vm.runInContext(require('node:fs').readFileSync(process.argv[1], 'utf8'), context);
+        async function create(move, fail) {
+            let finish;
+            context.api = () => new Promise((resolve, reject) => {
+                finish = () => fail ? reject(Error('Already exists')) : resolve({});
+            });
+            const visits = [];
+            context.browse = (root, path) => visits.push([root, ...path]);
+            ui.folderHint.textContent = '';
+            const pending = vm.runInContext(
+                "base = 'one'; parts = ['A']; choose('mkdir', {base, parts, name: 'New'})", context);
+            if (move) vm.runInContext("base = 'two'; parts = ['B']; ++folderTicket", context);
+            finish();
+            await pending;
+            assert.deepEqual(visits, move || fail ? [] : [['one', 'A', 'New']]);
+            assert.equal(ui.folderHint.textContent, fail && !move ? 'Already exists' : '');
+        }
+        (async () => {
+            for (const move of [false, true])
+                for (const fail of [false, true]) await create(move, fail);
+        })().catch(error => { console.error(error); process.exitCode = 1; });
+    """, str(script)], check=True, timeout=15)
