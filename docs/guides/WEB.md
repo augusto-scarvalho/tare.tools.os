@@ -1,0 +1,34 @@
+# Private web console
+
+Open a project from a phone or another computer signed in with the host's Tailscale account. The host runs the agent, uses its own provider credentials and holds the same history as F1. Leave it awake with the web command running. Closing a browser tab leaves the turn running.
+
+## Start on the host
+
+Use a trusted single-user machine with Tailscale running, MagicDNS and HTTPS enabled. Check that port 443 has no existing Serve or Funnel route. Substitute the local project folders you want to offer.
+
+```text
+tailscale serve status
+tare web --project "/path/to/project" --project "/path/to/another"
+```
+
+In another terminal on the same host, run the command printed at startup. For the default port it is
+
+```text
+tailscale serve --bg --https=443 http://127.0.0.1:8791
+```
+
+Open the printed HTTPS URL from a device on the same tailnet. Use the browser's Install or Add to Home Screen action if available. The web process runs in the foreground. Serve's background configuration survives a reboot, so arrange to restart the process at login if needed. To retire this route, run `tailscale serve --https=443 off` before stopping the process. Leave unrelated routes alone.
+
+## Work across devices
+
+- Choose a project, then a recent conversation or **New conversation**. The model and reasoning controls apply to new conversations only. Attach up to eight supported files totaling 8 MiB with **+** and include a message.
+- Reopen an existing conversation to see its history without starting a model. Send a follow-up or use **Resume** to continue an interrupted session without a new message. Use **Stop** to request cancellation. Earlier changes can remain.
+- Read the plan, paths and checks before granting one-time approval. Use **Review** after a turn for recorded file edits and checks. Missing evidence does not imply success. Notifications are opt-in while the page stays connected. Browser drafts live only in the tab.
+- Use the terminal for slash commands, unfinished terminal drafts, sessions with an unrestricted terminal, multi-project sessions, non-chat workflows and recovery after a host crash. A desktop GUI check, a request to leave the sandbox or blanket command access cannot be granted here. Decline or stop and review locally.
+- One web turn runs per project. Switch devices by reopening the conversation. Refresh F1 after a web turn before writing from the terminal.
+
+## Access and custody
+
+Use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) on a dedicated HTTPS origin. The loopback listener trusts Serve's identity header. Local programs can forge proxy headers, so use a trusted host. A device allowed to act as the same user can read conversation content and launch work with the host's project permissions. Keep the tailnet access policy narrow. Tagged devices without a user identity and other accounts are denied. Never expose the backend through Funnel, a LAN listener or another proxy.
+
+Each `--project` identifies one workspace. Project permissions, existing grants, provider routing, usage limits and charges still apply. The browser cannot supply a host path, shell command line, provider credential or permission policy to the launcher. Messages and attachments use native storage. The service worker does not cache conversations or provide offline execution.

@@ -4,6 +4,16 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Include the private console's static files in the Windows product export.
+
+- Document private web access, session handoff and shutdown in English and Brazilian Portuguese.
+
+- Start and resume conversations over private HTTPS with `tare web --project PATH`.
+  The responsive client shows live activity, one-time decisions and turn receipts.
+
+- Share console checkpoints, approval receipts and the native turn runner with
+  detached web conversations. A retry cannot launch the same request twice.
+
 - Keep generated per-file pytest checks isolated from parent projects when
   setup.cfg, tox.ini or pyproject.toml contains only unrelated settings.
   Respect local test configuration and changes planned for the same suite.

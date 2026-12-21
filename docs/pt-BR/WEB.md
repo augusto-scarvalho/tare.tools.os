@@ -1,0 +1,34 @@
+# Console web privado
+
+Abra um projeto no celular ou em outro computador conectado à mesma conta Tailscale do computador que roda o TARE. O agente usa as credenciais desse computador e compartilha o histórico do F1. Deixe a máquina ligada, sem suspensão e com o comando web rodando. Fechar a aba mantém o trabalho em andamento.
+
+## Iniciar no computador que roda o TARE
+
+Use uma máquina de confiança, de uso individual, com Tailscale conectado, MagicDNS e HTTPS habilitados. Confira se a porta 443 está livre no Serve e no Funnel. Substitua os caminhos pelas pastas locais que deseja disponibilizar.
+
+```text
+tailscale serve status
+tare web --project "/caminho/do/projeto" --project "/caminho/de/outro"
+```
+
+Em outro terminal da mesma máquina, execute o comando mostrado na inicialização. Com a porta padrão, use
+
+```text
+tailscale serve --bg --https=443 http://127.0.0.1:8791
+```
+
+Abra o endereço HTTPS indicado em um dispositivo da mesma tailnet. Se o navegador oferecer a opção, instale o aplicativo ou adicione-o à tela inicial. O comando web roda em primeiro plano. A configuração do Serve continua ativa após reiniciar a máquina. Para acesso contínuo, configure o início do processo no login. Para remover essa rota, execute `tailscale serve --https=443 off` antes de parar o processo. Preserve as demais rotas.
+
+## Trabalhar em vários dispositivos
+
+- Escolha um projeto e uma conversa recente ou **New conversation**. Modelo e raciocínio só mudam em conversas novas. Use **+** para anexar até oito arquivos compatíveis, somando até 8 MiB, e inclua uma mensagem.
+- Abrir uma conversa exibe o histórico sem chamar o modelo. Envie outra mensagem ou use **Resume** para continuar uma sessão interrompida sem escrever nada. **Stop** solicita o cancelamento. Alterações anteriores podem permanecer.
+- Leia plano, caminhos e verificações antes de autorizar uma ação. Use **Review** ao final para ver edições e testes registrados. Ausência de evidência não significa sucesso. As notificações são opcionais e dependem de uma página conectada. Os rascunhos ficam apenas na aba.
+- Use o terminal para comandos com barra, rascunhos pendentes da TUI, sessões com terminal irrestrito, sessões de vários projetos, outros fluxos e recuperação após queda do computador. Testes na área de trabalho, saída do sandbox e autorização geral de comandos exigem revisão local. Recuse ou interrompa o turno para revisar.
+- A interface web executa um turno por projeto de cada vez. Para trocar de dispositivo, reabra a conversa. Atualize o F1 após um turno web antes de escrever pelo terminal.
+
+## Acesso e armazenamento
+
+Use o [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) em uma origem HTTPS dedicada. O serviço local confia no cabeçalho de identidade do Serve. Programas locais podem forjar cabeçalhos de proxy, portanto use uma máquina de confiança. Um dispositivo autorizado na mesma conta pode ler conversas e iniciar trabalhos com as permissões do projeto. Restrinja as regras de acesso da tailnet. Outras contas e dispositivos com tags sem identidade de usuário têm acesso negado. Nunca exponha o serviço via Funnel, na rede local ou por outro proxy.
+
+Cada `--project` identifica uma pasta de trabalho. Permissões, acessos já concedidos, provedores, limites e custos continuam valendo. O navegador não pode fornecer ao iniciador caminhos locais, linhas de comando, credenciais ou políticas de permissão. Mensagens e anexos usam o armazenamento nativo. O service worker não mantém conversas em cache nem executa tarefas offline.

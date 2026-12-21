@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111516">
+<title>tare web</title>
+<link rel="icon" href="/icon.svg">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<button id="shade" aria-label="Back to conversation" tabindex="-1"></button>
+<aside id="drawer" aria-label="Conversations">
+ <div class="brand"><svg viewBox="0 0 28 28" width="27" height="27" fill="currentColor" aria-hidden="true"><path d="M1 3h26v6H17v16h-6V9H1z"/><path d="M1 13h6v6H1z" opacity=".52"/></svg>tare <small>web</small><button id="close" aria-label="Close menu">×</button></div>
+ <label class="label" for="project">Project</label>
+ <select id="project"></select>
+ <button id="fresh" class="outline">＋ New conversation</button>
+ <span class="label">Recent conversations</span>
+ <nav id="list" aria-label="History"></nav>
+ <footer><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v3M7 20h10"/></svg><div><b id="host"></b><br><small>Private · Tailscale</small></div>
+ <button id="notify" title="Enable notifications" aria-label="Enable notifications"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 17h16l-2-3V9a6 6 0 0 0-12 0v5zM10 20q2 3 4 0"/></svg></button></footer>
+</aside>
+<main>
+ <header>
+  <button id="menu" aria-label="Projects and conversations" aria-controls="drawer" aria-expanded="false">☰</button>
+  <div id="heading"><b id="title">tare web</b><small id="status" role="status"></small></div>
+  <span id="link" class="offline">Connecting</span>
+  <button id="review" class="outline" hidden>Review</button>
+ </header>
+ <div id="scroll"><div id="stream"></div></div>
+ <div class="dock">
+  <button id="pending" hidden></button>
+  <div id="notice" role="alert" hidden></div>
+  <form id="compose">
+   <textarea id="prompt" aria-label="Message" placeholder="Message tare…" rows="2" maxlength="12000" required></textarea>
+   <div id="files"></div>
+   <div class="row">
+    <input id="upload" type="file" multiple hidden>
+    <button id="attach" type="button" aria-label="Attach files" title="Attach files">＋</button>
+    <select id="model" aria-label="Model"></select>
+    <select id="effort" aria-label="Reasoning"></select>
+    <button id="resume" type="button" hidden>Resume</button>
+    <button id="stop" type="button" class="outline" hidden>Stop</button>
+    <button id="send" type="submit" class="primary" disabled>Send ↑</button>
+   </div>
+  </form>
+  <span class="footnote" id="hint">Connecting to the host…</span>
+ </div>
+</main>
+<dialog id="evidence"><div class="row"><b>Last turn · recorded edits and checks</b><button id="closeReview" aria-label="Close review">×</button></div><pre id="checks"></pre><pre id="diff"></pre></dialog>
+</body>
+</html>

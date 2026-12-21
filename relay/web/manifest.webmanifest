@@ -1,0 +1,11 @@
+{
+  "name": "tare web",
+  "short_name": "tare",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#111516",
+  "theme_color": "#111516",
+  "icons": [
+    {"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}
+  ]
+}

@@ -1,4 +1,5 @@
 """Local conversation checkpoints; flow receipts remain with their existing owners."""
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -59,12 +60,19 @@ def rename(identity, revision, root, control_root, title):
 
 
 def save(identity, revision, root, control_root, kind, snapshot, detail=None):
+    with writer(identity or uuid4().hex, root, control_root) as checkpoint:
+        return checkpoint(revision, kind, snapshot, detail)
+
+
+@contextmanager
+def writer(identity, root, control_root):
+    """A detached driver can keep the same writer lease across launch and final observation."""
     root, control_root = str(Path(root).resolve()), str(Path(control_root).resolve())
     if Path(storage_root()).resolve().is_relative_to(Path(root)):
         raise ValueError('Demand custody must be outside the project.')
-    identity = identity or uuid4().hex
     file = path(identity); file.parent.mkdir(parents=True, exist_ok=True)
-    with custody_lock(file.parent):
+
+    def checkpoint(revision, kind, snapshot, detail=None):
         value = read(identity, root, control_root) if file.exists() else {
             'schema': 'tare.tools/console-demand/1', 'id': identity, 'root': root,
             'control_root': control_root, 'revision': 0, 'events': []}
@@ -83,10 +91,13 @@ def save(identity, revision, root, control_root, kind, snapshot, detail=None):
         if len(json.dumps(value, ensure_ascii=False).encode()) > 16*1024*1024:
             raise ValueError('Conversation record exceeds 16 MiB; start a new demand. Existing records are retained.')
         save_json(file, value)
-    return value
+        return value
+
+    with custody_lock(file.parent):
+        yield checkpoint
 
 
-def inventory(root, control_root):
+def inventory(root, control_root, *, assistant_only=False):
     rows, errors = [], []
     for file in (storage_root()/'demands').glob('*/conversation.json'):
         try:
@@ -95,6 +106,8 @@ def inventory(root, control_root):
                     Path(root).resolve(), Path(control_root).resolve()):
                 continue
             value = read(file.parent.name, root, control_root)
+            if assistant_only and value['snapshot'].get('interface_mode') != 'assistant':
+                continue
             selection = value['snapshot']['selection']
             if 'title' in value:
                 title = validate_title(value['title'])
