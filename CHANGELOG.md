@@ -4,6 +4,8 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Include the private console's static files in the Windows product export.
+
 - Document private web access, session handoff and shutdown in English and Brazilian Portuguese.
 
 - Start and resume conversations over private HTTPS with `tare web --project PATH`.

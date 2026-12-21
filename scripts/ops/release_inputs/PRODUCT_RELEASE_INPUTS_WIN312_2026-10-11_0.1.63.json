@@ -72,6 +72,7 @@
         "relay/retired_aider_deployments.json",
         "relay/native_deployments/*.json",
         "relay/templates/*.md",
+        "relay/web/*",
         "schemas/*.json",
         "scripts/round_table/*.py",
         "scripts/round_table/*.html",
