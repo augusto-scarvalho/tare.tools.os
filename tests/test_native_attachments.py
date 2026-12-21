@@ -211,6 +211,25 @@ def test_large_document_uses_same_request_allowance_for_counting_and_generation(
     finally:server.shutdown();server.server_close();thread.join(5)
 
 
+def test_vision_fallback_includes_the_whole_attachment_selection(tmp_path, monkeypatch):
+    from relay import native_attachments, turn_engine
+    store = NativeAttachmentStore(tmp_path/'drafts')
+    refs = tuple(screenshot(store, (n, 50, 80)) for n in range(8))
+    seen = []
+
+    def describe(paths, emit, **kwargs):
+        seen.extend(p.read_bytes() for p in paths)
+        return 'Eight views'
+
+    monkeypatch.setattr(turn_engine, 'describe_files', describe)
+    remaining, text = native_attachments.describe_for_blind(
+        refs, store.root, {}, 'Compare them', custody=tmp_path/'session')
+    assert not remaining and 'Eight views' in text
+    assert seen == [store.load(ref) for ref in refs]
+    saved = NativeAttachmentStore(tmp_path/'session'/'attachments')
+    assert [saved.load(ref) for ref in refs] == seen
+
+
 def test_describe_for_blind_forwards_user_question_emits_activity_and_preserves_png_in_custody(tmp_path, monkeypatch):
     from relay import native_activity, native_attachments, turn_engine
     drafts = NativeAttachmentStore(tmp_path / 'drafts')

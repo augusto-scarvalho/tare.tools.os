@@ -82,17 +82,35 @@ def new_selection(root, model, effort):
 
 
 def upload(selection, files):
+    from compute_plane.native_attachments import AttachmentError
     from .console_attachments import draft_store
     from .native_attachments import records
     if not isinstance(files, list) or len(files) > 8:
         raise ValueError('Select up to eight attachments.')
     store = draft_store(selection.root)
-    refs = []
+    pending = []
+    total = 0
     for item in files:
         name = item['name']
         if not re.fullmatch(r'[\w .()-]{1,128}', name) or name in ('.', '..'):
             raise ValueError('Use a simple file name without directories.')
-        refs.append(store.put_bytes(name, base64.b64decode(item['data'], validate=True)))
+        data = base64.b64decode(item['data'], validate=True)
+        total += len(data)
+        if total > 8 * 1024 * 1024:
+            raise ValueError('Select attachments totaling at most 8 MiB.')
+        pending.append((name, data))
+    refs = []
+    for name, data in pending:
+        try:
+            refs.append(store.put_bytes(name, data))
+        except AttachmentError as exc:
+            reason = {
+                'ATTACHMENT_IMAGE_DIMENSIONS_EXCEEDED': 'Resize the image to at most 16 million pixels.',
+                'ATTACHMENT_ANIMATED_IMAGE_UNSUPPORTED': 'Attach a still frame from this animation.',
+                'ATTACHMENT_INVALID_IMAGE': 'The image could not be decoded. Export a new copy.',
+                'ATTACHMENT_DOCUMENT_FORMAT_UNSUPPORTED': 'Export the document as text, CSV or a screenshot.',
+            }.get(exc.code, 'Attach UTF-8 text or a still PNG, JPEG, WebP or GIF.')
+            raise ValueError(f'{name} could not be attached. {reason}') from None
     selection.attachments = records(tuple(refs))
     selection.attachment_root = str(store.root)
     selection.attachment_project = selection.root

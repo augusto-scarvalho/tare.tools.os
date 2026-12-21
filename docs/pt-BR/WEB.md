@@ -54,6 +54,11 @@ identidade pelo próprio HTTPS, sem passar as mensagens pelo primeiro computador
 
 ## Consultar arquivos durante a conversa
 
+O botão **+** envia uma cópia. Use texto UTF-8 (incluindo CSV, Markdown e código) ou imagens estáticas
+PNG, JPEG, WebP e GIF de até 16 milhões de pixels cada. SVG é lido como texto. Quando o modelo não aceita
+imagens, o TARE tenta descrevê-las com um modelo de visão. Se isso falhar, o modelo recebe um aviso.
+Exporte PDF e arquivos do Office como texto, CSV ou capturas de tela. Áudio e vídeo não entram como anexos do modelo.
+
 Abra **Files** para explorar o projeto atual. Expanda as pastas no computador ou entre em cada nível
 no celular. **Changes** mostra alterações visíveis no Git desde o último commit. **Diff** compara o
 arquivo escolhido. **Review** na conversa mostra as edições e verificações registradas no último turno.

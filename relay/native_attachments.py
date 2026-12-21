@@ -97,14 +97,14 @@ def describe_for_blind(refs, source_root, deployment, text, *, custody=None, on_
     preserved_notes = []
     with tempfile.TemporaryDirectory(prefix='tare-blind-images-') as folder:
         paths = []
-        for index, ref in enumerate(blind[:4]):
+        for index, ref in enumerate(blind):
             data = store.load(ref)
             if destination is not None:
                 destination.put_bytes(ref.name, data, ref.media_type)
                 preserved_notes.append(f'{ref.name} (repository="attachments", path="{ref.sha256}")')
             paths.append(Path(folder)/f"image-{index + 1}.{ref.media_type.split('/')[1]}")
             paths[-1].write_bytes(data)
-        names_label = ', '.join(ref.name for ref in blind[:4])
+        names_label = ', '.join(ref.name for ref in blind)
         activity_id = f'vision-{uuid4().hex[:12]}'
 
         def _vision_event(ev):

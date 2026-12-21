@@ -3261,8 +3261,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns session and draft persistence; Runtime owns message identity and Kernel validates bytes and provider input.",
-      "size_bytes": 8400,
-      "sha256": "bbb922b37434c9bd4963b2714089b16ffc55678920aabb3d9bc023ea0a9013f1"
+      "size_bytes": 8392,
+      "sha256": "c2cefcd5862ba58269f09cadcad866ad46ea90cee859aee349d93beeafd4b4c3"
     },
     {
       "name": "native_attempt.py",
@@ -4881,8 +4881,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 17219,
-      "sha256": "19bcd3abc1ac1de93948024c2a311c39f517763168c7349f6731c19a34892685"
+      "size_bytes": 18203,
+      "sha256": "46a19f8676a4458f3c69b456f70de9a11cb5d3b43177ade5daa7ca73badef98b"
     },
     {
       "name": "web_console.py",

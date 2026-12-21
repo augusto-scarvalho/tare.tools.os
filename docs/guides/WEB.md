@@ -54,6 +54,11 @@ HTTPS identity check. The first host never proxies requests for the second.
 
 ## Review files in a chat
 
+**+** sends a snapshot. Use UTF-8 text (including CSV, Markdown and source code) or still PNG, JPEG,
+WebP and GIF images up to 16 million pixels each. SVG is read as text. For a model without image input,
+TARE tries a vision route to describe the images. If no route succeeds, the model receives a notice.
+Export PDF and Office documents to text, CSV or screenshots. Audio and video are not model attachments.
+
 Use **Files** to browse the current project. Expand folders on desktop or navigate one level at a time
 on a phone. **Changes** shows visible Git changes since HEAD. **Diff** compares the selected file.
 **Review** in the chat has a different scope, the edits and checks recorded for the last turn.
