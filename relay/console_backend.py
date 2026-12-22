@@ -120,7 +120,7 @@ def require_control_graph(selection):
         raise ValueError('Sequence execution for this project graph is not connected yet. Select an individual Work.')
 
 
-def command(selection, resume=False, *, replan=False, assistant=False):
+def command(selection, resume=False, *, replan=False, assistant=False, chat=None):
     """Saved session/Work options win on resume; argv never goes through a shell."""
     from .native_agent import session_root
     root = Path(selection.root).resolve()
@@ -368,6 +368,9 @@ def command(selection, resume=False, *, replan=False, assistant=False):
             selection.session = str(session_root()/uuid4().hex)
             args += admission_args
             from .console_entry import ASSISTANT_CONTEXT
+            if assistant and chat is not None and chat.get('events') and chat['events'][0]['kind'] == 'chat_received':
+                from .chat_handoff import instruction as with_history
+                prompt = with_history(chat, prompt)
             instruction = (ASSISTANT_CONTEXT if assistant else '')+prompt
             args += ['--root', str(root), '--session', selection.session,
                      '--instruction', instruction, '--role', selection.role]

@@ -24,18 +24,19 @@ answer arrives. Reopen in F1. Lose the final UI checkpoint, restart Web, then re
 follow-up request with the same ID. Require one answer and one provider call per test turn.
 Also test a corrupt outcome, a newer invocation, a live writer and an unsent draft.
 
-## 2. Move a chat deliberately — planned
+## 2. Move a chat deliberately — available
 
-Start with two online computers, one explicitly selected chat and a Git project available on
-both. Offer one **Move** action in the computer picker with a preview of the destination,
-files and exclusions. Keep existing local projects private by default.
+Use [Move this chat](WEB.md#move-a-chat) in the conversation sidebar. The project must be
+available on both computers. Each side checks the other's configured HTTPS endpoint. A short-lived
+offer lets the recipient fetch only the selected transfer. The browser does not carry the bundle.
 
-1. Finish or pause the turn at a confirmed boundary. Freeze writes on the source and record a
+1. Finish the turn at a confirmed boundary. Freeze writes on the source and record a
    transfer ID. An unresolved external effect blocks the move.
 2. Match the repository and base commit. Stage the bounded conversation context, check results,
    tracked changes and explicitly included new files in an isolated destination worktree. Keep
-   credentials, approvals, private machine state and excluded files on the source. Flag missing
-   attachments and dependencies. Validate paths, case collisions, sizes and content hashes.
+   credentials, approvals, private machine state and excluded files on the source. Flag
+   attachments and remind the user to check dependencies. Validate paths, case collisions,
+   sizes and content hashes.
 3. Rebuild a local session with the destination's permissions, model availability and budgets.
    Enable it only after the source records its release. Leave a read-only pointer on the source.
    Retrying the same transfer must give the same outcome. If acknowledgement is lost, check

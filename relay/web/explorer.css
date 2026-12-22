@@ -32,6 +32,18 @@
 #hosts .ready small{color:var(--bright)}
 #hosts .unavailable small{color:var(--amber)}
 #nodeHint{margin-bottom:16px}
+#moveChat{color:var(--bright);margin-top:6px}
+#moveDialog{width:min(520px,96vw);height:auto;max-height:92dvh;overflow-wrap:anywhere}
+#moveDialog .entries{padding:16px 20px;font-size:14px}
+#moveDialog select{margin:5px 0 12px;font-size:16px;background:var(--paper)}
+#moveDialog .dim,#moveDetails{font-size:13px}
+#moveDetails summary{cursor:pointer;padding:10px 0;color:var(--bright)}
+#moveSummary b,#moveChoices b{display:block;margin-top:14px}
+#moveChoices label{display:flex;gap:10px;align-items:center;padding:8px 0}
+#moveChoices input{flex:none;width:18px;height:18px;accent-color:var(--bright)}
+#moveContext{white-space:pre-wrap}
+#moveHint{color:var(--amber)}
+#openMoved{width:100%}
 .directory{display:flex;flex-direction:column;min-height:0}
 .crumbs{flex:none;white-space:nowrap;overflow:auto;padding:10px;gap:1px;color:var(--muted)}
 .crumbs button{color:inherit;padding:8px}

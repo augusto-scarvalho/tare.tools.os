@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 498,
+  "total_modules": 501,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -2271,8 +2271,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "Native flows/TUI composition qualified in the post-Aider roadmap; provider and tactical loop owners remain Kernel and Runtime.",
-      "size_bytes": 53337,
-      "sha256": "31fc4ff7357f28a5b6e1bff5360471fb993d836f223059f03006e4fab3f72e87"
+      "size_bytes": 53589,
+      "sha256": "7e565e853c4c6cad79f97e196f4e50f5b5e5d81e92655e0d2d58299f1af044ab"
     },
     {
       "name": "console_background.py",
@@ -2341,8 +2341,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns conversation and cross-flow navigation; execution and evidence owners stay unchanged.",
-      "size_bytes": 9591,
-      "sha256": "3561ff5bdaf6f05675838e321b94a2f928fc83ecff7d59f7df65e6c17d8da241"
+      "size_bytes": 10417,
+      "sha256": "b1ea277df59d2d518750fc2a1a1273d294b25f5fcca770383485c8c5df74580a"
     },
     {
       "name": "console_entry.py",
@@ -2821,8 +2821,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns conversation and cross-flow navigation; execution and evidence owners stay unchanged.",
-      "size_bytes": 46082,
-      "sha256": "892e4282b44678004cbdb12e1a838cfcfd26e779483143a054d2061522fdae80"
+      "size_bytes": 46560,
+      "sha256": "ff23beecd85079f530c39a0051f9d83dc0f486a9064620c9d82842e7a5776fc6"
     },
     {
       "name": "demand_outcome.py",
@@ -3321,8 +3321,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "Native flows/TUI composition qualified in the post-Aider roadmap; provider and tactical loop owners remain Kernel and Runtime.",
-      "size_bytes": 202957,
-      "sha256": "750bff9778bd76121e3f1f8f82a1000df31e4b2e7a39aac284bd77edda847dc5"
+      "size_bytes": 203035,
+      "sha256": "ffb7f02038e445547469f5d66b78601660ce9328aae197b9e950e55144e3eadd"
     },
     {
       "name": "native_continuity.py",
@@ -4881,8 +4881,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 20212,
-      "sha256": "6006c8e6eaad63298b6f60dfad622b2beea6fd8c6c353dfcd0138ecbea358ea1"
+      "size_bytes": 20440,
+      "sha256": "f1c3cb03706c6f9c154eeb8957ea4380c0b664ed8ea904a6042387f33a690132"
     },
     {
       "name": "web_console.py",
@@ -4891,8 +4891,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 9261,
-      "sha256": "f818c549ebd69d174e4dbcf20f012ff9e5b7502de22abe2e96fad45dadab2d46"
+      "size_bytes": 9501,
+      "sha256": "32af843aac40d1ab06b3105ea32e561b10238224422a1246ebbd8d14f3dd1628"
     },
     {
       "name": "web_projects.py",
@@ -4983,6 +4983,36 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 8365,
       "sha256": "3fcd481a8041f4d33822fbfa6d9e08d469699413c3fc5502ce64d8e8626d05ed"
+    },
+    {
+      "name": "handoff_git.py",
+      "path": "tare.tools.os/relay/handoff_git.py",
+      "summary": "Bounded Git deltas and isolated worktrees for explicit chat moves.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 11709,
+      "sha256": "3371887b65b809e1030731b91d5ac492a038dccc95e2d0ee7a479ec697936f90"
+    },
+    {
+      "name": "chat_handoff.py",
+      "path": "tare.tools.os/relay/chat_handoff.py",
+      "summary": "Stage and release an explicitly moved chat across two project computers.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 11198,
+      "sha256": "aace1c29ec9ad73082c47c1473842fb813a6c809671b75365b2134a0e83bd692"
+    },
+    {
+      "name": "web_handoff.py",
+      "path": "tare.tools.os/relay/web_handoff.py",
+      "summary": "Exchange short-lived chat move offers with a verified peer over HTTPS.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 3551,
+      "sha256": "65accfb61f3c4eed89cb912393ee229ff2cdb4f65ca7ec20c8387b16c222c038"
     }
   ]
 }

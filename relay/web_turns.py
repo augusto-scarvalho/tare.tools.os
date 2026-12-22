@@ -293,7 +293,9 @@ class Conversations:
             except (ValueError, OSError):
                 state = 'UNKNOWN'
         snap = value['snapshot']
+        moved = console_demand.moved(value) if state is None else None
         return {'revision': value['revision'], 'messages': messages(snap['assistant_history']),
+                'moved': {k: moved[k] for k in ('to', 'target', 'transfer')} if moved else None,
                 'session': bool(snap.get('assistant_session')), 'status': (snap.get('last_result') or {}).get('status'),
                 'continuity': state, 'pending': state in ('BUSY', 'UNKNOWN'),
                 'terminalDraft': terminal_draft(snap)}
@@ -333,6 +335,7 @@ class Conversations:
             value = conversation(root, identity) if console_demand.path(identity).exists() else None
             if value and any((e.get('detail') or {}).get('web_request') == request for e in value['events']):
                 return {'id': identity}
+            console_demand.require_local(value)
             if root in self.active or (value['revision'] if value else 0) != revision:
                 raise ValueError('Project busy or conversation changed. Refresh before sending.')
             checkpoint = lease.enter_context(console_demand.writer(identity, root, relay_mesh.RELAY_ROOT))
@@ -360,7 +363,7 @@ class Conversations:
                 raise ValueError('Write a message for these files.')
             selection.context_root = str(root) if selection.context_paths else ''
             selection.prompt = prompt
-            args = command(selection, resume, assistant=True)
+            args = command(selection, resume, assistant=True, chat=value)
             if recovery:
                 # Recheck under the same demand lease as the new request. A stale tab
                 # or an invalid follow-up cannot consume another console's result.

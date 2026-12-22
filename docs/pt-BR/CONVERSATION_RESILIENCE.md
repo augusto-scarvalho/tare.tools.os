@@ -28,18 +28,19 @@ da interface, reinicie a Web e repita a solicitação de continuação com o mes
 Exija uma resposta e uma chamada ao provedor por turno de teste. Cubra também um resultado
 corrompido, uma execução mais recente, outro processo ativo e um rascunho pendente.
 
-## 2. Transferência voluntária — planejada
+## 2. Transferência voluntária — disponível
 
-Comece com dois computadores online, uma conversa selecionada explicitamente e um projeto
-Git disponível nos dois. Ofereça a ação **Mover** no seletor de computadores, com uma prévia
-do destino, dos arquivos e das exclusões. Mantenha os projetos locais privados por padrão.
+Use [Move this chat](WEB.md#mover-uma-conversa) no menu lateral. O projeto precisa estar
+disponível nos dois computadores. Cada lado verifica o endereço HTTPS configurado do outro.
+Uma oferta temporária permite ao destino buscar apenas a transferência selecionada.
+O pacote não passa pelo navegador.
 
-1. Termine ou pause o turno em um ponto confirmado. Suspenda as gravações na origem e
+1. Termine o turno em um ponto confirmado. Suspenda as gravações na origem e
    registre o identificador da transferência. Uma ação externa de resultado incerto impede a mudança.
 2. Confira o repositório e o commit de base. Prepare uma área de trabalho isolada no destino
    com o contexto limitado da conversa, resultados de verificações, alterações rastreadas e
    novos arquivos incluídos explicitamente. Deixe credenciais, aprovações, dados privados da
-   máquina e arquivos excluídos na origem. Aponte anexos e dependências ausentes. Valide
+   máquina e arquivos excluídos na origem. Avise sobre anexos e a conferência das dependências. Valide
    caminhos, conflitos entre maiúsculas e minúsculas, tamanhos e hashes dos conteúdos.
 3. Reconstrua uma sessão local com as permissões, modelos disponíveis e orçamentos do destino.
    Só habilite a execução depois que a origem registrar a liberação. Deixe na origem um link

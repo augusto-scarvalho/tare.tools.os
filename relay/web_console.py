@@ -11,7 +11,7 @@ import time
 from urllib.parse import parse_qs
 
 from .native_installation import default_storage
-from . import web_nodes
+from . import web_handoff, web_nodes
 from .web_turns import Conversations, review
 
 STATIC = {'/': ('index.html', 'text/html; charset=utf-8'),
@@ -19,6 +19,7 @@ STATIC = {'/': ('index.html', 'text/html; charset=utf-8'),
           '/app.js': ('app.js', 'text/javascript'),
            '/media.js': ('media.js', 'text/javascript'),
           '/projects.js': ('projects.js', 'text/javascript'),
+          '/move.js': ('move.js', 'text/javascript'),
           '/files.js': ('files.js', 'text/javascript'),
           '/explorer.css': ('explorer.css', 'text/css'),
           '/sw.js': ('sw.js', 'text/javascript'),
@@ -45,6 +46,7 @@ class Server(ThreadingHTTPServer):
     def __init__(self, port, console, domain, login, nodes=()):
         self.console, self.domain, self.login = console, domain, login
         self.nodes = nodes
+        self.offers = {}
         self.token = secrets.token_urlsafe(32)
         self.streams = threading.BoundedSemaphore(32)
         super().__init__(('127.0.0.1', port), Handler)
@@ -105,6 +107,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0 < size <= MAX_BODY:
                     return self.reply(413)
                 data = json.loads(self.rfile.read(size).decode('utf-8'))
+                if data['action'] in web_handoff.ACTIONS:
+                    return self.reply(200, encode(web_handoff.action(self.server, data)))
                 if data['action'] in ('folders', 'open-project', 'mkdir', 'favorite'):
                     return self.reply(200, encode(console.picker.action(data)))
                 root = console.root(data['project'])

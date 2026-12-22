@@ -42,7 +42,37 @@ Serve command. Check the port is unused first. Remove only that route with `tail
 Open the project picker and select the computer name. **Refresh** checks the named computers on your
 account. Only a verified TARE endpoint can open a new tab. Projects, credentials and history stay on
 their respective machines. Your original tab keeps its draft. Each link uses the destination's own
-HTTPS identity check. The first host never proxies requests for the second.
+HTTPS identity check. Switching tabs does not transfer a chat.
+
+## Move a chat
+
+Both computers need to be online, running the updated Web console and listing each other
+with `--node`. Open the project on both first. The receiving computer needs a clean
+checkout at the same Git commit with the same origin (or no origin on either side).
+Its shared workspace must allow an adjacent `_worktrees` directory.
+
+1. Finish the current turn and clear any draft. Open the conversations sidebar and choose
+   **Move this chat to another computer**.
+2. Select the computer and checkout. Review the destination, file changes and recent chat.
+   Select each new file you need. A file referenced by the last request must be available.
+3. Choose **Move chat**. The destination opens a separate detached Git worktree. Continue
+   there or open the received project in F1. Your next message starts a local session using
+   that computer's model, permissions and limits. The move itself makes no model call.
+
+The preview covers up to 12 recent messages (8 KiB of text), recorded check outcomes,
+tracked working files and deletions. Staging choices and branches stay local. New files
+are opt-in, including staged additions. The limit is 128 changed files and 5 MiB of selected
+file data. Ignored files, attachments, tool logs, stored credentials and approvals stay
+behind. Inspect the text and changes for sensitive content before sending. Detection of
+credential names and common token formats cannot catch every secret. Reattach inputs,
+install dependencies and rerun relevant checks on the destination as needed.
+
+Only completed, single-project assistant chats qualify. Use ordinary files in repositories
+without submodules, symlinks or custom Git filters. The source keeps its working files and
+a read-only conversation. If connectivity drops, reopen the source. Use **Continue on**
+when shown, otherwise retry the same move. A prepared worktree may remain after an
+interruption. Leave it intact while retrying. The destination can open the chat only after
+the source releases it. A lost acknowledgement cannot create a second chat.
 
 ## Work across devices
 

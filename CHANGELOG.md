@@ -4,6 +4,19 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Show how to resume a chat move after losing the browser connection and
+  keep destination errors visible while the file preview loads.
+
+- Respect Git line endings when moving chats so clean Windows checkouts with
+  CRLF files accept incoming changes and actual local edits still block the move.
+
+- Transfer a completed chat between matching Git projects. Stage before releasing
+  the original session, retain a read-only pointer and recover lost acknowledgements
+  without replaying model calls or granting permissions.
+
+- Prepare selected Git changes for a chat move in a separate worktree. Check the
+  base, file contents, portable paths and explicit inclusion of new files.
+
 - Keep already published permission prompts visible while their writer finishes.
   Wait for the lock and retry a read only when the file was temporarily inaccessible.
 
