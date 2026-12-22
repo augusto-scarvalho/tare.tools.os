@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Synchronize permission polling with question replacement on Windows so both
+  interfaces can read consecutive prompts without racing the publisher.
+
 - Keep a pending chat visible across Web and F1. Recover a finished local reply from
   its exact invocation receipt, preserve terminal drafts and block unconfirmed follow-ups
   even after a later draft or recovery check.
