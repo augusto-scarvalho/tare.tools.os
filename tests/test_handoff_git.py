@@ -107,3 +107,27 @@ def test_script_edits_keep_the_unix_executable_bit(pair):
     script.write_bytes(b'echo ready\n')
     packet, *_ = git.collect(source, [])
     assert packet['files'][0]['executable'] is True
+
+
+def test_crlf_checkout_uses_git_line_endings_without_importing_filters(pair, tmp_path, monkeypatch):
+    source, _, picker = pair
+    home = tmp_path/'home'
+    home.mkdir()
+    monkeypatch.setenv('HOME', str(home))
+    (home/'.gitconfig').write_text('[core]\n\tautocrlf = true\n[filter "fixture"]\n\tclean = false\n')
+    (source/'script.sh').write_bytes(b'echo first\n')
+    run(source, 'add', 'script.sh')
+    run(source, 'commit', '-qm', 'Script')
+    target = source.parent/'windows'
+    run(source.parent, 'clone', '--no-local', str(source), str(target))
+    run(target, 'remote', 'remove', 'origin')
+    script = target/'script.sh'
+    assert script.read_bytes() == b'echo first\r\n'
+    os.utime(script, (1722300000, 1722300000))  # Force Git to compare contents.
+    assert git.changes(target) == {}
+    packet, *_ = git.collect(source, [])
+    dest = git.worktree(picker, target, 'd'*32, packet)
+    assert (dest/'script.sh').read_bytes() == script.read_bytes()
+    script.write_bytes(b'echo local\r\n')
+    with pytest.raises(ValueError, match='clean'):
+        git.validate(target, packet)

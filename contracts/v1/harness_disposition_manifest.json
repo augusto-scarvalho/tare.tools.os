@@ -4991,8 +4991,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 10758,
-      "sha256": "9386907273be06e349dc16a9f691d1f7eb2b76ea0e94a1fbc2608450a9ff4463"
+      "size_bytes": 11709,
+      "sha256": "3371887b65b809e1030731b91d5ac492a038dccc95e2d0ee7a479ec697936f90"
     },
     {
       "name": "chat_handoff.py",

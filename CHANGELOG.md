@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Respect Git line endings when moving chats so clean Windows checkouts with
+  CRLF files accept incoming changes and actual local edits still block the move.
+
 - Transfer a completed chat between matching Git projects. Stage before releasing
   the original session, retain a read-only pointer and recover lost acknowledgements
   without replaying model calls or granting permissions.

@@ -19,14 +19,32 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def line_endings(command, env):
+    # A clean checkout can contain CRLF even though the committed blob has LF.
+    # Read only these scalar settings before isolating Git from global filters and hooks.
+    result = subprocess.run([*command, 'config', '--null', '--get-regexp', r'^core\.(autocrlf|eol)$'],
+                            env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    if result.returncode not in (0, 1):
+        raise ValueError('Git could not read checkout line endings.')
+    settings = {}
+    for row in result.stdout.decode('utf-8').split('\0'):
+        if row:
+            key, _, value = row.partition('\n')
+            if key in ('core.autocrlf', 'core.eol'):
+                settings[key] = value
+    return [arg for key, value in settings.items() for arg in ('-c', key+'='+value)]
+
+
 def git(root, *args):
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    command = [host_executable('git', required=True), '-C', str(root), '-c', 'core.hooksPath=',
+               '-c', 'core.fsmonitor=false', '-c', 'protocol.allow=never', '-c', 'submodule.recurse=false']
+    if args[0] in ('status', 'checkout-index'):
+        command.extend(line_endings(command, env))
     env.update(GIT_ALLOW_PROTOCOL='', GIT_NO_LAZY_FETCH='1', GIT_TERMINAL_PROMPT='0',
                GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS='0',
                GIT_NO_REPLACE_OBJECTS='1', GIT_ATTR_NOSYSTEM='1')
-    result = subprocess.run([host_executable('git', required=True), '-c', 'core.hooksPath=',
-        '-c', 'core.fsmonitor=false', '-c', 'protocol.allow=never', '-c', 'submodule.recurse=false',
-        '-C', str(root), *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=45)
+    result = subprocess.run([*command, *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=45)
     if result.returncode:
         raise ValueError('Git could not read or prepare the selected checkout. Check the repository locally.')
     return result.stdout.decode('utf-8')
