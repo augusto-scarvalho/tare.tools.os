@@ -51,6 +51,7 @@ function controls() {
       : elsewhere ? 'Running on host' : chat?.pending ? 'Unconfirmed' : chat?.status || 'Ready');
   $('link').textContent = online ? 'Connected' : 'Reconnecting';
   $('link').className = online ? 'online' : 'offline';
+  window.hostAccess?.(online);
   $('hint').textContent = !online ? 'Waiting for the host. Your draft stays here.' :
     sending && $('upload').files.length ? 'Preparing attachments on the host…' :
     current() ? 'You can close this page. Work continues on the host.' :
@@ -371,6 +372,10 @@ async function init() {
   if (link) history.replaceState(null, '', location.pathname);
   const known = Object.hasOwn(config.projects, saved);
   openChat(known && /^[a-f0-9]{32}$/.test(selected) ? selected : '', known ? saved : config.exact[0]);
-  if ('serviceWorker' in navigator) await navigator.serviceWorker.register('/sw.js');
+  if ('serviceWorker' in navigator) {
+    await navigator.serviceWorker.register('/sw.js');
+    const registration = await navigator.serviceWorker.ready;
+    registration.active?.postMessage({type: 'discover'});
+  }
 }
 init().catch(error => message(error.message));

@@ -20,6 +20,7 @@ STATIC = {'/': ('index.html', 'text/html; charset=utf-8'),
            '/media.js': ('media.js', 'text/javascript'),
           '/projects.js': ('projects.js', 'text/javascript'),
           '/move.js': ('move.js', 'text/javascript'),
+          '/access.js': ('access.js', 'text/javascript'),
           '/files.js': ('files.js', 'text/javascript'),
           '/explorer.css': ('explorer.css', 'text/css'),
           '/sw.js': ('sw.js', 'text/javascript'),
@@ -50,6 +51,7 @@ class Server(ThreadingHTTPServer):
     def __init__(self, port, console, domain, login, nodes=()):
         self.console, self.domain, self.login = console, domain, login
         self.nodes = nodes
+        self.origins = web_nodes.origins(nodes, domain)
         self.offers = {}
         self.token = secrets.token_urlsafe(32)
         self.streams = threading.BoundedSemaphore(32)
@@ -71,8 +73,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
-        self.send_header('Content-Security-Policy', "default-src 'self'; object-src 'none'; "
-                         "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        policy = "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        if self.path == '/sw.js':
+            policy += "; connect-src 'self'"+''.join(' '+url+'/web-info' for url in getattr(self.server, 'origins', ()))
+        self.send_header('Content-Security-Policy', policy)
         for name, value in (headers or {}).items():
             self.send_header(name, value)
         if body is not None:
@@ -131,7 +135,10 @@ class Handler(BaseHTTPRequestHandler):
             elif path == '/bootstrap':
                 value = dict(console.catalog(), host=self.server.domain.split('.')[0], token=self.server.token)
             elif path == '/web-info':
-                value = web_nodes.IDENTITY
+                origin = self.headers.get('Origin')
+                cors = {'Access-Control-Allow-Origin': origin, 'Vary': 'Origin'} if (
+                    origin in getattr(self.server, 'origins', ()) and self.headers.get_all('Origin') == [origin]) else {}
+                return self.reply(200, encode(web_nodes.IDENTITY), headers=cors)
             elif path == '/nodes':
                 value = web_nodes.directory(self.server.nodes, self.server.domain)
             elif path == '/media':

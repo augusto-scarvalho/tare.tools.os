@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Open a verified alternate Web computer when a previously visited Tailscale
+  host goes down. Keep unsent drafts in the original tab.
+
 - Keep an open Web chat in sync when F1 starts or finishes a turn, saves
   a draft or clears it. Preserve the browser's unsent text across updates.
 

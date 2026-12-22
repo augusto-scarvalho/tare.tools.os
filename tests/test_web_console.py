@@ -25,6 +25,7 @@ def request(path, headers, body=None, *, project='fixture'):
     console = SimpleNamespace(catalog=lambda: {'models': []}, root=lambda key: {'0': project}[key],
                               start=lambda root, data: {'id': 'test'}, live=lambda root: {})
     server = SimpleNamespace(console=console, token='token', domain='device.test.ts.net', login='owner@example.org',
+                             nodes=[], origins=['https://backup.test.ts.net:8443'],
                              streams=threading.BoundedSemaphore(1))
     web_console.Handler(client, ('127.0.0.1', 42), server)
     head, content = sent.getvalue().split(b'\r\n\r\n', 1)
@@ -34,6 +35,17 @@ def request(path, headers, body=None, *, project='fixture'):
 def test_web_listener_can_queue_a_cold_page_load():
     # Serve may forward all uncached assets before the listener accepts the first one.
     assert web_console.Server.request_queue_size >= len(web_console.STATIC)
+
+
+def test_only_an_authenticated_health_probe_is_readable_from_the_configured_peer():
+    origin = 'Origin: https://backup.test.ts.net:8443'
+    header = b'Access-Control-Allow-Origin: https://backup.test.ts.net:8443'
+    assert header in request('/web-info', READ+[origin])[1]
+    assert b'https://backup.test.ts.net:8443/web-info' in request('/sw.js', READ)[1]
+    for headers in (READ, READ+[origin, origin], READ+[origin+'.other'], READ[:-1]+[origin]):
+        assert b'Access-Control-Allow-Origin' not in request('/web-info', headers)[1]
+    for path in ['/bootstrap', '/nodes', '/']:
+        assert b'Access-Control-Allow-Origin' not in request(path, READ+[origin])[1]
 
 
 def test_idle_stream_reports_only_selected_chat_saves(tmp_path, monkeypatch):
