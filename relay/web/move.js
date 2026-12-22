@@ -8,7 +8,7 @@
   function update() {
     confirm.disabled = sending || !plan || !!plan.missing.length || !target.value || chatKey !== key() ||
       revision !== chat?.revision || !!live.id || !!chat?.moved;
-    $('moveLocation').textContent = target.selectedOptions[0]?.dataset.path || '';
+    if (target.value) $('moveLocation').textContent = target.selectedOptions[0].dataset.path;
   }
 
   function selectedFiles() {
@@ -67,6 +67,7 @@
         option.dataset.path = path;
         target.add(option);
       }
+      if (!target.value) $('moveLocation').textContent = 'Open a project on the other computer first.';
       update();
     } catch (error) {
       if (number === targetsNumber) $('moveLocation').textContent = error.message;
@@ -83,6 +84,7 @@
     revision = chat.revision;
     host.replaceChildren();
     target.replaceChildren();
+    $('moveLocation').textContent = 'Checking available computers…';
     $('moveSummary').replaceChildren();
     $('moveChoices').replaceChildren();
     $('moveDetails').open = false;
@@ -114,7 +116,11 @@
     } catch (error) {
       dialog.close();
       await refresh();
-      message(error.message);
+      if (error instanceof TypeError) {
+        message(chat?.moved
+          ? 'Connection interrupted. Use the button below to reopen this chat on ' + chat.moved.to.split('.')[0] + '.'
+          : 'Connection interrupted. Reopen the chat and check where to continue before retrying the move.');
+      } else message(error.message);
     } finally {
       sending = false;
       controls();

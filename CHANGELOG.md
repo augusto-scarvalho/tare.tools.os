@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Show how to resume a chat move after losing the browser connection and
+  keep destination errors visible while the file preview loads.
+
 - Respect Git line endings when moving chats so clean Windows checkouts with
   CRLF files accept incoming changes and actual local edits still block the move.
 
