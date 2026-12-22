@@ -3,7 +3,7 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from compute_plane.native_journal import save_json
+from compute_plane.native_journal import custody_lock, save_json
 from relay import (chat_handoff, chat_protection as protection, handoff_git,
                    native_agent, native_messages, web_handoff, web_nodes, web_projects, web_recovery)
 from test_chat_handoff import hosts
@@ -155,6 +155,21 @@ def saved(pair):
     assert reply['phase'] == 'ready' and 'key' not in reply and 'packet' not in reply
     data = dict(pair=row['pair'], key=row['key'], operation='reserve', turn='e'*32, stamp=row['stamp'])
     return backup, protection.record('copies', row['pair']), row, data, target
+
+
+def test_status_reads_last_committed_copy_without_competing_for_the_writer(saved):
+    backup, path, row, data, target = saved
+    query = dict(data, operation='status')
+    with custody_lock(path.parent):
+        assert protection.control(query, BACKUP)['phase'] == 'ready'
+        with pytest.raises(ValueError, match='Invalid protection'):
+            protection.control(dict(query, key='1'*64), BACKUP)
+        with pytest.raises(ValueError):
+            protection.control(data, BACKUP)
+    missing = '4'*32
+    with pytest.raises(ValueError, match='Missing standby'):
+        protection.control(dict(query, pair=missing), BACKUP)
+    assert not protection.record('copies', missing).parent.exists()
 
 
 def test_unfinished_turn_is_never_replayed_after_partition_or_restart(saved, network, monkeypatch):

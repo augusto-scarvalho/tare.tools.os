@@ -5021,8 +5021,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 6991,
-      "sha256": "c45facb43e022889279e3cb4329c819baadfdc29998281b9faecae7cb118c100"
+      "size_bytes": 7267,
+      "sha256": "f5eeaecc51b35ee8113a85bceda4b038926e8b9017c66c30baaa3a8c5d09b400"
     },
     {
       "name": "web_recovery.py",

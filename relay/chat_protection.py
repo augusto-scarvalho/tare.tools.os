@@ -1,4 +1,5 @@
 """Durable ownership for one protected chat. A turn reservation never expires."""
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import secrets
 
@@ -97,8 +98,12 @@ def control(data, destination):
     if not isinstance(data['key'], str) or len(data['key']) != 64:
         raise ValueError('Invalid protection request.')
     file = record('copies', data['pair'])
-    file.parent.mkdir(parents=True, exist_ok=True)
-    with custody_lock(file.parent):
+    # Status cannot grant a turn. Observe the last atomic replacement without
+    # competing with a first upload, reservation or retirement for the writer.
+    observing = data['operation'] == 'status'
+    if not observing:
+        file.parent.mkdir(parents=True, exist_ok=True)
+    with nullcontext() if observing else custody_lock(file.parent):
         slot = read_json(file, LIMIT) if file.exists() else None
         if not slot:
             if data['operation'] != 'retire':
@@ -108,7 +113,7 @@ def control(data, destination):
         check_key(slot, data)
         if slot['to'] != destination:
             raise ValueError('Standby identity changed.')
-        if data['operation'] == 'status' or slot['phase'] in ('claimed', 'opened'):
+        if observing or slot['phase'] in ('claimed', 'opened'):
             return receipt(slot)
         if data['operation'] == 'retire':
             slot = dict(pair=slot['pair'], key=slot['key'], to=destination, phase='retired')

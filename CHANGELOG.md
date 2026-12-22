@@ -4,6 +4,8 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Read standby status without acquiring the writer lock during setup or a new turn.
+
 - Choose a standby and an independent outage witness in Web. Review the last
   confirmed copy, follow recovery and keep the original chat read-only.
 
