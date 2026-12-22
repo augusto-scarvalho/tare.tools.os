@@ -4,10 +4,13 @@
   const dialog = $('moveDialog'), host = $('moveHost'), target = $('moveProject');
   const confirm = $('moveConfirm'), hint = $('moveHint');
   let chatKey, revision, plan, requestNumber = 0, targetsNumber = 0;
+  const witness = $('witness');
+  let protecting = false;
 
   function update() {
     confirm.disabled = sending || !plan || !!plan.missing.length || !target.value || chatKey !== key() ||
-      revision !== chat?.revision || !!live.id || !!chat?.moved;
+      revision !== chat?.revision || !!live.id || !!chat?.moved || !!chat?.protection ||
+      (protecting && !witness.value);
     if (target.value) $('moveLocation').textContent = target.selectedOptions[0].dataset.path;
   }
 
@@ -56,6 +59,10 @@
 
   async function projects() {
     const number = ++targetsNumber;
+    witness.replaceChildren();
+    for (const item of host.options)
+      if (new URL('https://' + item.value).hostname !== new URL('https://' + host.value).hostname)
+        witness.add(new Option(item.text, item.value));
     target.replaceChildren();
     update();
     $('moveLocation').textContent = 'Checking the other computer…';
@@ -69,18 +76,24 @@
       }
       if (!target.value) $('moveLocation').textContent = 'Open a project on the other computer first.';
       update();
+      if (protecting && !witness.value) hint.textContent = 'Protection needs two other computers online.';
     } catch (error) {
       if (number === targetsNumber) $('moveLocation').textContent = error.message;
     }
   }
 
-  $('moveChat').onclick = async () => {
+  async function show(protect) {
     drawer(false);
     if ($('prompt').value || $('upload').files.length || contextFiles.length) {
-      message('Send or clear this tab’s draft before moving the chat.');
+      message('Send or clear this tab’s draft first.');
       return;
     }
     chatKey = key();
+    protecting = protect;
+    $('moveTitle').textContent = protect ? 'Protect this chat' : 'Move this chat';
+    confirm.textContent = protect ? 'Enable protection' : 'Move chat';
+    $('witnessGroup').hidden = $('protectionTerms').hidden = !protect;
+    $('moveTerms').hidden = protect;
     revision = chat.revision;
     host.replaceChildren();
     target.replaceChildren();
@@ -96,11 +109,12 @@
       const nodes = await api('nodes');
       if (number !== targetsNumber) return;
       for (const row of nodes) if (row.url)
-        host.add(new Option(row.name + ' · ' + row.os, new URL(row.url).host));
+        host.add(new Option([row.name, row.os].filter(Boolean).join(' · '), new URL(row.url).host));
       if (host.value) await projects();
       else $('moveLocation').textContent = 'No other computer is ready. Check Computers in the project picker.';
     } catch (error) { $('moveLocation').textContent = error.message; }
-  };
+  }
+  $('moveChat').onclick = () => show(false);
 
   async function move(data) {
     if (sending) return;
@@ -109,14 +123,16 @@
     message();
     confirm.disabled = true;
     for (const item of dialog.querySelectorAll('input, select, button')) item.disabled = true;
-    hint.textContent = 'Preparing the worktree and verifying files…';
+    hint.textContent = data.action === 'protect' ? 'Verifying the first copy…' : 'Preparing the worktree and verifying files…';
     try {
       const result = await api('action', {action: 'move', id, ...data});
-      location.assign(result.url);
+      if (result.url) location.assign(result.url);
+      else { dialog.close(); await refresh(); }
     } catch (error) {
       dialog.close();
       await refresh();
-      if (error instanceof TypeError) {
+      if (data.action) message(error.message);
+      else if (error instanceof TypeError) {
         message(chat?.moved
           ? 'Connection interrupted. Use the button below to reopen this chat on ' + chat.moved.to.split('.')[0] + '.'
           : 'Connection interrupted. Reopen the chat and check where to continue before retrying the move.');
@@ -130,14 +146,86 @@
   }
 
   $('openMoved').onclick = () => move({destination: chat.moved.to, target: chat.moved.target});
+  $('protectChat').onclick = () => {
+    const policy = chat?.protection;
+    if (!policy) return show(true);
+    if (policy.opened) {
+      const {project, id} = policy.opened;
+      window.open('https://' + policy.to + '/#chat=' + project + '/' + id, '_blank', 'noopener,noreferrer');
+    } else if (window.confirm('Stop protection and retire the unused copy on ' + policy.to.split('.')[0] + '?')) {
+      drawer(false);
+      move({action: 'unprotect', pair: policy.pair, revision: chat.revision});
+    }
+  };
   confirm.onclick = () => {
     update();
     if (!confirm.disabled) move({revision, destination: host.value, target: target.value,
+      ...(protecting ? {action:'protect', witness:witness.value} : {}),
       include: selectedFiles(), fingerprint: plan.fingerprint});
-    else hint.textContent = 'The conversation changed. Reopen Move to review it.';
+    else hint.textContent = 'The conversation changed. Reopen this dialog to review it.';
   };
   host.onchange = projects;
   target.onchange = update;
   dialog.oncancel = event => { if (sending) event.preventDefault(); };
   $('moveClose').onclick = $('moveCancel').onclick = () => dialog.close();
+
+  const stamp = policy => policy.time ? new Date(policy.time).toLocaleString() : 'No confirmed copy';
+  const status = {
+    'setting-up':'Copy unconfirmed · Stop protection to retry',
+    ready:'Last copy', busy:'Turn unconfirmed · Recovery paused',
+    blocked:'Recovery paused · Check the witness and the clean Git checkout',
+    claimed:'Restoring · Original locked', opened:'Recovered · Original locked'
+  };
+  window.protectionControls = connected => {
+    const policy = chat?.protection, button = $('protectChat');
+    button.hidden = !chat?.session || !!chat?.moved;
+    button.disabled = !connected || !!live.id || (!policy && (chat?.terminalDraft || chat?.pending)) ||
+      policy?.phase === 'claimed';
+    button.textContent = policy?.opened ? 'Continue on ' + policy.to.split('.')[0] :
+      policy ? 'Stop protection' : 'Protect this chat';
+    $('coverage').hidden = !policy;
+    if (policy) $('coverage').textContent = status[policy.phase] + ' · ' + policy.to.split('.')[0] +
+      ' · ' + stamp(policy) + (policy.omitted ? ' · ' + policy.omitted + ' files excluded' : '');
+  };
+
+  const copies = $('recoveryDialog');
+  const wanted = /^#standby=([0-9a-f]{32})$/.exec(location.hash)?.[1];
+  let follow = !!wanted, timer;
+  function openCopy(row) {
+    const saved = row.opened;
+    if (!saved || !/^p[0-9a-f]{32}$/.test(saved.project) || !/^[0-9a-f]{32}$/.test(saved.id)) return;
+    const url = '/#chat=' + saved.project + '/' + saved.id;
+    if (follow && !sending && !retry && !$('prompt').value && !$('upload').files.length && !contextFiles.length)
+      location.replace(url);
+    else window.open(url, '_blank', 'noopener,noreferrer');
+  }
+  async function findCopies(initial = false) {
+    clearTimeout(timer);
+    try {
+      const rows = await api('recoveries');
+      $('copies').hidden = !rows.length;
+      if (!rows.length) { if (copies.open) copies.close(); return; }
+      if (initial && location.search === '?alternate=1' && !copies.open) copies.showModal();
+      const list = $('recoveryList');
+      list.replaceChildren();
+      for (const row of rows.sort((a,b) => Number(b.pair === wanted) - Number(a.pair === wanted))) {
+        if (!row.sender) { list.append(element('p','Unreadable recovery copy')); continue; }
+        const label = row.phase === 'ready' ? 'Standby · Waiting for confirmed outage' : status[row.phase];
+        list.append(element('b',row.sender.split('.')[0] + ' · ' + stamp(row)),
+          element('p', label + (row.omitted ? ' · ' + row.omitted + ' files excluded' : ''),'dim'));
+        if (row.opened) {
+          const open = element('button','Open recovered chat','primary');
+          open.onclick = () => openCopy(row);
+          list.append(open);
+          if (follow && copies.open && row.pair === wanted) { openCopy(row); follow = false; }
+        }
+      }
+    } catch { if (copies.open) $('recoveryList').textContent = 'Could not check recovery. Reconnecting…'; }
+    if (copies.open) timer = setTimeout(findCopies, 4000);
+  }
+  copies.onclose = () => { follow = false; clearTimeout(timer); };
+  $('closeCopies').onclick = () => copies.close();
+  window.refreshCopies = () => findCopies();
+  $('copies').onclick = () => { drawer(false); copies.showModal(); findCopies(); };
+  findCopies(true);
 })();

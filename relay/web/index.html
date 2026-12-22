@@ -26,6 +26,8 @@
  </button>
  <button id="fresh" class="outline">＋ New conversation</button>
  <button id="moveChat" aria-haspopup="dialog" hidden>Move this chat to another computer</button>
+ <button id="protectChat" aria-haspopup="dialog" hidden>Protect this chat</button>
+ <button id="copies" aria-haspopup="dialog" hidden>Recovery copies</button>
  <span class="label">Recent conversations</span>
  <nav id="list" aria-label="History"></nav>
  <footer><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v3M7 20h10"/></svg><div><b id="host"></b><br><small>Private · Tailscale</small></div>
@@ -43,6 +45,7 @@
  <div class="dock">
   <button id="pending" hidden></button>
   <div id="notice" role="alert" hidden></div>
+  <div id="coverage" class="small-note" hidden></div>
   <button id="alternate" class="primary" hidden></button>
   <button id="openMoved" class="primary" hidden>Continue on destination</button>
   <form id="compose">
@@ -92,25 +95,39 @@
 </dialog>
 <dialog id="moveDialog" class="explorer" aria-labelledby="moveTitle">
  <div class="bar"><strong id="moveTitle">Move this chat</strong>
-  <button id="moveClose" aria-label="Close move">×</button></div>
+  <button id="moveClose" aria-label="Close dialog">×</button></div>
  <div class="entries">
+  <p id="protectionTerms" class="dim" hidden>Keep sending recent messages, checks, tracked changes and the
+   selected new files after each confirmed turn. Check for sensitive content first. The standby must be
+   online to send. Recovery is automatic after a confirmed outage. Unfinished actions pause it.</p>
   <label for="moveHost">Destination computer</label>
   <select id="moveHost"></select>
   <label for="moveProject">Clean checkout at the same commit</label>
   <select id="moveProject"></select>
   <div class="dim" id="moveLocation"></div>
-  <div class="dim">Missing a project? Open it on the other computer first, then reopen Move here.</div>
+  <div id="witnessGroup" hidden>
+   <label for="witness">Third computer to confirm an outage</label>
+   <select id="witness"></select>
+  </div>
+  <div class="dim">Missing a project? Open it on the other computer first, then reopen this dialog.</div>
   <div id="moveSummary"></div>
   <div id="moveChoices"></div>
   <details id="moveDetails" hidden><summary>Review chat context and checks</summary>
    <div id="moveContext"></div></details>
-  <p class="dim">A separate worktree will open on the other computer. This chat becomes
+  <p id="moveTerms" class="dim">A separate worktree will open on the other computer. This chat becomes
    read-only here. Models and permissions come from the destination. Check dependencies
    there before continuing.</p>
  </div>
  <div id="moveHint" class="small-note" role="status"></div>
  <div class="bar"><button id="moveCancel">Cancel</button>
   <button id="moveConfirm" class="primary" disabled>Move chat</button></div>
+</dialog>
+<dialog id="recoveryDialog" class="explorer" aria-labelledby="recoveryTitle">
+ <div class="bar"><strong id="recoveryTitle">Recovery copies</strong>
+  <button id="closeCopies" aria-label="Close recovery">×</button></div>
+ <div class="entries" id="recoveryList" aria-live="polite"></div>
+ <p class="small-note">Only confirmed changes through the time shown are available. Drafts, attachments
+  and later work may be missing. A recovered chat starts with local settings on your next message.</p>
 </dialog>
 <dialog id="browser" class="explorer" aria-labelledby="fileTitle">
  <div class="bar">

@@ -47,23 +47,29 @@ Require the same patch and checks, including a new asset. Disconnect at each ste
 dirty target, mismatched base, missing input or conflicting filename without overwriting work.
 A move needs both computers. It cannot rescue an offline source retroactively.
 
-## 3. Survive a host outage — planned
+## 3. Survive a host outage — available for protected chats
 
-Deliver access separately from execution. First let the phone open another verified Web host
-when the preferred host is down. Preserve per-host identity checks. A single stable address
-needs an independently available routing mechanism. Keep the individual links as a fallback.
+[Protect this chat](WEB.md#protect-a-chat) is optional. Access to another Web host is independent
+of conversation recovery. A browser that previously verified another host can open its home page
+when the original is down. Each computer still authenticates the visitor. Keep the individual
+links for a new browser, a disabled service worker or an unavailable alternate.
 
-For explicitly enabled projects, replicate verified checkpoints before a failure. Show the
-latest replicated time and any work that may be missing. Only resume from an acknowledged
-checkpoint with a matching workspace. Replicas remain read-only until an independent authority
-can grant exclusive ownership and prevent the previous owner from acting. Two disconnected
-computers and a timeout cannot establish that guarantee.
+The source sends the selected project changes and recent context to one designated standby.
+Before each follow-up, Web and F1 must reserve that turn on the standby. A reservation survives
+a restart and never expires. Only a verified replacement copy for that turn releases it for
+recovery. A changed base, missing required input or uncertain result pauses recovery.
 
-**Release test.** Isolate the owner during a file edit, model request and publication. Restore
-both sides in different orders. Require at most one authorized executor, no duplicated charges
-or publications and a visible hold for every uncertain effect. Reconcile external receipts
-before retrying. If an operation cannot enforce ownership or confirm its result, pause it for
-review. Never promise recovery of unsaved tokens, processes or changes beyond the checkpoint.
+After observing an outage for at least 30 seconds, the standby asks a third computer to check
+the source independently. That witness receives no chat or files. The standby serializes claims,
+reservations and retirement in its local store. It verifies a separate worktree before claiming
+a ready copy and reopening it once. The original stays locked when it returns. This requires
+intact storage and updated software on the participating computers. Keep a single Web service
+for each host. Never duplicate or roll back its ownership records.
+
+**Release test.** Disconnect during an edit, model request or publication and restart in both
+orders. Require a visible hold and no automatic replay. Check external receipts before retrying.
+For an idle chat, verify the latest confirmed copy, file exclusions and the original lock.
+Recovery never migrates a running process, partial output or unconfirmed changes.
 
 ## Design references
 

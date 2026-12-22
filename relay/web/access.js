@@ -6,7 +6,8 @@
 
   function offer(origin) {
     if (!origin || !disconnected || document.hidden) return;
-    const link = origin + '/?alternate=1';
+    const pair = chat?.protection;
+    const link = origin + '/?alternate=1' + (pair && origin === 'https://' + pair.to ? '#standby=' + pair.pair : '');
     // Never abandon a composer, file selection or unacknowledged request, even in another chat.
     const dirty = sending || retry || $('prompt').value || $('upload').files.length || contextFiles.length ||
       [...drafts.values()].some(([text, files, pending, selected]) =>

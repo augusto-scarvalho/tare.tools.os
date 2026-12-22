@@ -48,6 +48,47 @@ def test_only_an_authenticated_health_probe_is_readable_from_the_configured_peer
         assert b'Access-Control-Allow-Origin' not in request(path, READ+[origin])[1]
 
 
+def test_service_worker_redirects_only_failed_home_navigations_to_verified_peers():
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node.js is needed for the Web service worker')
+    module = Path(web_console.__file__).parent/'web'/'sw.js'
+    setup = r"""
+        const assert = require('node:assert/strict'), handlers = {}, probes = [];
+        global.self = {location:new URL('https://primary.test.ts.net/sw.js'),
+            addEventListener: (name, cb) => handlers[name] = cb};
+        const backup = 'https://backup.test.ts.net:8443';
+        global.caches = {open: async () => ({match: async () => ({json: async () =>
+            ['https://other.test2.ts.net', 'http://plain.test.ts.net', 'https://wrong.test.ts.net', backup]})})};
+        let status = 403;
+        global.fetch = async request => {
+            if (typeof request !== 'string') return {status};
+            probes.push(request);
+            return {ok:true, json:async () => ({service:request.startsWith(backup) ? 'tare-web' : 'unknown', version:1})};
+        };
+        global.Response = {redirect: (url, status) => ({url, status})};
+    """
+    checks = r"""
+        function navigate(path, method='GET') {
+            let result;
+            handlers.fetch({request:{mode:'navigate',method,url:self.location.origin+path},
+                respondWith: task => result = task});
+            return result;
+        }
+        (async () => {
+            assert.equal((await navigate('/')).status, 403);
+            status = 502;
+            assert.equal(navigate('/action','POST'), undefined);
+            assert.equal(navigate('/?alternate=1'), undefined);
+            assert.equal(navigate('/bootstrap'), undefined);
+            assert.deepEqual(probes, []);
+            assert.deepEqual(await navigate('/'), {url:backup+'/?alternate=1', status:302});
+            assert.deepEqual(probes, ['https://wrong.test.ts.net/web-info',backup+'/web-info']);
+        })().catch(error => {console.error(error); process.exitCode = 1;});
+    """
+    subprocess.run([node, '-'], input=(setup+module.read_text('utf-8')+checks).encode(), check=True, timeout=25)
+
+
 def test_idle_stream_reports_only_selected_chat_saves(tmp_path, monkeypatch):
     root = tmp_path/'project'
     root.mkdir()

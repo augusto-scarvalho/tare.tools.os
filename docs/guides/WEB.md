@@ -74,6 +74,27 @@ when shown, otherwise retry the same move. A prepared worktree may remain after 
 interruption. Leave it intact while retrying. The destination can open the chat only after
 the source releases it. A lost acknowledgement cannot create a second chat.
 
+## Protect a chat
+
+Open Web on all three computers. Each must list both others under **Computers**. Use the
+[same Git setup and limits as a move](#move-a-chat). Leave the Web services running.
+
+1. In the sidebar of a finished chat, choose **Protect this chat**. Pick the standby, its
+   clean checkout and a third computer to confirm outages.
+2. Review the preview and select the new files to include. **Enable protection** authorizes
+   future copies of recent messages, checks, tracked changes and those selected paths after
+   confirmed turns. Other new files stay local. Check for sensitive content before enabling.
+3. Check **Last copy** and the excluded file count. The standby must be online to send another
+   message in Web or F1. Use **Stop protection** with both computers online to retire an
+   unused copy before changing the Git base, file selection or destination.
+
+If the original goes down, a previously connected browser can open another verified computer.
+A draft stays in its tab. Use the offered link to open a separate tab. On the standby, see
+**Recovery copies**. After [independent confirmation](CONVERSATION_RESILIENCE.md) the recovered
+chat opens in a separate worktree. Send a message to start locally. Enable protection again
+there if needed. If recovery is paused, reconnect the original and check the last action and
+its receipts before retrying. An unprotected chat stays on its original computer.
+
 ## Work across devices
 
 - Choose a project, then a recent conversation or **New conversation**. The model and reasoning controls apply to new conversations only. Attach up to eight supported files totaling 8 MiB with **+** and include a message.

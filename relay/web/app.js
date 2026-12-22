@@ -38,8 +38,10 @@ function controls() {
   const connected = online && !!chat && !sending;
   const elsewhere = chat?.continuity === 'BUSY';
   const moved = chat?.moved;
-  const busy = !!live.id || chat?.pending || chat?.terminalDraft || !!moved;
-  $('moveChat').hidden = !chat?.session || !!moved;
+  const protectedElsewhere = ['claimed','opened'].includes(chat?.protection?.phase);
+  const busy = !!live.id || chat?.pending || chat?.terminalDraft || !!moved ||
+    !!(chat?.protection && chat.protection.phase !== 'ready');
+  $('moveChat').hidden = !chat?.session || !!moved || !!chat?.protection;
   $('moveChat').disabled = !connected || !!busy;
   $('openMoved').hidden = !moved;
   $('openMoved').disabled = !connected;
@@ -52,6 +54,7 @@ function controls() {
   $('link').textContent = online ? 'Connected' : 'Reconnecting';
   $('link').className = online ? 'online' : 'offline';
   window.hostAccess?.(online);
+  window.protectionControls?.(connected);
   $('hint').textContent = !online ? 'Waiting for the host. Your draft stays here.' :
     sending && $('upload').files.length ? 'Preparing attachments on the host…' :
     current() ? 'You can close this page. Work continues on the host.' :
@@ -72,7 +75,7 @@ function controls() {
   $('stop').disabled = !connected;
   $('send').hidden = !!current();
   $('send').disabled = !connected || !!busy || !$('prompt').value.trim();
-  $('prompt').readOnly = sending || !!moved;
+  $('prompt').readOnly = sending || !!moved || protectedElsewhere;
   $('project').disabled = $('attach').disabled = sending || !config;
   $('pending').hidden = !live.id || !!current();
   $('pending').textContent = live.question ? 'Decision needed · Open conversation' : 'Work in progress · View';
@@ -291,7 +294,8 @@ function attachment(file) {
   });
 }
 async function send(action) {
-  if (!online || sending || !chat || live.id || chat.pending || chat.terminalDraft || chat.moved) return;
+  if (!online || sending || !chat || live.id || chat.pending || chat.terminalDraft || chat.moved ||
+      (chat.protection && chat.protection.phase !== 'ready')) return;
   sending = true;
   controls();
   message();
@@ -356,7 +360,7 @@ $('resume').onclick = () => send('resume');
 $('stop').onclick = () => control({action: 'stop', id, invocation: live.invocation});
 $('fresh').onclick = () => openChat('');
 $('pending').onclick = () => openChat(live.id);
-$('menu').onclick = () => drawer(true);
+$('menu').onclick = () => { drawer(true); window.refreshCopies?.(); };
 $('close').onclick = $('shade').onclick = () => drawer(false);
 document.onkeydown = event => { if (event.key === 'Escape') drawer(false); };
 document.onvisibilitychange = () => { if (config && !document.hidden) refresh(); };

@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Choose a standby and an independent outage witness in Web. Review the last
+  confirmed copy, follow recovery and keep the original chat read-only.
+
 - Reserve a protected chat turn durably on its standby before Web or F1 can
   launch it. Keep uncertain turns blocked across disconnects and restarts.
 
