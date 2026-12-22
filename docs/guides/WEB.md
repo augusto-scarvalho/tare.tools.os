@@ -49,8 +49,23 @@ HTTPS identity check. The first host never proxies requests for the second.
 - Choose a project, then a recent conversation or **New conversation**. The model and reasoning controls apply to new conversations only. Attach up to eight supported files totaling 8 MiB with **+** and include a message.
 - Reopen an existing conversation to see its history without starting a model. Send a follow-up or use **Resume** to continue an interrupted session without a new message. Use **Stop** to request cancellation. Earlier changes can remain.
 - Read the plan, paths and checks before granting one-time approval. Use **Review** after a turn for recorded file edits and checks. Missing evidence does not imply success. Notifications are opt-in while the page stays connected. Browser drafts live only in the tab.
-- Use the terminal for slash commands, unfinished terminal drafts, sessions with an unrestricted terminal, multi-project sessions, non-chat workflows and recovery after a host crash. A desktop GUI check, a request to leave the sandbox or blanket command access cannot be granted here. Decline or stop and review locally.
-- One web turn runs per project. Switch devices by reopening the conversation. Refresh F1 after a web turn before writing from the terminal.
+- Use the terminal for slash commands, unfinished terminal drafts, sessions with an unrestricted terminal, multi-project sessions and non-chat workflows. A desktop GUI check, a request to leave the sandbox or blanket command access cannot be granted here. Decline or stop and review locally.
+- One web turn runs per project. Switch devices by reopening the conversation. Open a running Web chat in F1 to follow its reply without losing what you type while waiting.
+
+### Continue a chat on the same computer
+
+Open the same project and conversation on the computer that started it. **Running on host**
+means another process still holds the conversation or session. The visible tab checks for the
+answer. You can type while you wait. Handle approvals and cancellation where the turn started.
+
+If the agent finished but the interface closed before saving the answer, Web can show the
+verified reply. Opening the chat starts no model and changes no history. The next accepted
+message or **Resume** saves the recovered reply first. Reopening in F1 also saves it.
+**Unconfirmed** means the result could not be verified. Check the session in F1 on that host
+before continuing. A saved terminal draft stays in the terminal.
+
+The original computer and its storage must be available. See the
+[continuity plan](CONVERSATION_RESILIENCE.md) for the boundaries of this release.
 
 ## Review files in a chat
 
