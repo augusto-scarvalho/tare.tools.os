@@ -44,6 +44,39 @@ da sua conta. Uma nova aba só é oferecida quando o destino responde como TARE.
 seus próprios projetos, credenciais e histórico. O rascunho fica na aba original. O destino verifica sua
 identidade pelo próprio HTTPS, sem passar as mensagens pelo primeiro computador.
 
+## Mover uma conversa
+
+Os dois computadores precisam estar online, com a Web atualizada e cada um na lista
+`--node` do outro. Abra o projeto nos dois antes. O destino precisa de uma cópia Git
+sem alterações, no mesmo commit e com a mesma origem (ou ambas sem origem). A área
+compartilhada deve incluir a pasta `_worktrees` ao lado do projeto.
+
+1. Termine o turno atual e resolva os rascunhos. Abra o menu lateral de conversas e escolha
+   **Move this chat to another computer**.
+2. Escolha o computador e o projeto. Confira a pasta, as alterações e o trecho da conversa.
+   Marque cada arquivo novo que quiser levar. Um arquivo citado como contexto no último
+   pedido precisa estar disponível.
+3. Toque em **Move chat**. O destino abre uma área de trabalho Git separada, sem branch
+   ativa. Continue ali ou abra o projeto recebido pelo F1. A próxima mensagem inicia uma
+   sessão local com o modelo, as permissões e os limites do destino. A mudança em si não
+   chama o modelo.
+
+A prévia inclui até 12 mensagens recentes (8 KiB de texto), resultados de verificações,
+edições e exclusões em arquivos rastreados. A branch e a seleção para commit ficam na
+origem. Arquivos novos exigem seleção explícita, inclusive os já preparados para commit.
+O limite é de 128 arquivos alterados e 5 MiB de conteúdo selecionado. Arquivos ignorados,
+anexos, registros de ferramentas, credenciais armazenadas e aprovações ficam na origem.
+Confira se há dados sensíveis no texto e nas alterações antes de enviar. A detecção de
+nomes de credenciais e formatos comuns de tokens não identifica todos os segredos.
+No destino, anexe novamente o que precisar, confira as dependências e rode os testes.
+
+A transferência aceita conversas de um projeto com o turno concluído. Use repositórios
+sem submódulos, links simbólicos ou filtros Git personalizados. A origem mantém os arquivos
+e a conversa em modo de leitura. Se a conexão cair, reabra a origem. Use **Continue on**
+quando aparecer ou repita a mesma transferência. Uma área preparada pode permanecer no
+destino após uma interrupção. Preserve-a durante a nova tentativa. A conversa só abre no
+destino após a liberação na origem. Perder a confirmação não cria outra conversa.
+
 ## Trabalhar em vários dispositivos
 
 - Escolha um projeto e uma conversa recente ou **New conversation**. Modelo e raciocínio só mudam em conversas novas. Use **+** para anexar até oito arquivos compatíveis, somando até 8 MiB, e inclua uma mensagem.
