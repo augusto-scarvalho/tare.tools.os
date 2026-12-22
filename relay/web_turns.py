@@ -10,7 +10,7 @@ import threading
 from uuid import uuid4
 
 from compute_plane.native_journal import custody_lock, regular
-from . import (command_permission, console_demand, conversation_permissions, model_choices,
+from . import (command_permission, console_demand, console_recovery, conversation_permissions, model_choices,
                native_activity, project_graph, project_permissions, relay_mesh)
 from .console_backend import Backend, Selection, command, saved_selection
 from .console_output import observe_process
@@ -114,6 +114,36 @@ def upload(root, files):
     return records(tuple(refs)), str(store.root)
 
 
+def continuity(value):
+    """Project the outstanding turn from local receipts. Never dispatch or checkpoint on read."""
+    pending = console_recovery.pending(value)
+    if pending is None:
+        return None, None
+    _, event = pending
+    snapshot = value['snapshot']
+    if (event['kind'] != 'execution_requested' or event['selection']['mode'] != 'session'
+            or not snapshot.get('assistant_session')
+            or event['selection'].get('session') != snapshot['assistant_session']):
+        return 'UNKNOWN', None
+    try:
+        session_path(snapshot)
+        observation = console_recovery.observe(value, web=True)
+        reply = console_recovery.assistant_reply(snapshot, observation)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return 'UNKNOWN', None
+    if not reply:
+        return ('BUSY' if observation['state'] == 'BUSY' else 'UNKNOWN'), None
+    snapshot['assistant_history'] = native_activity.retained_history([*snapshot['assistant_history'], reply])
+    snapshot['last_result'] = console_demand.result_summary(observation['result'])
+    return 'RECOVERED', dict(observation, result=snapshot['last_result'])
+
+
+def terminal_draft(snapshot):
+    selected = snapshot['selection']
+    return bool(snapshot.get('message_draft') or selected.get('prompt', '').strip()
+                or any(selected.get(k) for k in ('context_paths', 'attachments', 'folder_note')))
+
+
 def resume_selection(snapshot, root):
     session = session_path(snapshot)
     with custody_lock(session):
@@ -122,9 +152,6 @@ def resume_selection(snapshot, root):
     if {Path(p).resolve() for p in config['repositories'].values()} != {root} or config.get('terminal'):
         raise ValueError('Use the terminal for multi-project sessions or unrestricted terminals.')
     selected = saved_selection(snapshot['selection'])
-    if (selected.prompt.strip() or snapshot.get('message_draft') or selected.context_paths
-            or selected.attachments or selected.folder_note):
-        raise ValueError('Finish the saved draft in the terminal first.')
     selected.mode, selected.session = 'session', str(session)
     return selected
 
@@ -259,10 +286,17 @@ class Conversations:
 
     def view(self, root, identity):
         value = conversation(root, identity)
+        state = None
+        if console_recovery.pending(value):
+            try:
+                state = 'BUSY' if console_demand.has_writer(identity) else continuity(value)[0]
+            except (ValueError, OSError):
+                state = 'UNKNOWN'
         snap = value['snapshot']
         return {'revision': value['revision'], 'messages': messages(snap['assistant_history']),
                 'session': bool(snap.get('assistant_session')), 'status': (snap.get('last_result') or {}).get('status'),
-                'pending': value['events'][-1]['kind'] == 'execution_requested'}
+                'continuity': state, 'pending': state in ('BUSY', 'UNKNOWN'),
+                'terminalDraft': terminal_draft(snap)}
 
     def live(self, root):
         with self.lock:
@@ -302,16 +336,17 @@ class Conversations:
             if root in self.active or (value['revision'] if value else 0) != revision:
                 raise ValueError('Project busy or conversation changed. Refresh before sending.')
             checkpoint = lease.enter_context(console_demand.writer(identity, root, relay_mesh.RELAY_ROOT))
+            state, recovery = continuity(value) if value else (None, None)
+            if state in ('BUSY', 'UNKNOWN'):
+                raise ValueError('Unfinished turn. Check again before continuing.')
             snapshot = value['snapshot'] if value else dict(
                 interface_mode='assistant', assistant_history=[], entry_history=[], entry_questions=[],
                 entry_proposal=None, entry_selection=None, message_draft='', order_draft={})
             resume = bool(snapshot.get('assistant_session'))
-            if value and value['events'][-1]['kind'] == 'execution_requested':
-                raise ValueError('Unfinished turn. Reconcile it in the terminal first.')
+            if value and terminal_draft(snapshot):
+                raise ValueError('Finish the saved draft in the terminal first.')
             if resume:
                 selection = resume_selection(snapshot, root)
-            elif value and snapshot['selection'].get('prompt'):
-                raise ValueError('Finish the saved draft in the terminal first.')
             else:
                 selection = new_selection(root, data.get('model'), data.get('effort', 'default'))
             if not prompt and (not resume or files or data.get('action') != 'resume'):
@@ -326,6 +361,11 @@ class Conversations:
             selection.context_root = str(root) if selection.context_paths else ''
             selection.prompt = prompt
             args = command(selection, resume, assistant=True)
+            if recovery:
+                # Recheck under the same demand lease as the new request. A stale tab
+                # or an invalid follow-up cannot consume another console's result.
+                saved = checkpoint(revision, 'session_reconciled', snapshot, recovery)
+                revision = saved['revision']
             invocation = uuid4().hex
             args[1:1] = ['--invocation-id', invocation]
             if not prompt:

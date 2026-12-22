@@ -7,7 +7,7 @@ import threading
 import time
 
 import pytest
-from textual.widgets import Select
+from textual.widgets import Select, TextArea
 
 from relay import console_demand, conversation_permissions, relay_mesh, web_turns
 from relay.native_console import WorkConsole
@@ -106,6 +106,34 @@ def test_detached_turn_one_writer_retry_and_terminal_reopen(host):
     assert '--resume-interrupted-model' in calls[2] and '--follow-up' not in calls[2]
 
 
+def test_f1_follows_active_web_turn_without_overwriting_the_composer(host):
+    from test_console_demand import Backend, open_saved
+    server, root, calls, gate = host
+    identity = server.start(root, FIRST)['id']
+    until(lambda: calls)
+
+    async def follow():
+        backend = Backend()
+        app = WorkConsole(root, backend=backend, initial_mode='assistant')
+        async with app.run_test(size=(140, 52)) as pilot:
+            await app.workers.wait_for_complete()
+            await open_saved(app, identity)
+            await app.workers.wait_for_complete()
+            assert app.demand_revision == 1 and 'Running on Web' in str(app.query_one('#status').render())
+            prompt = app.query_one('#prompt', TextArea)
+            prompt.load_text('Add a week view')
+            gate.set()
+            deadline = time.monotonic()+5
+            while app.demand_revision == 1 and time.monotonic() < deadline:
+                await pilot.pause(.05)
+            assert app.demand_revision == 2 and app.assistant_history[-1]['body'] == 'Done!'
+            assert prompt.text == 'Add a week view' and not backend.calls
+            assert app.last_result['status'] == 'PROPOSED'
+
+    asyncio.run(follow())
+    assert len(calls) == 1 and server.view(root, identity)['revision'] == 2
+
+
 def test_scoped_approval_and_stale_question(host):
     server, root, calls, gate = host
     identity = server.start(root, FIRST)['id']
@@ -185,7 +213,8 @@ def test_project_references_reach_the_agent_once_and_keep_reopened_session_clean
     assert calls[1][calls[1].index('--follow-up')+1] == 'Summarize.'
 
 
-def test_real_agent_process_reuses_session_with_loopback_provider(tmp_path, monkeypatch):
+@pytest.mark.parametrize('lose_checkpoint', [False, True])
+def test_real_agent_process_reuses_session_with_loopback_provider(tmp_path, monkeypatch, lose_checkpoint):
     import native_stream_fixture as wire
     from test_native_agent import deployment
     project = tmp_path/'workspace'
@@ -210,12 +239,30 @@ def test_real_agent_process_reuses_session_with_loopback_provider(tmp_path, monk
             return selected
 
         monkeypatch.setattr(web_turns, 'new_selection', local)
+        if lose_checkpoint:
+            # The child persisted the outcome but the UI never recorded its reply.
+            finish = web_turns.Turn.finish
+
+            def interrupted(turn, args):
+                turn.checkpoint = lambda *args: None
+                finish(turn, args)
+
+            monkeypatch.setattr(web_turns.Turn, 'finish', interrupted)
         first = host.start(project, dict(FIRST, prompt='Give a greeting.'))
         until(lambda: not host.active)
+        if lose_checkpoint:
+            monkeypatch.setattr(web_turns.Turn, 'finish', finish)
+            host = web_turns.Conversations([project])
         saved = host.view(project, first['id'])
         assert saved['status'] == 'PROPOSED', saved
-        host.start(project, dict(**first, prompt='Repeat it.', request='e'*32, revision=saved['revision']))
+        assert saved['revision'] == (1 if lose_checkpoint else 2)
+        assert saved['messages'][-1]['text'] and len(requests) == 1
+        follow = dict(**first, prompt='Repeat it.', request='e'*32, revision=saved['revision'])
+        host.start(project, follow)
         until(lambda: not host.active)
         final = host.view(project, first['id'])
         assert final['status'] == 'PROPOSED' and final['revision'] == 4
+        assert host.start(project, follow) == first
+        assert [m['text'] for m in final['messages'] if m['kind'] == 'assistant'] == [
+            saved['messages'][-1]['text'], final['messages'][-1]['text']]
         assert len(requests) == 2

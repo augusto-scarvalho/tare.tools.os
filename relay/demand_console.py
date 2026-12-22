@@ -305,16 +305,60 @@ class DemandConsole:
         except Exception as exc:
             self.set_status('Cannot reopen demand: '+str(exc))
 
+    def follow_web_turn(self, value):
+        """Return True while Web owns this request or another console changed it."""
+        if console_demand.has_writer(value['id']):
+            self.set_status('Running on Web. The reply will appear here. Make decisions in the browser.')
+
+            def check_again():
+                if self.demand_state is value:
+                    self.reconcile_demand()
+
+            self.set_timer(1, check_again)
+            return True
+        latest = console_demand.read(value['id'], value['root'], relay_mesh.RELAY_ROOT)
+        if latest['revision'] == value['revision']:
+            return False  # The driver exited without a final checkpoint. Check its receipts.
+        snap = latest['snapshot']
+        if (latest['revision'] != value['revision'] + 1
+                or latest['events'][-1]['kind'] not in ('execution_observed', 'execution_unobserved')
+                or snap.get('assistant_session') != self.assistant_session
+                or snap.get('interface_mode') != 'assistant'):
+            self.set_status('Conversation changed. Reopen it in F1 before continuing.')
+            return True
+        # Only refresh the transcript. Keep the live composer, attachments and context.
+        self.demand_state, self.demand_revision = latest, latest['revision']
+        self.last_result = snap['last_result']
+        self.assistant_history = snap['assistant_history']
+        output = self.query_one('#output')
+        output.clear()
+        for message in self.assistant_history:
+            output.write(message)
+        self.stage_options(latest)
+        self.query_one('#demand-status').update('Demand '+self.demand_id[:8]+' · '+console_demand.guidance(latest))
+        self.set_status('Web turn finished.')
+        return False
+
     @work(exclusive=True, group='demand-recovery')
     async def reconcile_demand(self):
         if self.busy or not self.demand_state or not self.query_one_optional('#root'):
             return
-        from .console_recovery import observe
+        from .console_recovery import assistant_reply, observe, pending
         identity, revision = self.demand_id, self.demand_revision
         try:
             selected = self.selection()
         except NoMatches:
             return  # The screen may already be dismantling its controls.
+        request = pending(self.demand_state)
+        if selected.mode == 'assistant' and request and (request[1].get('detail') or {}).get('web_request'):
+            try:
+                if (Path(selected.root).resolve() != Path(self.demand_state['root']).resolve()
+                        or self.follow_web_turn(self.demand_state)):
+                    return
+                revision = self.demand_revision
+            except Exception as exc:
+                self.set_status('Cannot refresh the Web turn: '+str(exc))
+                return
         observation = await asyncio.to_thread(observe, self.demand_state)
         try:
             current = self.selection()
@@ -337,6 +381,11 @@ class DemandConsole:
             self.set_status(observation['reason'])
             return
         previous = self.last_result
+        reply = assistant_reply(self.demand_state['snapshot'], observation) if selected.mode == 'assistant' else None
+        if reply:
+            previous_history, omitted = self.assistant_history, getattr(self, 'assistant_history_omitted', 0)
+            self.last_result = result
+            self.remember_message(reply)
         previous_order = self.order_snapshot()
         if observation.get('operation') in {'work_order_requested', 'work_replacement_requested', 'graph_patch_requested'} and result:
             from graph_backlog.jsonutil import sha256_canonical
@@ -358,12 +407,16 @@ class DemandConsole:
             self.checkpoint(kind, detail)
         except Exception as exc:
             self.last_result = previous
+            if reply:
+                self.assistant_history, self.assistant_history_omitted = previous_history, omitted
             self.restore_order(previous_order)
             self.restore_selection(selection_before)
             self.set_status('Recovery observation could not be saved: '+str(exc))
             return
         if result:
-            if 'operation' in observation:
+            if reply:
+                self.query_one('#output').write(reply)
+            elif 'operation' in observation:
                 self.say(json.dumps(result, ensure_ascii=False, indent=2), literal=True)
             elif observation['mode'] in {'parallel', 'research', 'sequence', 'synthesis'}:
                 from importlib import import_module

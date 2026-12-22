@@ -4,6 +4,10 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Keep a pending chat visible across Web and F1. Recover a finished local reply from
+  its exact invocation receipt, preserve terminal drafts and block unconfirmed follow-ups
+  even after a later draft or recovery check.
+
 - Wait for the memory panel to finish saving before its TUI test checks the stored note
   on slower Windows runners.
 
