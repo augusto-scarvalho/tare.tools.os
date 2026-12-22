@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Keep an open Web chat in sync when F1 starts or finishes a turn, saves
+  a draft or clears it. Preserve the browser's unsent text across updates.
+
 - Let the Web host queue an entire page load when Tailscale Serve requests
   scripts and styles together, reducing missing controls on a cold start.
 

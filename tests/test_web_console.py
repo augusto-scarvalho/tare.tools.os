@@ -4,11 +4,12 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import threading
 from types import SimpleNamespace
 
 import pytest
 
-from relay import native_installation, web_console
+from relay import console_demand, native_installation, relay_mesh, web_console
 
 READ = ['Host: device.test.ts.net', 'Tailscale-User-Login: owner@example.org', 'X-Forwarded-Proto: https']
 WRITE = READ + ['Origin: https://device.test.ts.net', 'X-Tare-Token: token', 'Content-Type: application/json']
@@ -22,8 +23,9 @@ def request(path, headers, body=None, *, project='fixture'):
     client = SimpleNamespace(makefile=lambda *args: BytesIO(raw.encode()+body),
                              settimeout=lambda n: None, sendall=sent.write)
     console = SimpleNamespace(catalog=lambda: {'models': []}, root=lambda key: {'0': project}[key],
-                              start=lambda root, data: {'id': 'test'})
-    server = SimpleNamespace(console=console, token='token', domain='device.test.ts.net', login='owner@example.org')
+                              start=lambda root, data: {'id': 'test'}, live=lambda root: {})
+    server = SimpleNamespace(console=console, token='token', domain='device.test.ts.net', login='owner@example.org',
+                             streams=threading.BoundedSemaphore(1))
     web_console.Handler(client, ('127.0.0.1', 42), server)
     head, content = sent.getvalue().split(b'\r\n\r\n', 1)
     return int(head.split()[1]), head, content
@@ -32,6 +34,93 @@ def request(path, headers, body=None, *, project='fixture'):
 def test_web_listener_can_queue_a_cold_page_load():
     # Serve may forward all uncached assets before the listener accepts the first one.
     assert web_console.Server.request_queue_size >= len(web_console.STATIC)
+
+
+def test_idle_stream_reports_only_selected_chat_saves(tmp_path, monkeypatch):
+    root = tmp_path/'project'
+    root.mkdir()
+    monkeypatch.setenv('TARE_STORAGE_ROOT', str(tmp_path/'storage'))
+    monkeypatch.setattr(relay_mesh, 'RELAY_ROOT', tmp_path/'control')
+
+    def save(identity=None, revision=0, prompt=''):
+        snapshot = dict(interface_mode='assistant', assistant_history=[],
+                        selection=dict(root=str(root), prompt=prompt))
+        return console_demand.save(identity, revision, root, relay_mesh.RELAY_ROOT, 'draft_saved', snapshot)['id']
+
+    selected = save()
+    other = save()
+    steps = iter([lambda: None, lambda: save(other, 1), lambda: save(selected, 1, 'private draft'),
+                  lambda: None, lambda: save(selected, 2)])
+
+    def advance(_):
+        step = next(steps, None)
+        if step is None:
+            raise ConnectionResetError()
+        step()
+
+    monkeypatch.setattr(web_console, 'time', SimpleNamespace(sleep=advance))
+    url = '/events?project=0&id='+selected
+    assert request(url, READ, project=tmp_path)[0] == 409
+    status, _, body = request(url, READ, project=root)
+    assert status == 200
+    assert body == b'data: {}\n\n'+2*b'event: checkpoint\ndata: {}\n\n'
+
+
+def test_idle_web_follows_terminal_checkpoints_without_sending_or_losing_drafts():
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node.js is needed for the Web conversation controls')
+    module = Path(web_console.__file__).parent/'web'/'app.js'
+    setup = r"""
+        const assert = require('node:assert/strict');
+        const elements = {};
+        global.window = global.sessionStorage = {setItem() {}};
+        global.document = {getElementById: name => elements[name] ??= {close() {}, files: [], value: ''}};
+        global.fetch = () => new Promise(() => {}); // Leave the initial bootstrap pending.
+        global.EventSource = class {
+            constructor(url) { this.url = url; }
+            close() { this.closed = true; }
+            addEventListener(name, cb) { this[name] = cb; }
+        };
+    """
+    checks = r"""
+        (async () => {
+            const settle = () => new Promise(resolve => setImmediate(resolve));
+            const first = 'a'.repeat(32), second = 'b'.repeat(32);
+            config = {projects: {p:'Demo'}, locations: {p:'/demo'}};
+            drawer = drawList = showFiles = () => {};
+            render = () => controls();
+            let saved = {revision: 1}, actions = 0, reads = 0;
+            api = async path => {
+                if (path.startsWith('chat?')) { reads++; return saved; }
+                if (!path.startsWith('list?')) actions++;
+                return {rows:[]};
+            };
+            openChat(first, 'p');
+            const old = events;
+            openChat(second);
+            assert.ok(old.closed);
+            assert.equal(events.url, '/events?project=p&id=' + second);
+            events.onmessage({data:'{}'});
+            await settle();
+            $('prompt').value = 'Local follow-up';
+            const initial = reads;
+            old.checkpoint();
+            await settle();
+            assert.equal(reads, initial);
+            for (const update of [{pending:true, continuity:'BUSY'}, {messages:['answer']},
+                                  {terminalDraft:true}, {terminalDraft:false}]) {
+                saved = {revision: saved.revision + 1, ...update};
+                events.checkpoint();
+                await settle();
+                assert.deepEqual(chat, saved);
+                assert.equal($('send').disabled, !!(update.pending || update.terminalDraft));
+                assert.equal($('prompt').value, 'Local follow-up');
+            }
+            assert.equal(actions, 0);
+        })().catch(error => { console.error(error); process.exitCode = 1; });
+    """
+    subprocess.run([node, '-'], input=(setup+module.read_text('utf-8')+checks).encode(), check=True, timeout=20)
 
 
 def test_static_and_bootstrap_are_private():
