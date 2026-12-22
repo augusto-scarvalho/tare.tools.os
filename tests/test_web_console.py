@@ -25,6 +25,7 @@ def request(path, headers, body=None, *, project='fixture'):
     console = SimpleNamespace(catalog=lambda: {'models': []}, root=lambda key: {'0': project}[key],
                               start=lambda root, data: {'id': 'test'}, live=lambda root: {})
     server = SimpleNamespace(console=console, token='token', domain='device.test.ts.net', login='owner@example.org',
+                             nodes=[], origins=['https://backup.test.ts.net:8443'],
                              streams=threading.BoundedSemaphore(1))
     web_console.Handler(client, ('127.0.0.1', 42), server)
     head, content = sent.getvalue().split(b'\r\n\r\n', 1)
@@ -34,6 +35,58 @@ def request(path, headers, body=None, *, project='fixture'):
 def test_web_listener_can_queue_a_cold_page_load():
     # Serve may forward all uncached assets before the listener accepts the first one.
     assert web_console.Server.request_queue_size >= len(web_console.STATIC)
+
+
+def test_only_an_authenticated_health_probe_is_readable_from_the_configured_peer():
+    origin = 'Origin: https://backup.test.ts.net:8443'
+    header = b'Access-Control-Allow-Origin: https://backup.test.ts.net:8443'
+    assert header in request('/web-info', READ+[origin])[1]
+    assert b'https://backup.test.ts.net:8443/web-info' in request('/sw.js', READ)[1]
+    for headers in (READ, READ+[origin, origin], READ+[origin+'.other'], READ[:-1]+[origin]):
+        assert b'Access-Control-Allow-Origin' not in request('/web-info', headers)[1]
+    for path in ['/bootstrap', '/nodes', '/']:
+        assert b'Access-Control-Allow-Origin' not in request(path, READ+[origin])[1]
+
+
+def test_service_worker_redirects_only_failed_home_navigations_to_verified_peers():
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node.js is needed for the Web service worker')
+    module = Path(web_console.__file__).parent/'web'/'sw.js'
+    setup = r"""
+        const assert = require('node:assert/strict'), handlers = {}, probes = [];
+        global.self = {location:new URL('https://primary.test.ts.net/sw.js'),
+            addEventListener: (name, cb) => handlers[name] = cb};
+        const backup = 'https://backup.test.ts.net:8443';
+        global.caches = {open: async () => ({match: async () => ({json: async () =>
+            ['https://other.test2.ts.net', 'http://plain.test.ts.net', 'https://wrong.test.ts.net', backup]})})};
+        let status = 403;
+        global.fetch = async request => {
+            if (typeof request !== 'string') return {status};
+            probes.push(request);
+            return {ok:true, json:async () => ({service:request.startsWith(backup) ? 'tare-web' : 'unknown', version:1})};
+        };
+        global.Response = {redirect: (url, status) => ({url, status})};
+    """
+    checks = r"""
+        function navigate(path, method='GET') {
+            let result;
+            handlers.fetch({request:{mode:'navigate',method,url:self.location.origin+path},
+                respondWith: task => result = task});
+            return result;
+        }
+        (async () => {
+            assert.equal((await navigate('/')).status, 403);
+            status = 502;
+            assert.equal(navigate('/action','POST'), undefined);
+            assert.equal(navigate('/?alternate=1'), undefined);
+            assert.equal(navigate('/bootstrap'), undefined);
+            assert.deepEqual(probes, []);
+            assert.deepEqual(await navigate('/'), {url:backup+'/?alternate=1', status:302});
+            assert.deepEqual(probes, ['https://wrong.test.ts.net/web-info',backup+'/web-info']);
+        })().catch(error => {console.error(error); process.exitCode = 1;});
+    """
+    subprocess.run([node, '-'], input=(setup+module.read_text('utf-8')+checks).encode(), check=True, timeout=25)
 
 
 def test_idle_stream_reports_only_selected_chat_saves(tmp_path, monkeypatch):

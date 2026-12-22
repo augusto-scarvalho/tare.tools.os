@@ -23,7 +23,7 @@ def chain(directory):
     return list(reversed(paths))
 
 
-def _snapshot(root, project, terminal_connection=None):
+def _snapshot(root, project, terminal_connection=None, *, standby=None):
     from .native_review_checks import ensure_checks_quiescent
     from .native_messages import read_queue
     ensure_checks_quiescent(root)
@@ -32,6 +32,8 @@ def _snapshot(root, project, terminal_connection=None):
         raise ValueError('The saved conversation belongs to another project.')
     if state.get('continued_to'):
         raise ValueError('This conversation already continued in '+state['continued_to'])
+    if state.get('standby') != standby:
+        raise ValueError('Stop protection in Web before moving or switching this session.')
     records = NativeJournal(root/'journal.jsonl').snapshot().records
     events = [r.event() for r in records]
     if not events or events[0].get('session_id') != state['session_id']:

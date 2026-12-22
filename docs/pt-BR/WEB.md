@@ -77,6 +77,30 @@ quando aparecer ou repita a mesma transferência. Uma área preparada pode perma
 destino após uma interrupção. Preserve-a durante a nova tentativa. A conversa só abre no
 destino após a liberação na origem. Perder a confirmação não cria outra conversa.
 
+## Proteger uma conversa
+
+Abra a Web nos três computadores. Cada um precisa listar os outros dois em **Computers**.
+Use a [mesma configuração Git e os mesmos limites da transferência](#mover-uma-conversa).
+Mantenha os serviços Web em execução.
+
+1. Após concluir um turno, abra a barra lateral da conversa e escolha **Protect this chat**.
+   Selecione o computador reserva, a cópia limpa do projeto e uma terceira máquina para
+   confirmar quedas.
+2. Revise a prévia e escolha os arquivos novos. **Enable protection** autoriza cópias futuras
+   das mensagens recentes, verificações, alterações rastreadas e caminhos selecionados após
+   cada turno confirmado. Os demais arquivos novos ficam na origem. Confira se há conteúdo
+   sensível antes de ativar.
+3. Confira **Last copy** e a contagem de exclusões. O reserva precisa estar online para enviar
+   outra mensagem pela Web ou pelo F1. Antes de mudar a base Git, a seleção ou o destino, use
+   **Stop protection** com ambos online para descartar uma cópia ainda sem uso.
+
+Se a origem cair, um navegador já conectado pode abrir outra máquina verificada. Se houver
+rascunho, ele fica na aba original. Use o link oferecido para abrir outra aba. No computador
+reserva, consulte **Recovery copies**. Após a [confirmação independente](CONVERSATION_RESILIENCE.md),
+a conversa recuperada abre em uma área de trabalho separada. Envie uma mensagem para iniciar
+a sessão local e reative a proteção ali se quiser. Em caso de pausa, reconecte a origem e confira
+a última ação e seus registros antes de repetir. Conversas sem proteção ficam na origem.
+
 ## Trabalhar em vários dispositivos
 
 - Escolha um projeto e uma conversa recente ou **New conversation**. Modelo e raciocínio só mudam em conversas novas. Use **+** para anexar até oito arquivos compatíveis, somando até 8 MiB, e inclua uma mensagem.

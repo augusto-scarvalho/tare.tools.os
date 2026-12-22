@@ -24,6 +24,15 @@ def authority(domain, port):
     return domain if port == 443 else f'{domain}:{port}'
 
 
+def origins(names, host):
+    """Only the explicitly configured HTTPS peers, on this same tailnet."""
+    suffix = host.partition(':')[0].partition('.')[2]
+    if not suffix.endswith('.ts.net'):
+        return []
+    return ['https://'+authority(label+'.'+suffix, port) for label, port in map(endpoint, names)
+            if label != host.split('.')[0]]
+
+
 def available(domain, port):
     # No redirects, client cookies, credentials, proxying or user-supplied URLs.
     connection = HTTPSConnection(domain, port, timeout=2)

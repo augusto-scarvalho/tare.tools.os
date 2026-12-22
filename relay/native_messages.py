@@ -60,7 +60,10 @@ def enqueue(directory, text, *, message_id=None, project=None, attachments=(), a
         incoming['attachments'] = records(attachments)
     inbox = regular(directory/'messages'); inbox.mkdir(exist_ok=True)
     with custody_lock(inbox):
-        if read_json(directory/'native-agent.json', 1024*1024).get('continued_to'):
+        current = read_json(directory/'native-agent.json', 1024*1024)
+        if current.get('standby'):
+            raise ValueError('Wait for the protected turn to finish and send in Web or F1.')
+        if current.get('continued_to'):
             raise ValueError('This conversation changed provider. Send the message to its successor.')
         for record in journal_records(directory):
             event = record.event()

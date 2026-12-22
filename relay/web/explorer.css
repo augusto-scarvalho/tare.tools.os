@@ -89,6 +89,16 @@
 #branches .entry[aria-expanded=true]>.dim{transform:rotate(90deg)}
 .branch:not(:empty){border-left:1px solid #354843;margin-left:13px;padding-left:8px}
 .focus-folder{font-size:12px;padding:6px;color:var(--muted)}
+#coverage{padding:5px 0 9px;color:var(--bright);text-align:center}
+#recoveryDialog{width:min(94vw,510px);height:fit-content;max-height:85dvh;border-radius:14px}
+#recoveryDialog .small-note{padding:12px 18px 16px;margin:0;line-height:1.55}
+#protectionTerms{margin:0 0 12px;line-height:1.5}
+#recoveryList{padding:10px 18px;overflow:auto;flex:0 1 auto;overflow-wrap:anywhere}
+#recoveryList b{display:block;margin-top:12px}
+#recoveryList p{margin:5px 0 10px}
+#protectChat,#copies{color:var(--bright);padding:10px 0}
+#alternate{width:100%;margin:6px 0}
+#witnessGroup[hidden]{display:none}
 #files{max-height:14dvh;overflow:auto}
 .chip{margin:3px 4px;padding:5px 9px;font-size:12px;background:#263a34;color:var(--bright)}
 #browser{width:min(1180px,96vw)}

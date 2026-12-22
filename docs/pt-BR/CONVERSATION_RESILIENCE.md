@@ -52,25 +52,32 @@ Exija as mesmas alterações e verificações, incluindo um novo recurso visual.
 em cada etapa. Recuse destino com alterações locais, base divergente, insumo ausente ou nome
 conflitante sem sobrescrever trabalho. A transferência depende dos dois computadores online.
 
-## 3. Continuidade após queda do computador — planejada
+## 3. Continuidade após queda do computador — disponível para conversas protegidas
 
-Separe o acesso da execução. Primeiro, permita que o celular abra outra Web verificada quando
-o computador preferido estiver indisponível. Preserve a validação de identidade em cada host.
-Um endereço único e estável exige um mecanismo independente de roteamento. Mantenha os links
-individuais como alternativa.
+[Proteger uma conversa](WEB.md#proteger-uma-conversa) é opcional. O acesso à interface funciona
+independentemente da recuperação. Um navegador que já verificou outro computador pode abrir a
+página inicial dele se o primeiro cair. Cada máquina autentica o acesso. Guarde os links individuais
+para usar em outro navegador ou quando o navegador não puder usar o service worker.
 
-Nos projetos habilitados explicitamente, replique pontos de recuperação verificados antes da
-falha. Mostre a hora da última cópia e o trabalho que pode faltar. Retome apenas de uma cópia
-confirmada com arquivos correspondentes. Mantenha as réplicas em modo de leitura até que uma
-autoridade independente conceda controle exclusivo e impeça o antigo responsável de agir.
-Dois computadores desconectados e um prazo de espera não dão essa garantia.
+A origem envia as mudanças do projeto e o contexto recente ao computador reserva escolhido.
+Antes de cada envio, a Web e o F1 precisam reservar o turno nessa máquina. A reserva sobrevive
+à reinicialização e não expira. A recuperação só volta a ficar disponível quando uma nova cópia
+do turno for verificada. Mudanças na base, arquivos necessários ausentes ou resultados incertos
+pausam a recuperação.
 
-**Teste de lançamento.** Isole a máquina responsável durante uma edição, uma chamada ao modelo
-e uma publicação. Reconecte as duas em ordens diferentes. Exija no máximo um executor autorizado,
-nenhuma cobrança ou publicação duplicada e uma pausa visível para toda ação de resultado incerto.
-Confira os registros externos antes de repetir. Se a operação não puder garantir exclusividade
-ou confirmar o resultado, pause para revisão. Não prometa recuperar tokens, processos ou
-alterações que ficaram fora do último ponto de recuperação.
+Após observar pelo menos 30 segundos de indisponibilidade, o reserva pede a um terceiro
+computador que confira a origem de forma independente. Esse computador não recebe a conversa
+nem os arquivos. O reserva decide em ordem, sob a mesma trava local, se aceita um turno, assume
+a conversa ou descarta a cópia. Antes de assumir, valida uma área de trabalho separada. Abre a
+conversa uma única vez e mantém a original bloqueada quando a origem volta. Use versões atualizadas
+e um único serviço Web por máquina. Preserve os registros de controle sem cloná-los ou restaurá-los
+para versões anteriores.
+
+**Teste de lançamento.** Desconecte durante uma edição, chamada ao modelo ou publicação e reinicie
+em ambas as ordens. Verifique a pausa visível e a ausência de repetição automática. Confira os
+registros externos antes de tentar de novo. Para uma conversa em repouso, confira a última cópia,
+as exclusões e o bloqueio da origem. A recuperação não migra processos, respostas parciais ou
+alterações sem confirmação.
 
 ## Referências de projeto
 

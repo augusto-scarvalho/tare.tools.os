@@ -11,7 +11,7 @@ import time
 from urllib.parse import parse_qs
 
 from .native_installation import default_storage
-from . import console_demand, web_handoff, web_nodes
+from . import chat_protection, console_demand, web_handoff, web_nodes, web_recovery
 from .web_turns import Conversations, conversation, review
 
 STATIC = {'/': ('index.html', 'text/html; charset=utf-8'),
@@ -20,6 +20,7 @@ STATIC = {'/': ('index.html', 'text/html; charset=utf-8'),
            '/media.js': ('media.js', 'text/javascript'),
           '/projects.js': ('projects.js', 'text/javascript'),
           '/move.js': ('move.js', 'text/javascript'),
+          '/access.js': ('access.js', 'text/javascript'),
           '/files.js': ('files.js', 'text/javascript'),
           '/explorer.css': ('explorer.css', 'text/css'),
           '/sw.js': ('sw.js', 'text/javascript'),
@@ -50,10 +51,17 @@ class Server(ThreadingHTTPServer):
     def __init__(self, port, console, domain, login, nodes=()):
         self.console, self.domain, self.login = console, domain, login
         self.nodes = nodes
+        self.origins = web_nodes.origins(nodes, domain)
         self.offers = {}
+        self.next_check, self.checking, self.absent = 0, threading.Event(), {}
+        self.next_status, self.recovery_errors = {}, set()
         self.token = secrets.token_urlsafe(32)
         self.streams = threading.BoundedSemaphore(32)
         super().__init__(('127.0.0.1', port), Handler)
+
+    def service_actions(self):
+        if self.nodes:
+            web_recovery.tick(self)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -71,8 +79,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
-        self.send_header('Content-Security-Policy', "default-src 'self'; object-src 'none'; "
-                         "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        policy = "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        if self.path == '/sw.js':
+            policy += "; connect-src 'self'"+''.join(' '+url+'/web-info' for url in getattr(self.server, 'origins', ()))
+        self.send_header('Content-Security-Policy', policy)
         for name, value in (headers or {}).items():
             self.send_header(name, value)
         if body is not None:
@@ -113,6 +123,8 @@ class Handler(BaseHTTPRequestHandler):
                 data = json.loads(self.rfile.read(size).decode('utf-8'))
                 if data['action'] in web_handoff.ACTIONS:
                     return self.reply(200, encode(web_handoff.action(self.server, data)))
+                if data['action'] in web_recovery.ACTIONS:
+                    return self.reply(200, encode(web_recovery.action(self.server, data)))
                 if data['action'] in ('folders', 'open-project', 'mkdir', 'favorite'):
                     return self.reply(200, encode(console.picker.action(data)))
                 root = console.root(data['project'])
@@ -130,10 +142,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, (Path(__file__).parent/'web'/file).read_bytes(), mime)
             elif path == '/bootstrap':
                 value = dict(console.catalog(), host=self.server.domain.split('.')[0], token=self.server.token)
+            elif path == '/recovery-token':
+                value = dict(token=self.server.token)
             elif path == '/web-info':
-                value = web_nodes.IDENTITY
+                origin = self.headers.get('Origin')
+                cors = {'Access-Control-Allow-Origin': origin, 'Vary': 'Origin'} if (
+                    origin in getattr(self.server, 'origins', ()) and self.headers.get_all('Origin') == [origin]) else {}
+                return self.reply(200, encode(web_nodes.IDENTITY), headers=cors)
             elif path == '/nodes':
                 value = web_nodes.directory(self.server.nodes, self.server.domain)
+            elif path == '/recoveries':
+                value = web_recovery.copies(self.server)
             elif path == '/media':
                 from .web_media import serve
                 params = parse_qs(query, max_num_fields=2, strict_parsing=True)
@@ -173,11 +192,14 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, None, 'text/event-stream')
             previous = None
             checkpoint = None
+            policy = chat_protection.record('owners', watch.parent.name) if watch else None
             for tick in range(600):
                 if watch is not None:
                     # F1 replaces the checkpoint atomically. Avoid reading history on idle ticks.
                     info = watch.stat(follow_symlinks=False)
                     stamp = (info.st_ino, info.st_mtime_ns, info.st_size)
+                    if policy.exists():
+                        stamp += (policy.stat(follow_symlinks=False).st_mtime_ns,)
                     if checkpoint is not None and checkpoint != stamp:
                         self.wfile.write(b'event: checkpoint\ndata: {}\n\n')
                     checkpoint = stamp

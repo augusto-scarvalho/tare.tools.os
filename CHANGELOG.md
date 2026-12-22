@@ -4,6 +4,17 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Read standby status without acquiring the writer lock during setup or a new turn.
+
+- Choose a standby and an independent outage witness in Web. Review the last
+  confirmed copy, follow recovery and keep the original chat read-only.
+
+- Reserve a protected chat turn durably on its standby before Web or F1 can
+  launch it. Keep uncertain turns blocked across disconnects and restarts.
+
+- Open a verified alternate Web computer when a previously visited Tailscale
+  host goes down. Keep unsent drafts in the original tab.
+
 - Keep an open Web chat in sync when F1 starts or finishes a turn, saves
   a draft or clears it. Preserve the browser's unsent text across updates.
 

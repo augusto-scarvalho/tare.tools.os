@@ -49,19 +49,19 @@ def instruction(value, prompt):
 
 
 @contextmanager
-def source(root, identity, revision):
+def source(root, identity, revision, *, standby=None):
     with console_demand.writer(identifier(identity), root, relay_mesh.RELAY_ROOT):
         value = conversation(root, identity)
         snap = value['snapshot']
         if type(revision) is not int or value['revision'] != revision:
             raise ValueError('Conversation changed. Open the latest version before moving.')
-        if console_recovery.pending(value) or terminal_draft(snap) or not snap.get('assistant_session'):
+        if console_recovery.pending(value) or (not standby and terminal_draft(snap)) or not snap.get('assistant_session'):
             raise ValueError('Finish the turn and any saved drafts before moving this chat.')
         session = session_path(snap)
         inbox = regular(session/'messages')
         inbox.mkdir(exist_ok=True)
         with custody_lock(session), custody_lock(inbox):
-            state, _, queued, binding = native_continuity._snapshot(session, root)
+            state, _, queued, binding = native_continuity._snapshot(session, root, standby=standby)
             result = read_json(session/'outcome.json', 4*1024*1024)
             last = state['invocations'][-1]
             current = (snap.get('last_result') or {}).get('invocation_id')

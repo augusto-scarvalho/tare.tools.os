@@ -21,8 +21,10 @@ def peer(server, authority):
 
 def request(authority, action=None):
     """Fixed paths only. Each host authenticates the calling device through its own Serve endpoint."""
+    recovery = (action or {}).get('action') in ('replica-control', 'replica-push', 'confirm-outage')
+
     def exchange(method, path, headers=None, body=None):
-        connection = HTTPSConnection(authority, timeout=60)
+        connection = HTTPSConnection(authority, timeout=6 if (action or {}).get('action') == 'replica-control' else 60)
         try:
             connection.request(method, path, headers=headers or {}, body=body)
             response = connection.getresponse()
@@ -33,11 +35,13 @@ def request(authority, action=None):
                 raise ValueError('The other host could not accept the move. Check its version and access.')
             return json.loads(raw)
         except (OSError, HTTPException, json.JSONDecodeError):
+            if recovery:
+                raise ValueError('Could not confirm protection. Check the other computers in Web.') from None
             raise ValueError('The other host did not confirm. Reopen this chat and retry the same move.') from None
         finally:
             connection.close()
 
-    bootstrap = exchange('GET', '/bootstrap')
+    bootstrap = exchange('GET', '/recovery-token' if recovery else '/bootstrap')
     if action is None:
         return bootstrap['locations']
     return exchange('POST', '/action', {'Origin': 'https://'+authority, 'X-Tare-Token': bootstrap['token'],

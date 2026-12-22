@@ -285,6 +285,7 @@ class Conversations:
         return {'rows': rows, 'unavailable': len(errors)}
 
     def view(self, root, identity):
+        from . import chat_protection
         value = conversation(root, identity)
         state = None
         if console_recovery.pending(value):
@@ -294,7 +295,9 @@ class Conversations:
                 state = 'UNKNOWN'
         snap = value['snapshot']
         moved = console_demand.moved(value) if state is None else None
+        policy = chat_protection.owner(identity)
         return {'revision': value['revision'], 'messages': messages(snap['assistant_history']),
+                'protection': chat_protection.public(policy) if policy else None,
                 'moved': {k: moved[k] for k in ('to', 'target', 'transfer')} if moved else None,
                 'session': bool(snap.get('assistant_session')), 'status': (snap.get('last_result') or {}).get('status'),
                 'continuity': state, 'pending': state in ('BUSY', 'UNKNOWN'),

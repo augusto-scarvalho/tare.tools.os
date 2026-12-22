@@ -2,6 +2,14 @@ import pytest
 from relay import web_nodes
 
 
+def test_fallback_only_uses_named_peers_in_the_same_tailnet():
+    assert web_nodes.origins(['other:8443', 'here', 'third'], 'here.example.ts.net:8443') == [
+        'https://other.example.ts.net:8443', 'https://third.example.ts.net']
+    assert not web_nodes.origins(['third'], 'here.example.com')
+    with pytest.raises(ValueError):
+        web_nodes.origins(['third.other.ts.net'], 'here.example.ts.net')
+
+
 def test_only_the_named_same_owner_and_verified_service_gets_a_link(monkeypatch):
     def peer(host, owner=5, **extras):
         return dict({'DNSName': host+'.example.ts.net.', 'UserID': owner, 'Online': True}, **extras)
