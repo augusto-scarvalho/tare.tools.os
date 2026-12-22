@@ -27,6 +27,25 @@ def read(identity, root, control_root):
     return value
 
 
+def moved(value):
+    """The native session's successor is authoritative even across a driver crash."""
+    snapshot = (value or {}).get('snapshot', {})
+    session = snapshot.get('assistant_session')
+    if snapshot.get('interface_mode') == 'assistant' and session:
+        from .native_agent import session_root
+        directory = Path(session)
+        if re.fullmatch('[0-9a-f]{32}', directory.name) and directory.parent == session_root():
+            state = regular(directory/'native-agent.json')
+            if state.is_file():
+                return read_json(state, 1024*1024).get('chat_move')
+    return None
+
+
+def require_local(value):
+    if transfer := moved(value):
+        raise ValueError('Read-only. This conversation moved to '+transfer['to']+'.')
+
+
 def validate_title(title):
     if not isinstance(title, str):
         raise ValueError('Title must be a string.')
@@ -48,6 +67,7 @@ def rename(identity, revision, root, control_root, title):
         raise FileNotFoundError(f'Demand record {identity} does not exist.')
     with custody_lock(file.parent):
         value = read(identity, root, control_root)
+        require_local(value)
         if value['revision'] != revision:
             raise ValueError('Demand changed in another console. Reopen it before continuing.')
         value['title'] = title
@@ -90,6 +110,7 @@ def writer(identity, root, control_root):
         value = read(identity, root, control_root) if file.exists() else {
             'schema': 'tare.tools/console-demand/1', 'id': identity, 'root': root,
             'control_root': control_root, 'revision': 0, 'events': []}
+        require_local(value)
         if value['revision'] != revision:
             raise ValueError('Demand changed in another console. Reopen it before continuing.')
         if Path(snapshot['selection']['root']).resolve() != Path(root):

@@ -2175,7 +2175,8 @@ class WorkConsole(BackgroundExecution, ConversationWorkbench, ConversationModels
                 args = ['agent', '--continue-provider', '--session', self.active.session,
                         '--format', 'json', '--activity-events']
             else:
-                args = command(self.active, resume, replan=replan, assistant=assistant)
+                args = command(self.active, resume, replan=replan, assistant=assistant,
+                               chat=self.demand_state if assistant else None)
             if self.active.mode == 'plan':
                 self.project_graph_path = self.active.graph_path
             if resume_only and not (recheck_candidate or retry_delivery or repair_plan) and '--continue-provider' not in args:

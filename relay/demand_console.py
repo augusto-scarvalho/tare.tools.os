@@ -108,6 +108,9 @@ class DemandConsole:
     def checkpoint(self, kind, detail=None, *, selection=None, required=True):
         selected = selection or self.selection()
         try:
+            if (kind == 'draft_saved' and not selected.prompt and not self.attachments and not self.context_paths
+                    and not self.query_one('#message', TextArea).text and console_demand.moved(self.demand_state)):
+                return self.demand_state  # Leaving the source pointer is always possible.
             snapshot = {'selection': asdict(replace(selected, reattest=False)),  # a saved demand never replays the confirmation
                 'interface_mode': self.query_one('#mode', Select).value,
                 'assistant_session': self.assistant_session, 'assistant_history': self.assistant_history,
@@ -297,6 +300,9 @@ class DemandConsole:
                         self.query_one('#output').write(row)
             self.query_one('#demand-status').update('Demand '+self.demand_id[:8]+' · '+console_demand.guidance(value))
             self.update_mode()
+            if transfer := console_demand.moved(value):
+                self.set_status('Read-only. Continue on '+transfer['to']+'.')
+                return
             self.set_status('Conversation reopened · saved history and draft. Review changes with F3.'
                             if snapshot.get('interface_mode') == 'assistant' else
                             'Demand reopened. Saved observations; no model or flow was started. Review rechecks current owner state.')

@@ -4,6 +4,10 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Transfer a completed chat between matching Git projects. Stage before releasing
+  the original session, retain a read-only pointer and recover lost acknowledgements
+  without replaying model calls or granting permissions.
+
 - Prepare selected Git changes for a chat move in a separate worktree. Check the
   base, file contents, portable paths and explicit inclusion of new files.
 

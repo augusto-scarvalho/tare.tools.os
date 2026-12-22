@@ -95,3 +95,15 @@ def test_no_private_payload_or_linked_asset(pair):
                                 data=base64.b64encode(b'password=secret-value').decode()))
     with pytest.raises(ValueError, match='credential'):
         git.worktree(picker, target, 'a'*32, packet)
+
+
+def test_script_edits_keep_the_unix_executable_bit(pair):
+    source, _, _ = pair
+    script = source/'build.sh'
+    script.write_bytes(b'echo hello\n')
+    script.chmod(0o755)
+    run(source, 'add', '--chmod=+x', 'build.sh')
+    run(source, 'commit', '-qm', 'Executable script')
+    script.write_bytes(b'echo ready\n')
+    packet, *_ = git.collect(source, [])
+    assert packet['files'][0]['executable'] is True

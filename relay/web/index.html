@@ -12,6 +12,7 @@
 <script src="/media.js" defer></script>
 <script src="/app.js" defer></script>
 <script src="/projects.js" defer></script>
+<script src="/move.js" defer></script>
 <script src="/files.js" defer></script>
 </head>
 <body>
@@ -23,6 +24,7 @@
   <span class="folder-icon" aria-hidden="true"></span><b id="projectName">Open project</b><span>⌄</span>
  </button>
  <button id="fresh" class="outline">＋ New conversation</button>
+ <button id="moveChat" aria-haspopup="dialog" hidden>Move this chat to another computer</button>
  <span class="label">Recent conversations</span>
  <nav id="list" aria-label="History"></nav>
  <footer><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v3M7 20h10"/></svg><div><b id="host"></b><br><small>Private · Tailscale</small></div>
@@ -40,6 +42,7 @@
  <div class="dock">
   <button id="pending" hidden></button>
   <div id="notice" role="alert" hidden></div>
+  <button id="openMoved" class="primary" hidden>Continue on destination</button>
   <form id="compose">
    <textarea id="prompt" aria-label="Message" placeholder="Message tare…" rows="2" maxlength="12000" required></textarea>
    <div id="files"></div>
@@ -84,6 +87,28 @@
   <button id="nodesClose" aria-label="Close computers">×</button></div>
  <div id="hosts" class="entries"></div>
  <p class="small-note" id="nodeHint" role="status"></p>
+</dialog>
+<dialog id="moveDialog" class="explorer" aria-labelledby="moveTitle">
+ <div class="bar"><strong id="moveTitle">Move this chat</strong>
+  <button id="moveClose" aria-label="Close move">×</button></div>
+ <div class="entries">
+  <label for="moveHost">Destination computer</label>
+  <select id="moveHost"></select>
+  <label for="moveProject">Clean checkout at the same commit</label>
+  <select id="moveProject"></select>
+  <div class="dim" id="moveLocation"></div>
+  <div class="dim">Missing a project? Open it on the other computer first, then reopen Move here.</div>
+  <div id="moveSummary"></div>
+  <div id="moveChoices"></div>
+  <details id="moveDetails" hidden><summary>Review chat context and checks</summary>
+   <div id="moveContext"></div></details>
+  <p class="dim">A separate worktree will open on the other computer. This chat becomes
+   read-only here. Models and permissions come from the destination. Check dependencies
+   there before continuing.</p>
+ </div>
+ <div id="moveHint" class="small-note" role="status"></div>
+ <div class="bar"><button id="moveCancel">Cancel</button>
+  <button id="moveConfirm" class="primary" disabled>Move chat</button></div>
 </dialog>
 <dialog id="browser" class="explorer" aria-labelledby="fileTitle">
  <div class="bar">

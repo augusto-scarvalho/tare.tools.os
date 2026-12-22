@@ -37,7 +37,14 @@ function drawer(open) {
 function controls() {
   const connected = online && !!chat && !sending;
   const elsewhere = chat?.continuity === 'BUSY';
-  const busy = !!live.id || chat?.pending || chat?.terminalDraft;
+  const moved = chat?.moved;
+  const busy = !!live.id || chat?.pending || chat?.terminalDraft || !!moved;
+  $('moveChat').hidden = !chat?.session || !!moved;
+  $('moveChat').disabled = !connected || !!busy;
+  $('openMoved').hidden = !moved;
+  $('openMoved').disabled = !connected;
+  if (moved) $('openMoved').textContent = 'Continue on ' + moved.to.split('.')[0] + ' →';
+  $('compose').hidden = !!moved && !$('prompt').value && !$('upload').files.length && !contextFiles.length;
   const locked = !!chat?.session || !!busy;
   $('status').textContent = (config?.projects[project] || '') + ' · ' +
     (!online ? 'Reconnecting…' : current() ? live.question ? 'Needs a decision' : 'Running'
@@ -47,6 +54,7 @@ function controls() {
   $('hint').textContent = !online ? 'Waiting for the host. Your draft stays here.' :
     sending && $('upload').files.length ? 'Preparing attachments on the host…' :
     current() ? 'You can close this page. Work continues on the host.' :
+    moved ? 'Moved · Read-only on this computer' :
     live.id ? 'Another conversation is running in this project.' :
     elsewhere ? 'Another process is working. The reply will appear here.' :
     chat?.pending ? 'No confirmed result. Check the last turn in the terminal.' :
@@ -63,7 +71,7 @@ function controls() {
   $('stop').disabled = !connected;
   $('send').hidden = !!current();
   $('send').disabled = !connected || !!busy || !$('prompt').value.trim();
-  $('prompt').readOnly = sending;
+  $('prompt').readOnly = sending || !!moved;
   $('project').disabled = $('attach').disabled = sending || !config;
   $('pending').hidden = !live.id || !!current();
   $('pending').textContent = live.question ? 'Decision needed · Open conversation' : 'Work in progress · View';
@@ -278,7 +286,7 @@ function attachment(file) {
   });
 }
 async function send(action) {
-  if (!online || sending || !chat || live.id || chat.pending || chat.terminalDraft) return;
+  if (!online || sending || !chat || live.id || chat.pending || chat.terminalDraft || chat.moved) return;
   sending = true;
   controls();
   message();
@@ -354,7 +362,9 @@ async function init() {
   $('model').add(new Option('Host default', ''));
   for (const model of config.models) $('model').add(new Option(model.label, model.id));
   reasoning();
-  const [saved, selected] = (sessionStorage.getItem('selection') || '').split('/');
+  const link = /^#chat=(p[0-9a-f]{32}\/[0-9a-f]{32})$/.exec(location.hash);
+  const [saved, selected] = (link?.[1] || sessionStorage.getItem('selection') || '').split('/');
+  if (link) history.replaceState(null, '', location.pathname);
   const known = Object.hasOwn(config.projects, saved);
   openChat(known && /^[a-f0-9]{32}$/.test(selected) ? selected : '', known ? saved : config.exact[0]);
   if ('serviceWorker' in navigator) await navigator.serviceWorker.register('/sw.js');

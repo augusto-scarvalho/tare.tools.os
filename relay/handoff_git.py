@@ -90,10 +90,16 @@ def check_private(raw):
 def collect(root, include):
     repo = repository(root)
     rows = changes(root)
+    # Windows stat does not report the executable bit of a tracked Unix script.
+    executable = set()
+    if os.name == 'nt':
+        executable = {row.partition('\t')[2] for row in git(root, 'ls-files', '-sz').split('\0')
+                      if row.startswith('100755 ')}
     if not isinstance(include, list) or any(rows.get(name) != 'new' for name in include):
         raise ValueError('The new file selection changed. Preview the move again.')
     files, choices, skipped, size = [], [], 0, 0
     for name, kind in sorted(rows.items()):
+        info = None
         try:
             parts = portable(name)
             if kind != 'delete':
@@ -119,7 +125,7 @@ def collect(root, include):
                 raise ValueError('Selected file contents exceed 5 MiB.')
             check_private(raw)
         files.append(dict(name=name, kind=kind, data=base64.b64encode(raw).decode('ascii'),
-                          executable=bool(kind != 'delete' and info.st_mode & 0o111)))
+                          executable=name in executable if os.name == 'nt' else bool(info and info.st_mode & 0o111)))
     return dict(repo=repo, files=files), choices, skipped
 
 
@@ -175,11 +181,14 @@ def validate(root, packet):
 
 
 def worktree(picker, root, transfer, packet):
+    if not re.fullmatch('[0-9a-f]{32}', transfer):
+        raise ValueError('Invalid transfer.')
     checked = validate(root, packet)
     parent = root.parent
     if parent.name != '_worktrees':
         parent = parent/'_worktrees'
-    dest = parent/('tare-move-'+transfer)
+    label = re.sub(r'[^\w-]+', '-', root.name).strip('-')[:36] or 'project'
+    dest = parent/(label+'-move-'+transfer[:12])
     base = next((p for p in picker.bases.values() if parent.parent.is_relative_to(p)), None)
     if not base:
         raise ValueError('The destination needs a shared workspace containing the adjacent _worktrees folder.')
