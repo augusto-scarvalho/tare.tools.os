@@ -29,6 +29,11 @@ def request(path, headers, body=None, *, project='fixture'):
     return int(head.split()[1]), head, content
 
 
+def test_web_listener_can_queue_a_cold_page_load():
+    # Serve may forward all uncached assets before the listener accepts the first one.
+    assert web_console.Server.request_queue_size >= len(web_console.STATIC)
+
+
 def test_static_and_bootstrap_are_private():
     for path in [*web_console.STATIC, '/bootstrap', '/events?project=0', '/list?project=0', '/web-info', '/nodes',
                  '/media?project=0&path=demo.mp4']:
