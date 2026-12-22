@@ -43,6 +43,10 @@ def encode(value):
 
 
 class Server(ThreadingHTTPServer):
+    # Serve can forward the page's scripts and styles in parallel over separate
+    # loopback connections. The Python 3.12 default backlog only holds five.
+    request_queue_size = max(32, ThreadingHTTPServer.request_queue_size)
+
     def __init__(self, port, console, domain, login, nodes=()):
         self.console, self.domain, self.login = console, domain, login
         self.nodes = nodes

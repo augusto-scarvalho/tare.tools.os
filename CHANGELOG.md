@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Let the Web host queue an entire page load when Tailscale Serve requests
+  scripts and styles together, reducing missing controls on a cold start.
+
 - Show how to resume a chat move after losing the browser connection and
   keep destination errors visible while the file preview loads.
 
