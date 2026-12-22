@@ -7,14 +7,6 @@ self.addEventListener('notificationclick', event => {
 
 // Persist only verified origins, never tokens, project names, selection or drafts.
 const peersKey = '/alternate-origins';
-async function discover() {
-  const response = await fetch('/nodes', {redirect:'error', cache:'no-store'});
-  if (!response.ok) return;
-  const nodes = await response.json();
-  const origins = nodes.filter(row => row.status === 'ready' && row.url).map(row => new URL(row.url).origin);
-  const store = await caches.open('tare-access');
-  await store.put(peersKey, new Response(JSON.stringify(origins)));
-}
 
 async function probe(origin) {
   try {
@@ -42,7 +34,6 @@ async function alternate(preferred) {
 }
 
 self.addEventListener('message', event => {
-  if (event.data?.type === 'discover') event.waitUntil(discover().catch(() => {}));
   if (event.data?.type === 'alternate' && event.ports.length) event.waitUntil((async () => {
     const down = await probe(self.location.origin) === null;
     event.ports[0].postMessage(down ? await alternate(event.data.preferred) : null);

@@ -89,6 +89,54 @@ def test_service_worker_redirects_only_failed_home_navigations_to_verified_peers
     subprocess.run([node, '-'], input=(setup+module.read_text('utf-8')+checks).encode(), check=True, timeout=25)
 
 
+def test_late_standby_is_discovered_in_the_open_tab_even_after_a_slow_offline_reply():
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node.js is needed for the Web conversation controls')
+    web = Path(web_console.__file__).parent/'web'
+    setup = r"""
+        const assert = require('node:assert/strict');
+        global.window = {};
+        global.self = {location:new URL('https://primary.test.ts.net/sw.js'), addEventListener() {}};
+        global.document = {getElementById: () => ({})};
+        global.fetch = () => new Promise(() => {}); // Leave the initial bootstrap pending.
+        const backup = 'https://backup.test.ts.net:8443';
+        let saved;
+        global.Response = class {constructor(raw) {this.raw = raw;} json() {return JSON.parse(this.raw);}};
+        global.caches = {open: async () => ({
+            match: async key => key === '/alternate-origins' ? saved : undefined,
+            put: async (key,value) => {assert.equal(key, '/alternate-origins'); saved = value;}
+        })};
+    """
+    checks = r"""
+        (async () => {
+            const offline = {ok:true, json:async () => [{status:'offline'}]};
+            global.fetch = async () => offline;
+            await api('nodes');
+            assert.equal(await alternate(), undefined);
+            let release;
+            global.fetch = () => new Promise(resolve => release = resolve);
+            const slow = api('nodes');
+            const ready = [{status:'ready', url:backup+'/', os:'Linux'}, {status:'offline', url:'https://old.test.ts.net/'}];
+            global.fetch = async () => ({ok:true, json:async () => ready});
+            assert.deepEqual(await api('nodes'), ready);
+            release(offline);
+            await slow;
+            assert.deepEqual(saved.json(), [backup]);
+            global.fetch = async url => {
+                assert.equal(url, backup+'/web-info');
+                return {ok:true,json:async () => ({service:'tare-web', version:1})};
+            };
+            assert.equal(await alternate(new URL(backup).host), backup);
+            global.caches.open = async () => {throw Error('storage disabled');};
+            global.fetch = async () => offline;
+            assert.deepEqual(await api('nodes'), await offline.json());
+        })().catch(error => {console.error(error); process.exitCode = 1;});
+    """
+    code = setup + (web/'app.js').read_text('utf-8') + (web/'sw.js').read_text('utf-8') + checks
+    subprocess.run([node, '-'], input=code.encode(), check=True, timeout=25)
+
+
 def test_idle_stream_reports_only_selected_chat_saves(tmp_path, monkeypatch):
     root = tmp_path/'project'
     root.mkdir()
