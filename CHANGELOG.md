@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Keep already published permission prompts visible while their writer finishes.
+  Wait for the lock and retry a read only when the file was temporarily inaccessible.
+
 - Synchronize permission polling with question replacement on Windows so both
   interfaces can read consecutive prompts without racing the publisher.
 
