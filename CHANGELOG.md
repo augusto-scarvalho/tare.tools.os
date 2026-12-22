@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Refresh Web fallback destinations when the computer picker or protection
+  dialog finds a standby that came online after the page opened.
+
 - Read standby status without acquiring the writer lock during setup or a new turn.
 
 - Choose a standby and an independent outage witness in Web. Review the last

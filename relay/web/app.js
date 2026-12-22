@@ -9,6 +9,7 @@ function element(tag, text = '', style = '') {
 let config, project, id = '', chat, events, live = {}, rows = [], online = false;
 let sending = false, generation = 0, notified = '', retry, notify = false;
 let watchTimer;
+let discoveryNumber = 0;
 const drafts = new Map();
 let contextFiles = [];
 const key = () => project + '/' + id;
@@ -20,14 +21,25 @@ function message(text = '') {
   $('notice').hidden = !text;
 }
 async function api(path, data) {
+  const lookup = !data && path === 'nodes' ? ++discoveryNumber : 0;
   const response = await fetch('/' + path, data ? {
     method: 'POST', headers: {'Content-Type': 'application/json', 'X-Tare-Token': config.token},
     body: JSON.stringify({project, ...data})
-  } : {});
+  } : lookup ? {redirect:'error', cache:'no-store'} : {});
   if (response.status === 403) throw Error('Access expired. Reload from your own Tailscale device.');
   if (response.status === 413) throw Error('Attachments are too large.');
   const result = await response.json().catch(() => null);
   if (!response.ok || !result) throw Error(result?.error || 'Request failed. Refresh the conversation.');
+  if (lookup) {
+    // Share the exact list checked by the picker and protection dialog with the service worker.
+    // Never store the directory response, tokens, paths or drafts.
+    try {
+      const origins = result.filter(row => row.status === 'ready' && row.url).map(row => new URL(row.url).origin);
+      const store = await caches.open('tare-access');
+      if (lookup === discoveryNumber)
+        await store.put('/alternate-origins', new Response(JSON.stringify(origins)));
+    } catch { /* A browser without writable storage can still use the picker. */ }
+  }
   return result;
 }
 function drawer(open) {
@@ -378,8 +390,8 @@ async function init() {
   openChat(known && /^[a-f0-9]{32}$/.test(selected) ? selected : '', known ? saved : config.exact[0]);
   if ('serviceWorker' in navigator) {
     await navigator.serviceWorker.register('/sw.js');
-    const registration = await navigator.serviceWorker.ready;
-    registration.active?.postMessage({type: 'discover'});
+    await navigator.serviceWorker.ready;
+    api('nodes').catch(() => {}); // The picker and protection dialog refresh this same list.
   }
 }
 init().catch(error => message(error.message));
