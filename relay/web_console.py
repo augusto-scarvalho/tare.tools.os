@@ -11,8 +11,8 @@ import time
 from urllib.parse import parse_qs
 
 from .native_installation import default_storage
-from . import web_handoff, web_nodes
-from .web_turns import Conversations, review
+from . import console_demand, web_handoff, web_nodes
+from .web_turns import Conversations, conversation, review
 
 STATIC = {'/': ('index.html', 'text/html; charset=utf-8'),
           '/app.css': ('app.css', 'text/css'),
@@ -142,7 +142,12 @@ class Handler(BaseHTTPRequestHandler):
                 params = parse_qs(query, max_num_fields=2, strict_parsing=True)
                 root = console.root(params['project'][0])
                 if path == '/events':
-                    return self.events(root)
+                    watch = None
+                    if 'id' in params:
+                        identity = params['id'][0]
+                        conversation(root, identity)  # Bind the watch to an assistant chat in this project.
+                        watch = console_demand.path(identity)
+                    return self.events(root, watch)
                 if path == '/list':
                     value = console.listing(root)
                 elif path == '/chat':
@@ -161,13 +166,21 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, RuntimeError, subprocess.SubprocessError):
             self.reply(409, encode({'error': 'Unavailable. Check the saved conversation in the terminal.'}))
 
-    def events(self, root):
+    def events(self, root, watch=None):
         if not self.server.streams.acquire(blocking=False):
             return self.reply(503)
         try:
             self.reply(200, None, 'text/event-stream')
             previous = None
+            checkpoint = None
             for tick in range(600):
+                if watch is not None:
+                    # F1 replaces the checkpoint atomically. Avoid reading history on idle ticks.
+                    info = watch.stat(follow_symlinks=False)
+                    stamp = (info.st_ino, info.st_mtime_ns, info.st_size)
+                    if checkpoint is not None and checkpoint != stamp:
+                        self.wfile.write(b'event: checkpoint\ndata: {}\n\n')
+                    checkpoint = stamp
                 value = encode(self.server.console.live(root))
                 if value != previous:
                     self.wfile.write(b'data: '+value+b'\n\n')

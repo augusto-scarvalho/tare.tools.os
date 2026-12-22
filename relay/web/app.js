@@ -178,8 +178,8 @@ async function refresh(force = false, watch = 0) {
   } catch (error) {
     if (ticket === generation) message(error.message);
   } finally {
-    // A terminal or another Web process has no events in this server's stream.
-    // Allow for a short gap between the request checkpoint and process startup.
+    // A writer can exit before saving a final checkpoint. Recheck its receipts
+    // even when the conversation file has not changed.
     if (ticket === generation && chat?.pending && !current() &&
         (chat.continuity === 'BUSY' || watch < 3)) {
       watchTimer = setTimeout(() => {
@@ -194,6 +194,7 @@ function openChat(next, nextProject = project) {
   drawer(false);
   drafts.set(key(), [$('prompt').value, $('upload').files, retry, contextFiles]);
   const changed = project !== nextProject;
+  const subscribe = changed || id !== next;
   project = nextProject;
   $('projectName').textContent = config.projects[project];
   $('project').title = config.locations[project];
@@ -210,8 +211,8 @@ function openChat(next, nextProject = project) {
   if (changed) {
     live = {};
     rows = [];
-    connect();
   }
+  if (subscribe) connect();
   drawList();
   showFiles();
   render();
@@ -220,7 +221,10 @@ function openChat(next, nextProject = project) {
 function connect() {
   events?.close();
   online = false;
-  const source = events = new EventSource('/events?project=' + project);
+  const source = events = new EventSource('/events?project=' + project + (id ? '&id=' + id : ''));
+  source.addEventListener('checkpoint', () => {
+    if (source === events && !document.hidden && !current()) refresh();
+  });
   source.onerror = () => {
     if (source !== events) return;
     online = false;
