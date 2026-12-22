@@ -64,6 +64,20 @@ def save(identity, revision, root, control_root, kind, snapshot, detail=None):
         return checkpoint(revision, kind, snapshot, detail)
 
 
+def has_writer(identity):
+    """Probe without holding the lock across receipt reads or creating missing custody."""
+    directory = path(identity).parent
+    if not regular(directory/'writer.lock').is_file():
+        raise ValueError('Missing conversation writer receipt.')
+    try:
+        with custody_lock(directory):
+            return False
+    except ValueError as error:
+        if str(error) == 'native_custody_has_active_writer':
+            return True
+        raise
+
+
 @contextmanager
 def writer(identity, root, control_root):
     """A detached driver can keep the same writer lease across launch and final observation."""

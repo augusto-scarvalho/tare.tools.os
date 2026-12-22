@@ -4,6 +4,16 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Keep already published permission prompts visible while their writer finishes.
+  Wait for the lock and retry a read only when the file was temporarily inaccessible.
+
+- Synchronize permission polling with question replacement on Windows so both
+  interfaces can read consecutive prompts without racing the publisher.
+
+- Keep a pending chat visible across Web and F1. Recover a finished local reply from
+  its exact invocation receipt, preserve terminal drafts and block unconfirmed follow-ups
+  even after a later draft or recovery check.
+
 - Wait for the memory panel to finish saving before its TUI test checks the stored note
   on slower Windows runners.
 

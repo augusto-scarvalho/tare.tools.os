@@ -21,7 +21,16 @@ def pending(value):
     return request
 
 
-def observe(value):
+def assistant_reply(snapshot, observation):
+    """Render only the direct session that owns this chat, never a workflow report."""
+    if (snapshot.get('interface_mode') == 'assistant' and observation['mode'] == 'session'
+            and observation['state'] == 'RECOVERED' and 'operation' not in observation
+            and observation['session'] == snapshot.get('assistant_session')):
+        from .native_display import conversation_result
+        return conversation_result(observation['result'])
+
+
+def observe(value, *, web=False):
     request = pending(value)
     if request is None:
         return None
@@ -61,6 +70,10 @@ def observe(value):
             if len(rows) != 1:
                 raise ValueError('The requested invocation is not uniquely recorded.')
             invocation = rows[0]
+            if web and (invocation is not state['invocations'][-1] or state['config'].get('terminal')
+                        or invocation.get('ended_at') is None
+                        or {Path(p).resolve() for p in state['config']['repositories'].values()} != {root}):
+                raise ValueError('Check this session in the terminal.')
             if invocation.get('ended_at') is None:
                 from compute_plane.native_journal import NativeJournal
                 from compute_plane.native_effect_recovery import pending as pending_effect

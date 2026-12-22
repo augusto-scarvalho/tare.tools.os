@@ -8,6 +8,7 @@ function element(tag, text = '', style = '') {
 }
 let config, project, id = '', chat, events, live = {}, rows = [], online = false;
 let sending = false, generation = 0, notified = '', retry, notify = false;
+let watchTimer;
 const drafts = new Map();
 let contextFiles = [];
 const key = () => project + '/' + id;
@@ -35,18 +36,22 @@ function drawer(open) {
 }
 function controls() {
   const connected = online && !!chat && !sending;
-  const busy = !!live.id || chat?.pending;
+  const elsewhere = chat?.continuity === 'BUSY';
+  const busy = !!live.id || chat?.pending || chat?.terminalDraft;
   const locked = !!chat?.session || !!busy;
   $('status').textContent = (config?.projects[project] || '') + ' · ' +
     (!online ? 'Reconnecting…' : current() ? live.question ? 'Needs a decision' : 'Running'
-      : chat?.pending ? 'Check the terminal' : chat?.status || 'Ready');
+      : elsewhere ? 'Running on host' : chat?.pending ? 'Unconfirmed' : chat?.status || 'Ready');
   $('link').textContent = online ? 'Connected' : 'Reconnecting';
   $('link').className = online ? 'online' : 'offline';
   $('hint').textContent = !online ? 'Waiting for the host. Your draft stays here.' :
     sending && $('upload').files.length ? 'Preparing attachments on the host…' :
     current() ? 'You can close this page. Work continues on the host.' :
     live.id ? 'Another conversation is running in this project.' :
-    chat?.pending ? 'Open this conversation in the terminal to check its last turn.' :
+    elsewhere ? 'Another process is working. The reply will appear here.' :
+    chat?.pending ? 'No confirmed result. Check the last turn in the terminal.' :
+    chat?.terminalDraft ? 'Finish the saved draft in the terminal before sending.' :
+    chat?.continuity === 'RECOVERED' ? 'Recovered the saved reply without repeating the turn.' :
     chat?.session ? 'Using saved session settings' : 'Uses this project’s permissions on the host';
   $('model').hidden = $('effort').hidden = locked;
   $('model').disabled = $('effort').disabled = sending;
@@ -149,11 +154,12 @@ function render(force = false) {
   if (follow) panel.scrollTop = panel.scrollHeight;
   controls();
 }
-async function refresh(force = false) {
+async function refresh(force = false, watch = 0) {
+  clearTimeout(watchTimer);
   const ticket = ++generation;
   try {
     const [listing, saved] = await Promise.all([
-      api('list?project=' + project),
+      watch ? {rows} : api('list?project=' + project),
       id ? api('chat?project=' + project + '&id=' + id) : {revision: 0}
     ]);
     if (ticket !== generation) return;
@@ -163,6 +169,15 @@ async function refresh(force = false) {
     render(force);
   } catch (error) {
     if (ticket === generation) message(error.message);
+  } finally {
+    // A terminal or another Web process has no events in this server's stream.
+    // Allow for a short gap between the request checkpoint and process startup.
+    if (ticket === generation && chat?.pending && !current() &&
+        (chat.continuity === 'BUSY' || watch < 3)) {
+      watchTimer = setTimeout(() => {
+        if (!document.hidden && online && !current()) refresh(false, watch + 1);
+      }, 2000);
+    }
   }
 }
 function openChat(next, nextProject = project) {
@@ -263,7 +278,7 @@ function attachment(file) {
   });
 }
 async function send(action) {
-  if (!online || sending || !chat || live.id || chat.pending) return;
+  if (!online || sending || !chat || live.id || chat.pending || chat.terminalDraft) return;
   sending = true;
   controls();
   message();

@@ -49,8 +49,25 @@ identidade pelo próprio HTTPS, sem passar as mensagens pelo primeiro computador
 - Escolha um projeto e uma conversa recente ou **New conversation**. Modelo e raciocínio só mudam em conversas novas. Use **+** para anexar até oito arquivos compatíveis, somando até 8 MiB, e inclua uma mensagem.
 - Abrir uma conversa exibe o histórico sem chamar o modelo. Envie outra mensagem ou use **Resume** para continuar uma sessão interrompida sem escrever nada. **Stop** solicita o cancelamento. Alterações anteriores podem permanecer.
 - Leia plano, caminhos e verificações antes de autorizar uma ação. Use **Review** ao final para ver edições e testes registrados. Ausência de evidência não significa sucesso. As notificações são opcionais e dependem de uma página conectada. Os rascunhos ficam apenas na aba.
-- Use o terminal para comandos com barra, rascunhos pendentes da TUI, sessões com terminal irrestrito, sessões de vários projetos, outros fluxos e recuperação após queda do computador. Testes na área de trabalho, saída do sandbox e autorização geral de comandos exigem revisão local. Recuse ou interrompa o turno para revisar.
-- A interface web executa um turno por projeto de cada vez. Para trocar de dispositivo, reabra a conversa. Atualize o F1 após um turno web antes de escrever pelo terminal.
+- Use o terminal para comandos com barra, rascunhos pendentes da TUI, sessões com terminal irrestrito, sessões de vários projetos e outros fluxos. Testes na área de trabalho, saída do sandbox e autorização geral de comandos exigem revisão local. Recuse ou interrompa o turno para revisar.
+- A interface web executa um turno por projeto de cada vez. Para trocar de dispositivo, reabra a conversa. Abra pelo F1 uma conversa em andamento na Web para acompanhar a resposta sem perder o que escrever enquanto espera.
+
+### Continuar uma conversa no mesmo computador
+
+Abra o mesmo projeto e a mesma conversa no computador em que ela começou. **Running on host**
+indica que outro processo ainda controla a conversa ou a sessão. A aba visível acompanha a
+chegada da resposta. Você pode escrever enquanto aguarda. Aprove ou cancele na interface
+que iniciou o turno.
+
+Se o agente terminou e a interface fechou antes de salvar a resposta, a Web pode exibir a
+resposta verificada. Abrir o chat preserva o histórico e dispensa uma nova chamada ao modelo.
+O próximo envio aceito ou **Resume** salva primeiro a resposta recuperada. Reabrir pelo F1
+também salva a resposta. Se aparecer **Unconfirmed**, o TARE não conseguiu confirmar o
+resultado. Confira a sessão pelo F1 no computador de origem antes de continuar. Rascunhos
+salvos no terminal ficam no terminal.
+
+O computador de origem e o armazenamento dele precisam estar disponíveis. O
+[plano de continuidade](CONVERSATION_RESILIENCE.md) descreve os limites desta versão.
 
 ## Consultar arquivos durante a conversa
 

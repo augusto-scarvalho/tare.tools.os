@@ -224,6 +224,45 @@ def test_visible_permission_transition_waits_for_its_writer_to_release(host, tmp
     assert not permissions.pending(tools.root)
 
 
+def test_poll_waits_for_the_replacement_permission_question(tmp_path, monkeypatch):
+    from relay import native_agent
+    folder = tmp_path/'execution-permission'
+    folder.mkdir()
+    request = dict(schema=permissions.SCHEMA, status='WAITING', session='session', effect='effect',
+                   task='task', plan='plan', project=str(tmp_path), paths=[], checks=[], tests=[],
+                   objective='Check again', question_id='first')
+    request['id'] = permissions.identity(request)
+    permissions.save_json(folder/'request.json', request)
+    attempted = Event()
+    original = permissions.custody_lock
+    read = native_agent.read_json
+    reads = []
+
+    def replacing(path, limit):
+        reads.append(path)
+        if len(reads) == 1:
+            raise PermissionError('Windows is replacing request.json')
+        return read(path, limit)
+
+    @contextmanager
+    def observed(directory):
+        attempted.set()
+        with original(directory):
+            yield
+
+    monkeypatch.setattr(native_agent, 'read_json', replacing)
+    monkeypatch.setattr(permissions, 'custody_lock', observed)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with original(folder):
+            reading = pool.submit(permissions.pending, tmp_path)
+            assert attempted.wait(1) and not reading.done()
+            request['question_id'] = 'second'
+            request['id'] = permissions.identity(request)
+            permissions.save_json(folder/'request.json', request)
+        assert reading.result(timeout=3) == request
+        assert reads == [folder/'request.json'] * 2
+
+
 def test_decision_lock_retries_only_acquisition_and_bounds_contention(tmp_path, monkeypatch):
     clock = iter([0, 0, 3])
     attempts = []

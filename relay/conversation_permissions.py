@@ -96,8 +96,21 @@ def paths_allowed(paths, scopes):
 
 
 def pending(root):
+    folder = regular(Path(root)/'execution-permission')
+    if not folder.is_dir():
+        return None
+    # A published question is readable before its writer unlocks. Only a Windows
+    # sharing violation during replacement needs a synchronized second read.
+    try:
+        return _read_pending(folder)
+    except PermissionError:
+        with decision_lock(folder):
+            return _read_pending(folder)
+
+
+def _read_pending(folder):
     from .native_agent import read_json
-    path = regular(Path(root)/'execution-permission'/'request.json')
+    path = regular(folder/'request.json')
     if not path.exists():
         return None
     value = read_json(path, 32768)
@@ -137,7 +150,7 @@ def answer(root, request_id, choice, *, project, directory, control_root, change
         raise ValueError('Choose Allow for this task, Always allow in this project, Change the plan, or Deny.')
     folder = regular(Path(root)/'execution-permission')
     with decision_lock(folder):
-        request = pending(root)
+        request = _read_pending(folder)
         if not request or request['id'] != request_id or Path(request['project']) != Path(project).resolve():
             raise ValueError('This permission request changed or ended. Nothing was authorized.')
         if choice == 'change' and 'artifact' not in request and request.get('kind') != 'workflow_run':
@@ -196,7 +209,7 @@ def close_interrupted(root, effect_id):
     if not folder.is_dir():
         return
     with decision_lock(folder):
-        request = pending(root)
+        request = _read_pending(folder)
         if request and request['effect'] == effect_id:
             request['status'] = 'CLOSED'
             save_json(regular(folder/'request.json'), request)
@@ -315,7 +328,8 @@ def wait_for_answer(folder, request, control):
             while not control.should_stop():
                 response = regular(folder/'answer.json')
                 if response.exists():
-                    value = read_json(response, 4096)
+                    with decision_lock(folder):
+                        value = read_json(response, 4096)
                     if value.get('id') == request['id'] and value.get('choice') in CHOICES:
                         return value
                 time.sleep(.1)  # with a TurnClock only cancellation or a stale binding ends it
