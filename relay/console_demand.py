@@ -115,6 +115,13 @@ def writer(identity, root, control_root):
             raise ValueError('Demand changed in another console. Reopen it before continuing.')
         if Path(snapshot['selection']['root']).resolve() != Path(root):
             raise ValueError('Checkpoint project differs from demand.')
+        if kind == 'execution_requested' and revision:
+            from .chat_protection import before_turn
+            before_turn(value, snapshot, detail)
+        elif revision and kind.endswith('_requested'):
+            from .chat_protection import owner
+            if owner(identity):
+                raise ValueError('Stop protection before changing workflows.')
         value['revision'] += 1
         value['updated_at'] = datetime.now(timezone.utc).isoformat()
         from .native_activity import saved_history

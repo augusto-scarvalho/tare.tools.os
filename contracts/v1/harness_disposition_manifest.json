@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 501,
+  "total_modules": 503,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -2341,8 +2341,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns conversation and cross-flow navigation; execution and evidence owners stay unchanged.",
-      "size_bytes": 10417,
-      "sha256": "b1ea277df59d2d518750fc2a1a1273d294b25f5fcca770383485c8c5df74580a"
+      "size_bytes": 10787,
+      "sha256": "15ac904265cbd7b58a23158b9adf9c611bf4e543622b15fd0c94c3c190409fbb"
     },
     {
       "name": "console_entry.py",
@@ -3241,8 +3241,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS composition for the qualified native runner; providers and tactical execution remain in Kernel and Runtime.",
-      "size_bytes": 169339,
-      "sha256": "7fcf635d959a220fea6018b27f03deb0e642c25232cb50b2fa55419fdac786d8"
+      "size_bytes": 169685,
+      "sha256": "5f76ec339d9fd00877b23a11fa0fda7ada997663cd63d26e9ce5531e4ca68258"
     },
     {
       "name": "native_artifacts.py",
@@ -3331,8 +3331,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns operator interaction, workflow composition and evidence inspection; execution ports remain in Kernel and Runtime.",
-      "size_bytes": 16237,
-      "sha256": "b3ce82196afe4a1fbd049185d2275e2ed4824a2f4cf47dd6c7de5836f9ba2e33"
+      "size_bytes": 16386,
+      "sha256": "d7afd11c66dd78c0d5da7f9f24197d1eec89625993b1f0844b89466f84c450b9"
     },
     {
       "name": "native_diagnostics.py",
@@ -3411,8 +3411,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os/relay",
       "rationale": "OS owns operator input and custody; the tactical message boundary is an injected Runtime port.",
-      "size_bytes": 13699,
-      "sha256": "900330fe50be76b3b4dcb6db658b3961afd567222ac722289676b4e6bc54c559"
+      "size_bytes": 13853,
+      "sha256": "623dcb08089c62d4c7fcc7a4e6e88e407ea92ecae0960885031a4be1dc1fe28a"
     },
     {
       "name": "native_model_recovery.py",
@@ -4881,8 +4881,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 20440,
-      "sha256": "f1c3cb03706c6f9c154eeb8957ea4380c0b664ed8ea904a6042387f33a690132"
+      "size_bytes": 20609,
+      "sha256": "5c07714669816d7ed187da1116d127c203a31412987352d65dd19bd6a69a36f2"
     },
     {
       "name": "web_console.py",
@@ -4891,8 +4891,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 11126,
-      "sha256": "37779deac39b69b3187603abed8f6afda4561a350bbc76921aa42d40d040278a"
+      "size_bytes": 11946,
+      "sha256": "f3929e1df9caba9f519ec3c857fbda240f8f4ec096d01adb867acf7b9884eaae"
     },
     {
       "name": "web_projects.py",
@@ -5001,8 +5001,8 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 11198,
-      "sha256": "aace1c29ec9ad73082c47c1473842fb813a6c809671b75365b2134a0e83bd692"
+      "size_bytes": 11250,
+      "sha256": "5e58e8b73daf620aaa35c4ceb476d4238e75e93380045f531a8f9888279f72b2"
     },
     {
       "name": "web_handoff.py",
@@ -5011,8 +5011,28 @@
       "disposition": "RETAIN_CORE",
       "target_repository": "tare.tools.os",
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
-      "size_bytes": 3551,
-      "sha256": "65accfb61f3c4eed89cb912393ee229ff2cdb4f65ca7ec20c8387b16c222c038"
+      "size_bytes": 3883,
+      "sha256": "5da99e49262d4654eda85e671a0dcc035f2a3c92453d00340bd7ef1a8dc6a363"
+    },
+    {
+      "name": "chat_protection.py",
+      "path": "tare.tools.os/relay/chat_protection.py",
+      "summary": "Durable protected chat turn reservations and standby storage.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 6991,
+      "sha256": "c45facb43e022889279e3cb4329c819baadfdc29998281b9faecae7cb118c100"
+    },
+    {
+      "name": "web_recovery.py",
+      "path": "tare.tools.os/relay/web_recovery.py",
+      "summary": "Replicate authorized checkpoints and gate exclusive Web takeover.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 13390,
+      "sha256": "178183e80f1c479459bca5591285ad701afe2cc9d5dfddbc44732f9d1f3d5bf8"
     }
   ]
 }

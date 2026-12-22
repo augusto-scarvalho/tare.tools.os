@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Reserve a protected chat turn durably on its standby before Web or F1 can
+  launch it. Keep uncertain turns blocked across disconnects and restarts.
+
 - Open a verified alternate Web computer when a previously visited Tailscale
   host goes down. Keep unsent drafts in the original tab.
 

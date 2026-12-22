@@ -442,6 +442,10 @@ def run_session(config, deployment, custody, instruction=None, *, resume=False,
                 deployment = deployment_for_advisory_notes(deployment, state['config']['advisory_notes'], state['config']['role'])
             if state.get('continued_to'):
                 raise ValueError('Continue in the saved successor: '+state['continued_to'])
+            if state.get('standby'):
+                if not invocation_id or state.pop('protected_turn', None) != invocation_id:
+                    raise ValueError('Use the protected conversation in Web or F1. No turn was authorized.')
+                save_json(path, state, max_bytes=1024*1024)  # Single use, including after a process crash.
             from .native_continuity import ensure_link
             ensure_link(root, state, stack)
             if state.get('schema') not in {'tare.tools/native-agent/1', 'tare.tools/native-agent/2'}:
