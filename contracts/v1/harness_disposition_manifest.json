@@ -2,7 +2,7 @@
   "$schema": "https://tare.tools/schemas/v1/disposition-manifest.json",
   "version": "1.0.0",
   "generated_at": "2026-10-04T03:10:28.054735+00:00",
-  "total_modules": 498,
+  "total_modules": 499,
   "modules": [
     {
       "name": "frugal_assurance.py",
@@ -4983,6 +4983,16 @@
       "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
       "size_bytes": 8365,
       "sha256": "3fcd481a8041f4d33822fbfa6d9e08d469699413c3fc5502ce64d8e8626d05ed"
+    },
+    {
+      "name": "handoff_git.py",
+      "path": "tare.tools.os/relay/handoff_git.py",
+      "summary": "Bounded Git deltas and isolated worktrees for explicit chat moves.",
+      "disposition": "RETAIN_CORE",
+      "target_repository": "tare.tools.os",
+      "rationale": "OS owns bounded exploration composition, operator settings and shared delivery accounting.",
+      "size_bytes": 10251,
+      "sha256": "58d6bf15f138b2c8592e494b7df634449dd876424df90e06af78a8ba06d85b28"
     }
   ]
 }

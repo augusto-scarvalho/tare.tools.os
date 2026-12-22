@@ -4,6 +4,9 @@ Notable changes to `tare.tools.os` are recorded here, newest first.
 
 ## Unreleased
 
+- Prepare selected Git changes for a chat move in a separate worktree. Check the
+  base, file contents, portable paths and explicit inclusion of new files.
+
 - Keep already published permission prompts visible while their writer finishes.
   Wait for the lock and retry a read only when the file was temporarily inaccessible.
 
